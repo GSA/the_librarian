@@ -295,6 +295,7 @@ class AccountTests(RetirementCase):
     """``account`` proves a restored instance still accounts for a baseline manifest (Kata r49h)."""
 
     def account(self, baseline, restored):
+        (Path(self.temp.name) / "account.json").unlink(missing_ok=True)
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             status = retirement.main(["account", "--baseline", baseline, "--restored", restored,
@@ -338,6 +339,28 @@ class AccountTests(RetirementCase):
         _, later, _ = self.build(rules)
         status, report = self.account(baseline["manifest"], later["manifest"])
         self.assertEqual((status, report["mismatches"], report["improved"]), (0, 0, 1))
+
+    def manifest_of(self, name, entries):
+        body = "".join(json.dumps(e, sort_keys=True) + "\n" for e in entries)
+        header = {"schema": retirement.MANIFEST_SCHEMA, "entries": len(entries),
+                  "entries_sha256": digest(body.encode()), "catalog_revision": 1}
+        path = Path(self.temp.name) / name
+        path.write_text(json.dumps(header) + "\n" + body)
+        return str(path)
+
+    def test_a_different_receipt_for_the_same_bytes_is_lost_not_accounted(self):
+        sha = digest(b"same bytes")
+        entry = {"path": "a.md", "size": 10, "sha256": sha, "category": "receipt-by-content", "receipt": "D1"}
+        baseline = self.manifest_of("baseline.jsonl", [entry, {**entry, "path": "b.md", "category": "receipt-verified"}])
+        kept = self.manifest_of("kept.jsonl", [entry, {**entry, "path": "b.md", "category": "receipt-verified"}])
+        self.assertEqual(self.account(baseline, kept)[1]["mismatches"], 0)
+        other = {"receipt": "D2"}
+        for name, category in (("by-content", "receipt-by-content"), ("verified", "receipt-verified")):
+            restored = self.manifest_of(name + ".jsonl", [
+                {**entry, **other, "category": category},
+                {**entry, **other, "path": "b.md", "category": "receipt-by-content"}])
+            status, report = self.account(baseline, restored)
+            self.assertEqual((status, report["lost"]), (1, 2), name)
 
     def test_changed_bytes_and_missing_entries_are_mismatches(self):
         _, baseline, _ = self.build()

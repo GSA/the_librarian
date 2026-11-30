@@ -416,8 +416,8 @@ def account(baseline, restored, *, report=None):
         elif was in RECEIPTED:
             if now not in RECEIPTED:
                 problems["lost"].append(old["path"])
-            elif was == now == "receipt-verified" and old.get("receipt") != new.get("receipt"):
-                problems["changed"].append(old["path"])
+            elif old.get("receipt") != new.get("receipt"):
+                problems["lost"].append(old["path"])  # the baseline's receipt is no longer the one that holds the bytes
         elif was == "archive-expanded":
             if now != was or new["archive"]["members_in_catalog"] < old["archive"]["members_in_catalog"]:
                 problems["lost"].append(old["path"])

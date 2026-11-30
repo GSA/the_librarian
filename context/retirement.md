@@ -201,7 +201,9 @@ live tree or the live instance: restore into a new root and compare. Use the dri
 2. `python -m tools.retirement verify --manifest MANIFEST --tree RESTORED_TREE --report REPORT`:
    `mismatches` must be 0 (it also fails on any extra file). Run `git -C RESTORED_TREE fsck --full`
    (dangling commits are normal; the exit status must be 0).
-3. Repeat `verify` against the live tree, so a file that changed after the manifest is caught.
+3. Repeat `verify` against the live tree, so a file that changed after the manifest is caught. After step 5
+   has deleted archive originals, pass the retained `deletions.jsonl` (`--deletions`, as in step 6) for the
+   live tree only; the restored cold archive is always verified without it, so every original must be present.
 4. Check the bundle on its own: `git bundle verify`, a mirror clone, `fsck --full --strict`, and
    `git for-each-ref` identical to the recorded refs and the same tree object for every branch.
 
