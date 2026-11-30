@@ -291,5 +291,63 @@ class VerifyTests(RetirementCase):
             retirement.main(["verify", "--manifest", str(path), "--tree", str(self.tree)])
 
 
+class AccountTests(RetirementCase):
+    """``account`` proves a restored instance still accounts for a baseline manifest (Kata r49h)."""
+
+    def account(self, baseline, restored):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            status = retirement.main(["account", "--baseline", baseline, "--restored", restored,
+                                      "--report", str(Path(self.temp.name) / "account.json")])
+        return status, json.loads(stdout.getvalue())
+
+    def restored_instance(self, populated):
+        root = Path(self.temp.name) / ("restored-instance" if populated else "empty-instance")
+        root.mkdir()
+        store.initialize(root)
+        catalog.initialize(root)
+        return root
+
+    def test_the_same_catalog_accounts_for_every_entry(self):
+        _, baseline, _ = self.build()
+        self.out = Path(self.temp.name) / "out2"
+        _, again, _ = self.build()
+        status, report = self.account(baseline["manifest"], again["manifest"])
+        self.assertEqual(status, 0)
+        self.assertEqual((report["entries"], report["accounted"], report["mismatches"]), (12, 12, 0))
+        self.assertEqual(report["baseline_categories"], report["restored_categories"])
+
+    def test_a_restore_that_lost_receipts_is_counted_and_fails(self):
+        _, baseline, _ = self.build()
+        empty = self.restored_instance(False)
+        self.root, self.out = empty, Path(self.temp.name) / "out2"
+        _, lost, _ = self.build()
+        status, report = self.account(baseline["manifest"], lost["manifest"])
+        self.assertEqual(status, 1)
+        self.assertGreaterEqual(report["lost"], 2)  # the verified note and the by-content copy
+        self.assertEqual(report["mismatches"], report["lost"] + report["changed"] + report["missing"])
+        detail = json.loads((Path(self.temp.name) / "account.json").read_text())
+        self.assertIn("INBOX/01-NEW/a/notes.md", detail["lost"])
+        self.assertEqual((Path(self.temp.name) / "account.json").stat().st_mode & 0o777, 0o600)
+
+    def test_gaps_closed_since_the_baseline_are_not_a_mismatch(self):
+        _, baseline, _ = self.build()
+        self.out = Path(self.temp.name) / "out2"
+        rules = {"schema": "retirement-dispositions/1", "rules": [
+            {"match": {"prefix": "tools/"}, "disposition": "tooling", "reason": "legacy tooling"}]}
+        _, later, _ = self.build(rules)
+        status, report = self.account(baseline["manifest"], later["manifest"])
+        self.assertEqual((status, report["mismatches"], report["improved"]), (0, 0, 1))
+
+    def test_changed_bytes_and_missing_entries_are_mismatches(self):
+        _, baseline, _ = self.build()
+        self.put("README.md", b"# changed since the baseline\n")
+        (self.tree / "tools/helper/run.py").unlink()
+        self.out = Path(self.temp.name) / "out2"
+        _, later, _ = self.build()
+        status, report = self.account(baseline["manifest"], later["manifest"])
+        self.assertEqual((status, report["changed"], report["missing"]), (1, 1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
