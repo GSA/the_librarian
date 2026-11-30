@@ -12,6 +12,7 @@ records each entry's ``qualification`` (and ``review_code``) on the entry.
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import threading
 
 from tools.context_index import renditions
 from tools.review_events import event_reader
@@ -19,6 +20,37 @@ from . import adapters, model_review, runner, selection_manifest, standing, stor
 from .contracts import IntakeError
 
 RUNNABLE = {"staged", "running", "retryable"}
+# Transport codes after which every later call of the run would fail alike: the provider refused
+# the credential (401, 403), or no credential could be resolved. Each ends the run (``credential_stop``).
+CREDENTIAL_CODES = {"http-401": "credentials_rejected", "http-403": "credentials_rejected",
+                    "credential-unavailable": "credentials_unavailable",
+                    "credential-command-unsupported": "credentials_unavailable"}
+
+
+def credential_stop(transport):
+    """``transport`` that ends the run at the first credential failure.
+
+    That call raises ``IntakeError`` (``credentials_rejected`` or ``credentials_unavailable``)
+    instead of returning a per-document ``transport-error``, and every later call raises the same
+    without reaching the provider, so the run stops before staging anything for the document and
+    every unsettled document stays pending for a rerun. ``stopped`` holds the code once tripped.
+    """
+    lock = threading.Lock()
+
+    def call(model, messages):
+        if call.stopped is not None:
+            raise IntakeError(call.stopped)
+        try:
+            return transport(model, messages)
+        except model_review.TransportError as error:
+            code = CREDENTIAL_CODES.get(error.code)
+            if code is None:
+                raise
+            with lock:
+                call.stopped = call.stopped or code
+            raise IntakeError(call.stopped) from None
+    call.stopped = None
+    return call
 
 
 def _selection_room(root, manifest, rendition):
@@ -179,6 +211,8 @@ def _new_review(root, entry, run, corr, event_id, reviewed, spent=None):
     run["usage"].update(reviewed["usage"])
     if reviewed["status"] != "reviewed":
         entry.update(qualification="pending-review", review_status=reviewed["status"])
+        if "code" in reviewed:
+            entry["transport_code"] = reviewed["code"]
         if "parts" in reviewed:
             entry["review_parts"] = reviewed["parts"]
         return None

@@ -249,7 +249,7 @@ def plan(root, selected, skipped, standing_policy, *, limit=None, inspected_form
     return report, work
 
 
-def _settle(root, head, run, prefetched, results):
+def _settle(root, head, run, prefetched, results, failed):
     """Review (unless resumed) and stage one head as a correction, then run and select it."""
     entry = _entry(head)
     base = "standing-" + cohort_review._standing_token(entry, run["policy_sha"])
@@ -262,6 +262,8 @@ def _settle(root, head, run, prefetched, results):
         run["usage"].update(reviewed["usage"])
         if reviewed["status"] != "reviewed":
             results[reviewed["status"]] += 1
+            if reviewed["status"] == "transport-error":
+                failed[reviewed.get("code") or "unknown"] += 1
             return
         if store.find_head(root, head["corr"], run["heads"])["correlation_id"] != head["corr"]:
             results["head-moved"] += 1  # another writer corrected it meanwhile
@@ -291,25 +293,35 @@ def _settle(root, head, run, prefetched, results):
 
 
 def apply(root, work, run, concurrency, *, adaptive=True, initial_concurrency=None):
-    """Work through ``work`` with up to ``concurrency`` model calls in flight; return the report part."""
+    """Work through ``work`` with up to ``concurrency`` model calls in flight; return the report part.
+
+    A credential failure ends the run with ``IntakeError`` (``cohort_review.credential_stop``);
+    other transport failures leave their heads as they were and are counted per code in
+    ``transport_errors``.
+    """
     transport = run["transport"]
     retries = getattr(transport, "retries", None)
     retried = Counter(retries) if retries is not None else None
     limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive)
-    results = Counter()
+    results, failed = Counter(), Counter()
     run = {**run, "heads": store.Heads()}
     with limiter.gating(transport) as gated:
-        run["transport"] = gated
+        run["transport"] = guarded = cohort_review.credential_stop(gated)
 
         def ahead(head, waiting):
             return (head["reason"] != "resume"
                     and cohort_review._free_room(root, run["manifest"]) > waiting)
         cohort_review.pipeline(work, concurrency, ahead,
                                lambda head: cohort_review._review(root, _entry(head), run),
-                               lambda head, prefetched: _settle(root, head, run, prefetched, results))
+                               lambda head, prefetched: _settle(root, head, run, prefetched, results, failed))
+    if guarded.stopped is not None:
+        raise IntakeError(guarded.stopped)
     report = {"results": dict(results),
               "usage": {k: run["usage"][k] for k in ("prompt_tokens", "completion_tokens")},
               "throughput": {**limiter.report(), "inspected_form": run["inspected_form"]}}
+    if failed:
+        # Per-code calls that failed in transport; those heads stay as they were for a rerun.
+        report["transport_errors"] = dict(sorted(failed.items()))
     if retries is not None:
         report["retries"] = {code: n for code, n in sorted((Counter(retries) - retried).items())}
     return report

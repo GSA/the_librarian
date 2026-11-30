@@ -2747,3 +2747,69 @@ class RereviewTests(QualifyCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(cohort.main(args + ["--apply"]), 2)
         self.assertEqual(json.loads(err.getvalue()), {"error": "models_config_required"})
+
+    def failing(self, code, on=(), **replies):
+        """``transport(**replies)``, except that a call whose prompt names any of ``on`` (every
+        call when ``on`` is empty) fails in transport with ``code``."""
+        ok = self.transport(**replies)
+
+        def fake(model, messages):
+            if not on or any(t in messages[-1]["content"] for t in on):
+                self.calls.append(model)
+                raise model_review.TransportError(code)
+            return ok(model, messages)
+        return fake
+
+    def cli(self, command, transport, *extra):
+        models = Path(self.temp.name) / "models.json"
+        models.write_text("{}")
+        args = [command, "--root", str(self.root), "--policy", self.POLICY,
+                "--manifest", "config/selection.local.json", "--model", "gpt-5.6-terra",
+                "--models-config", str(models), *extra]
+        if command == "qualify":
+            args += ["--inbox", str(self.inbox), "--system", "inbox", "--actor", "cohort-runner",
+                     "--context", "documents/context.md"]
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(model_review, "usai_transport", return_value=transport), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cohort.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_refused_credential_stops_the_run_and_leaves_every_document_pending(self):
+        with self.assertRaises(IntakeError) as caught:
+            self._qualify(self.failing("http-401"), concurrency=3)
+        self.assertEqual(caught.exception.code, "credentials_rejected")
+        # Only calls already in flight reach the provider; nothing is staged for any document.
+        self.assertLessEqual(len(self.calls), 3)
+        self.assertFalse([c for c in store.correlation_ids(self.root) if c.startswith("standing-")])
+        code, out, err = self.cli("qualify", self.failing("credential-unavailable"), "--concurrency", "1")
+        self.assertEqual((code, out, json.loads(err)), (2, "", {"error": "credentials_unavailable"}))
+
+        self._qualify(self.transport(incomplete=["Just text", "Plan"]))
+        ledger = store.correlation_ids(self.root)
+        spent = len(self.calls)
+        with self.assertRaises(IntakeError) as caught:
+            self.rereview(apply=True, transport=self.failing("http-403"), concurrency=1)
+        self.assertEqual(caught.exception.code, "credentials_rejected")
+        self.assertEqual((len(self.calls), store.correlation_ids(self.root)), (spent + 1, ledger))
+        self.assertEqual(self.rereview()["selected"], {"insufficient-inspected-scope": 2})
+        code, out, err = self.cli("rereview", self.failing("http-401"), "--apply")
+        self.assertEqual((code, out, json.loads(err)), (2, "", {"error": "credentials_rejected"}))
+        self.assertEqual(store.correlation_ids(self.root), ledger)
+
+    def test_other_transport_errors_leave_only_their_documents_pending_and_exit_1(self):
+        code, out, _ = self.cli("qualify", self.failing("http-500", on=["Just text"], incomplete=["Plan"]))
+        counts = json.loads(out)["counts"]
+        self.assertEqual(code, 1)
+        self.assertEqual(counts["transport_errors"], {"http-500": 1})
+        self.assertEqual(counts["qualification"], {"qualified": 4, "pending-review": 2})
+        self.assertEqual(counts["published"], 1)
+
+        code, out, _ = self.cli("rereview", self.failing("http-502", on=["Plan"]), "--apply")
+        report = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertEqual((report["results"], report["transport_errors"]),
+                         ({"transport-error": 1}, {"http-502": 1}))
+        self.assertEqual(self.rereview()["selected"], {"insufficient-inspected-scope": 1})
+        code, out, _ = self.cli("rereview", self.transport(), "--apply")
+        self.assertEqual((code, json.loads(out)["results"]), (0, {"qualified": 1}))

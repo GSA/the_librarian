@@ -960,6 +960,27 @@ restated here.
   reviewer state full coverage compactly while the completeness gate is unchanged. Evidence:
   `tests/test_intake_cohort.py::RereviewTests`.
 
+- **Failed model calls are not reported as success by `qualify` or `rereview --apply`.** A
+  credential failure (HTTP 401/403, or no credential resolvable: `credential-unavailable`,
+  `credential-command-unsupported`) would fail every later call alike, so
+  `cohort_review.credential_stop` ends the run at the first one: that call raises
+  `IntakeError` (`credentials_rejected` / `credentials_unavailable`), later calls fail without
+  reaching the provider, calls already in flight are the only others made, nothing is staged for
+  the failed or unsettled documents, `qualify` neither reconciles nor publishes, and the CLI
+  prints `{"error": code}` to stderr with exit 2. Documents settled before it keep their saved
+  reviews, so a rerun after the credential is fixed pays only for the rest. Any other transport
+  failure (retries exhausted on 429/5xx/network, other HTTP codes, invalid responses) stays
+  per-document: the document stays pending (`qualify` entry `review_status` `transport-error`
+  with `transport_code`; a `rereview` head is left as it was), the rest of the run proceeds
+  (partial processing), and the report counts the failures per body-free code
+  (`counts.transport_errors` for `qualify`, `transport_errors` for `rereview`). The CLI then
+  exits 1 after printing the report, so a caller that treats exit 0 as done reruns the stage.
+  This was observed on a live instance whose expired key made every call of a rereview and two
+  qualify runs fail with HTTP 401 while each exited 0 with zero tokens. Evidence:
+  `tests/test_intake_cohort.py::RereviewTests`
+  (`test_a_refused_credential_stops_the_run_and_leaves_every_document_pending`,
+  `test_other_transport_errors_leave_only_their_documents_pending_and_exit_1`).
+
 - **A rendition too large for one review call is reviewed in contiguous parts** (Kata m378).
   `model_review.plan` builds the prompts. A rendition that fits `MAX_PROMPT_CHARS` (400,000
   characters of system and user prompt) and the policy budget is one prompt, byte-identical to

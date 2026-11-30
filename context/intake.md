@@ -828,6 +828,16 @@ timeout errors are retried up to 5 calls in total, waiting a numeric
 capped at 60 s and all waits within 600 s; other HTTP errors and invalid replies
 fail at once and the rendition stays `pending-review`.
 
+**Failed calls make `qualify` and `rereview --apply` fail.** An HTTP 401 or 403, or a credential
+that cannot be resolved, stops the run at once: no further call is made, nothing is staged for the
+remaining documents, `qualify` does not publish, and the command prints
+`{"error": "credentials_rejected"}` (or `credentials_unavailable`) to stderr and exits 2. Renew
+the key and rerun; documents reviewed before the failure are not paid for again. Any other
+transport failure leaves only that document pending, the run continues, the printed report counts
+the failures per code (`counts.transport_errors` for `qualify`, `transport_errors` for
+`rereview`, e.g. `{"http-500": 2}`), and the command exits 1. Rerun the stage until it exits 0;
+saved reviews cost nothing.
+
 **Oversized renditions are reviewed in parts.** A rendition whose reviewer prompt would exceed
 400,000 characters, or whose records or pages exceed the policy budget, is cut into contiguous
 parts of whole records (every record and warning in exactly one part, warnings in part 1) and
