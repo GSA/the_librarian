@@ -302,11 +302,12 @@ def apply(root, work, run, concurrency, *, adaptive=True, initial_concurrency=No
     transport = run["transport"]
     retries = getattr(transport, "retries", None)
     retried = Counter(retries) if retries is not None else None
-    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive)
+    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive,
+                               halt=cohort_review.CREDENTIAL_CODES)
     results, failed = Counter(), Counter()
     run = {**run, "heads": store.Heads()}
     with limiter.gating(transport) as gated:
-        run["transport"] = guarded = cohort_review.credential_stop(gated)
+        run["transport"] = cohort_review.credential_stop(gated)
 
         def ahead(head, waiting):
             return (head["reason"] != "resume"
@@ -314,8 +315,7 @@ def apply(root, work, run, concurrency, *, adaptive=True, initial_concurrency=No
         cohort_review.pipeline(work, concurrency, ahead,
                                lambda head: cohort_review._review(root, _entry(head), run),
                                lambda head, prefetched: _settle(root, head, run, prefetched, results, failed))
-    if guarded.stopped is not None:
-        raise IntakeError(guarded.stopped)
+    cohort_review.check_credentials(limiter)
     report = {"results": dict(results),
               "usage": {k: run["usage"][k] for k in ("prompt_tokens", "completion_tokens")},
               "throughput": {**limiter.report(), "inspected_form": run["inspected_form"]}}

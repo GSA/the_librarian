@@ -6,6 +6,11 @@ overload (HTTP 503), and adds one back after a window of clean replies, always s
 within ``[1, N]``. Every model call of a run, on any thread, passes through it, so at most
 ``limit`` calls are in flight. It decides only how many calls overlap: what is reviewed, the
 order of ledger work, token accounting and every outcome are unchanged.
+
+A limiter built with ``halt`` codes (``qualify`` and ``rereview`` pass the credential codes) also
+stops the run's model traffic: once any attempt fails with one of them, no further attempt is
+admitted. Attempts waiting for a slot, and retries after a backoff wait, then fail with that code
+without reaching the provider; ``halted`` holds the code.
 """
 import collections
 import contextlib
@@ -16,7 +21,8 @@ THROTTLE_CODES = frozenset({"http-429", "http-503"})
 
 
 class Limiter:
-    def __init__(self, cap, *, initial=None, adaptive=True, decrease=0.5, clock=time.monotonic):
+    def __init__(self, cap, *, initial=None, adaptive=True, decrease=0.5, clock=time.monotonic,
+                 halt=frozenset()):
         initial = cap if initial is None or not adaptive else initial
         if (type(cap) is not int or cap < 1 or type(initial) is not int
                 or not 1 <= initial <= cap or not 0 < decrease < 1):
@@ -28,6 +34,7 @@ class Limiter:
         self._in_flight = self._calls = self._max_in_flight = 0
         self._generation = self._clean = self._backoffs = self._signals = 0
         self._lowest = initial
+        self._halt, self.halted = frozenset(halt), None
         self._busy, self._started = 0.0, clock()
         self._mark = self._started
 
@@ -41,23 +48,30 @@ class Limiter:
         self._mark = now
 
     def acquire(self):
-        """Wait, in arrival order, for a free slot; this thread then holds one."""
+        """Wait, in arrival order, for a free slot; this thread then holds one.
+
+        Returns False, holding no slot, once the limiter is ``halted``."""
         with self._cond:
             me = object()
             self._queue.append(me)
             try:
-                while self._queue[0] is not me or self._in_flight >= self.limit:
+                while self.halted is None and (self._queue[0] is not me or self._in_flight >= self.limit):
                     self._cond.wait()
             except BaseException:
                 self._queue.remove(me)
                 self._cond.notify_all()
                 raise
+            if self.halted is not None:
+                self._queue.remove(me)
+                self._cond.notify_all()
+                return False
             self._queue.popleft()
             self._tick()
             self._in_flight += 1
             self._max_in_flight = max(self._max_in_flight, self._in_flight)
             self._local.slot = [self._generation, False]
             self._cond.notify_all()
+            return True
 
     def release(self, clean):
         """Free this thread's slot; a clean reply with no throttle signal earns additive increase."""
@@ -98,6 +112,11 @@ class Limiter:
     def _observe(self, code):
         if code in THROTTLE_CODES:
             self.throttled(code)
+        if code in self._halt:
+            # Set while this attempt still holds its slot, so no waiting attempt is admitted after it.
+            with self._cond:
+                self.halted = self.halted or code
+                self._cond.notify_all()
 
     def attempt(self, fn):
         """Run one HTTP attempt ``fn() -> (reply, failure)`` in a slot, then free it.
@@ -106,7 +125,8 @@ class Limiter:
         while the slot is still held; the slot is released before the transport waits to retry,
         and the retry takes a slot again under the then-current limit.
         """
-        self.acquire()
+        if not self.acquire():
+            return None, (self.halted, False, None)
         clean = False
         try:
             result = fn()
@@ -115,6 +135,9 @@ class Limiter:
                 self._observe(failure[0])
             clean = failure is None
             return result
+        except Exception as error:
+            self._observe(getattr(error, "code", None))
+            raise
         finally:
             self.release(clean)
 
@@ -136,7 +159,9 @@ class Limiter:
             return
 
         def gated(model, messages):
-            self.acquire()
+            if not self.acquire():
+                from .model_review import TransportError  # model_review imports this module
+                raise TransportError(self.halted)
             clean = False
             try:
                 reply = transport(model, messages)

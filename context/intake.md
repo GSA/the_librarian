@@ -829,7 +829,8 @@ capped at 60 s and all waits within 600 s; other HTTP errors and invalid replies
 fail at once and the rendition stays `pending-review`.
 
 **Failed calls make `qualify` and `rereview --apply` fail.** An HTTP 401 or 403, or a credential
-that cannot be resolved, stops the run at once: no further call is made, nothing is staged for the
+that cannot be resolved, stops the run at once: no further request is sent (queued calls and
+retries included; only requests already sent complete), nothing is staged for the
 remaining documents, `qualify` does not publish, and the command prints
 `{"error": "credentials_rejected"}` (or `credentials_unavailable`) to stderr and exits 2. Renew
 the key and rerun; documents reviewed before the failure are not paid for again. Any other

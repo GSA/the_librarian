@@ -962,10 +962,11 @@ restated here.
 
 - **Failed model calls are not reported as success by `qualify` or `rereview --apply`.** A
   credential failure (HTTP 401/403, or no credential resolvable: `credential-unavailable`,
-  `credential-command-unsupported`) would fail every later call alike, so
-  `cohort_review.credential_stop` ends the run at the first one: that call raises
-  `IntakeError` (`credentials_rejected` / `credentials_unavailable`), later calls fail without
-  reaching the provider, calls already in flight are the only others made, nothing is staged for
+  `credential-command-unsupported`) would fail every later call alike, so the run ends at the
+  first one: the run's `throttle.Limiter` (built with `halt` codes) then admits no HTTP attempt,
+  so calls queued for a slot and retries after a backoff wait fail without reaching the provider
+  (only requests already sent complete), and `cohort_review.credential_stop` raises each such
+  failure as `IntakeError` (`credentials_rejected` / `credentials_unavailable`). Nothing is staged for
   the failed or unsettled documents, `qualify` neither reconciles nor publishes, and the CLI
   prints `{"error": code}` to stderr with exit 2. Documents settled before it keep their saved
   reviews, so a rerun after the credential is fixed pays only for the rest. Any other transport
@@ -979,7 +980,8 @@ restated here.
   qualify runs fail with HTTP 401 while each exited 0 with zero tokens. Evidence:
   `tests/test_intake_cohort.py::RereviewTests`
   (`test_a_refused_credential_stops_the_run_and_leaves_every_document_pending`,
-  `test_other_transport_errors_leave_only_their_documents_pending_and_exit_1`).
+  `test_other_transport_errors_leave_only_their_documents_pending_and_exit_1`),
+  `tests/test_throttle.py::LimiterTests::test_a_halt_code_admits_no_further_attempt_queued_or_retried`.
 
 - **A rendition too large for one review call is reviewed in contiguous parts** (Kata m378).
   `model_review.plan` builds the prompts. A rendition that fits `MAX_PROMPT_CHARS` (400,000

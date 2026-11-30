@@ -484,7 +484,8 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
     snapshot = event_reader.read_snapshot(root)
     retries = getattr(transport, "retries", None)
     retried = Counter(retries) if retries is not None else None
-    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive)
+    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive,
+                               halt=cohort_review.CREDENTIAL_CODES)
     with limiter.gating(transport) as gated:
         guarded = cohort_review.credential_stop(gated)
         cohort_review.review_all(root, extracted, {
@@ -492,8 +493,7 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
             "manifest": manifest, "model": model, "transport": guarded, "usage": usage,
             "snapshot": snapshot, "inspected_form": inspected_form, "deferred": deferred,
             "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}, concurrency)
-    if guarded.stopped is not None:
-        raise IntakeError(guarded.stopped)
+    cohort_review.check_credentials(limiter)
     others = _reconcile_qualified(root, manifest, system, current, cohorts, extracted, keep)
     pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
     others["orphaned"] = pruned["orphaned"]

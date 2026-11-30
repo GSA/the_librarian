@@ -12,7 +12,6 @@ records each entry's ``qualification`` (and ``review_code``) on the entry.
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import threading
 
 from tools.context_index import renditions
 from tools.review_events import event_reader
@@ -28,29 +27,29 @@ CREDENTIAL_CODES = {"http-401": "credentials_rejected", "http-403": "credentials
 
 
 def credential_stop(transport):
-    """``transport`` that ends the run at the first credential failure.
+    """``transport``, already gated by a ``throttle.Limiter(..., halt=CREDENTIAL_CODES)``, that
+    ends the run at the first credential failure.
 
-    That call raises ``IntakeError`` (``credentials_rejected`` or ``credentials_unavailable``)
-    instead of returning a per-document ``transport-error``, and every later call raises the same
-    without reaching the provider, so the run stops before staging anything for the document and
-    every unsettled document stays pending for a rerun. ``stopped`` holds the code once tripped.
+    The limiter admits no HTTP attempt after it (a queued call or a retry fails with the same code
+    without reaching the provider), and here each such failure raises ``IntakeError``
+    (``credentials_rejected`` or ``credentials_unavailable``) instead of becoming a per-document
+    ``transport-error``, so nothing is staged for the document and every unsettled one stays pending.
     """
-    lock = threading.Lock()
-
     def call(model, messages):
-        if call.stopped is not None:
-            raise IntakeError(call.stopped)
         try:
             return transport(model, messages)
         except model_review.TransportError as error:
-            code = CREDENTIAL_CODES.get(error.code)
-            if code is None:
+            if error.code not in CREDENTIAL_CODES:
                 raise
-            with lock:
-                call.stopped = call.stopped or code
-            raise IntakeError(call.stopped) from None
-    call.stopped = None
+            raise IntakeError(CREDENTIAL_CODES[error.code]) from None
     return call
+
+
+def check_credentials(limiter):
+    """Raise ``credential_stop``'s ``IntakeError`` when ``limiter`` halted on a credential failure,
+    even one whose document was settled by another writer meanwhile."""
+    if limiter.halted is not None:
+        raise IntakeError(CREDENTIAL_CODES[limiter.halted])
 
 
 def _selection_room(root, manifest, rendition):

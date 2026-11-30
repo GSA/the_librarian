@@ -2777,10 +2777,10 @@ class RereviewTests(QualifyCase):
 
     def test_a_refused_credential_stops_the_run_and_leaves_every_document_pending(self):
         with self.assertRaises(IntakeError) as caught:
-            self._qualify(self.failing("http-401"), concurrency=3)
+            self._qualify(self.failing("http-401"), concurrency=6, initial_concurrency=1)
         self.assertEqual(caught.exception.code, "credentials_rejected")
-        # Only calls already in flight reach the provider; nothing is staged for any document.
-        self.assertLessEqual(len(self.calls), 3)
+        # Calls queued for a slot never reach the provider; nothing is staged for any document.
+        self.assertEqual(len(self.calls), 1)
         self.assertFalse([c for c in store.correlation_ids(self.root) if c.startswith("standing-")])
         code, out, err = self.cli("qualify", self.failing("credential-unavailable"), "--concurrency", "1")
         self.assertEqual((code, out, json.loads(err)), (2, "", {"error": "credentials_unavailable"}))
