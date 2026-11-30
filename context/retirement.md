@@ -189,22 +189,67 @@ dispositions file and `deletions.jsonl` stay.
 ## Restore drill
 
 Proves the archive and the instance backups are recoverable before the tree is removed (Kata r49h
-owns the drill's results and the soak record; this is the procedure):
+owns the drill's results and the soak record; this is the procedure). Run it in a private directory
+on a volume with room for the cold archive, its extraction and the restored instance at once (about
+twice the tree plus the instance); never in `/tmp` on a RAM-backed filesystem. Nothing here writes the
+live tree or the live instance: restore into a new root and compare. Use the drill's own checkout
+(`.venv/bin/python`), not a command run from the restored root, which has no virtual environment.
 
-1. Restore the cold archive into a temporary location (step 4.3) and verify every file against the
-   manifest and `git fsck`.
-2. Restore the instance from its backups into a temporary root following the instance backup
-   policy ([backups](../README.md#configuration)); run `python -m tools.store_audit --root TEMP_ROOT` and
-   a `status`/`search` smoke test against the restored root.
-3. Confirm the restored catalog accounts for the manifest: re-run `manifest --catalog-file` against
-   the restored catalog with the same dispositions file and compare the `summary.json` category counts
-   with the original run. Every `receipt-verified` and `receipt-by-content` entry must have its
-   receipt (its SHA-256 among the restored catalog's originals), and the resolved categories are checked
-   separately: `disposition:*` entries against the dispositions file, `archive-expanded` entries
-   against their stored expansion manifests (each member's bytes present or in the catalog),
-   `git-internal` by the bundle check in step 4.1, and `symlink` and `empty-file` by the byte check
-   of step 4.3.
-4. Record counts, mismatches (must be 0) and timings.
+**A. Cold archive.**
+
+1. `sha256sum -c` the archive copies, then extract `tree.tar` into an empty directory (step 4.3).
+2. `python -m tools.retirement verify --manifest MANIFEST --tree RESTORED_TREE --report REPORT`:
+   `mismatches` must be 0 (it also fails on any extra file). Run `git -C RESTORED_TREE fsck --full`
+   (dangling commits are normal; the exit status must be 0).
+3. Repeat `verify` against the live tree, so a file that changed after the manifest is caught. After step 5
+   has deleted archive originals, pass the retained `deletions.jsonl` (`--deletions`, as in step 6) for the
+   live tree only; the restored cold archive is always verified without it, so every original must be present.
+4. Check the bundle on its own: `git bundle verify`, a mirror clone, `fsck --full --strict`, and
+   `git for-each-ref` identical to the recorded refs and the same tree object for every branch.
+
+**B. Instance backups.**
+
+1. Verify and extract the instance backup into a new root. Confirm which stores it holds
+   (`tar -tzf`); the backup policy decides what it excludes, and the list below is what the
+   drill must account for separately.
+2. A restore to another path needs `python -m tools.initialize --root NEWROOT --relocate`: the intake
+   ledger is bound to the root it was written under, and until it is rebound the audit reports
+   `intake-ledger: corrupt_request`. The same command prints a missing derived index as a
+   `status` failure; that is expected until step 4.
+3. `python -m tools.store_audit --root NEWROOT` must report every store `ok` (catalog, review events,
+   claim corrections, intake ledger, and the newest backup of each), plus
+   `python -m tools.context_index.integrity --root NEWROOT audit` (`clean: true`, 0 mismatches) once the
+   retained files below are in place.
+4. Rebuild the derived index (`python -m tools.context_index.cli --root NEWROOT build`; it is not
+   a backed-up store) and run the smoke test: `status` (`fresh: true`, document and section counts
+   equal the live index), `search` (hits with locators) and `cohort docs-status`.
+   `build` refuses to publish while any selected extraction is missing or differs from its pin, so
+   it is also the proof that the restored instance holds every retained rendition.
+5. **Retained files outside the stores.** Check what the backup left out against the instance layout:
+   the extractions home (renditions the index pins), `<intake home>/archives/*/members` (the only
+   retained bytes of an archive once its original is deleted, step 5) and the index. A backup that
+   omits the extractions or the members cannot, by itself, restore a searchable instance or
+   survive the deletion of an archive original. Either extend the backup, or prove the omitted
+   directories are re-creatable from what the backup does hold, before relying on it.
+
+**C. Catalog accounting.**
+
+1. Rebuild the manifest of the restored tree against the restored instance with the same `--system`
+   labels and dispositions file as the baseline (`manifest ... --root NEWROOT` without
+   `--catalog-file`, or with the restored backup's catalog file).
+2. `python -m tools.retirement account --baseline BASELINE_MANIFEST --restored RESTORED_MANIFEST --report REPORT`
+   fails (exit 1) on any baseline entry whose receipt, expansion or explicit resolution the restored
+   instance no longer accounts for (`lost`), whose bytes or receipt differ (`changed`) or that is
+   absent (`missing`). A gap the restore closed is `improved`; one that stays open is not a restore
+   failure (it was already unresolved in the baseline). `restored_categories` should equal
+   `baseline_categories` when the restored catalog is the baseline's own revision.
+3. The resolved categories are checked separately: `disposition:*` entries against the dispositions
+   file, `archive-expanded` entries against their stored expansion manifests (each member's bytes
+   present or in the catalog), `git-internal` by the bundle check in A.4, and `symlink` and
+   `empty-file` by the byte check of A.2.
+
+**D. Record** counts, mismatches (must be 0), timings and the backup's exclusions in the retirement
+Kata. A drill proves the backup it ran against; repeat it after any retaken backup (step 5).
 
 ## Safety notes
 
