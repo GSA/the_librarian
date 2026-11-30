@@ -400,6 +400,12 @@ def _qualification_counts(report, extracted, others, published):
         "entries": sum(e.get("review_code") == "selection-capacity" for e in extracted),
         "model_calls_skipped": sum(bool(e.get("capacity_call_skipped")) for e in extracted)}
     counts["published"] = int(published)
+    failed = Counter(e.get("transport_code", "unknown") for e in extracted
+                     if e.get("review_status") == "transport-error")
+    if failed:
+        # Model calls that failed in transport, per body-free code; those entries stay pending-review
+        # and the CLI exits 1 so a resuming caller reruns the stage.
+        counts["transport_errors"] = dict(sorted(failed.items()))
     deferred = sum(e.get("review_status") == "parts-deferred" for e in extracted)
     if deferred:
         # Left for a separately approved run by ``max_parts``; no call was made for them.
@@ -434,6 +440,14 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
     ``exclusions`` (``exclusions.Rules``) keeps the files its rules match out of extraction, model
     review and selection; they get receipts and are reported ``excluded`` (see ``exclusions``). Their
     earlier selections of this cohort are dropped like those of any file no longer extracted.
+
+    A model call refused for its credential (HTTP 401/403) or made without one ends the run with
+    ``IntakeError`` (``credentials_rejected``/``credentials_unavailable``) before anything is
+    staged for that document: no further call is made, every unsettled document stays pending,
+    documents settled earlier keep their saved reviews and selections, and nothing is published
+    (a rerun or ``publish`` continues). Other transport failures leave only their entries ``pending-review``
+    (``review_status`` ``transport-error``, ``transport_code``) and are counted per code in
+    ``counts["transport_errors"]``.
     """
     _check_options(concurrency, initial_concurrency, inspected_form, deferred)
     _check_narrowing(receipts, max_parts)
@@ -470,13 +484,16 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
     snapshot = event_reader.read_snapshot(root)
     retries = getattr(transport, "retries", None)
     retried = Counter(retries) if retries is not None else None
-    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive)
+    limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive,
+                               halt=cohort_review.CREDENTIAL_CODES)
     with limiter.gating(transport) as gated:
+        guarded = cohort_review.credential_stop(gated)
         cohort_review.review_all(root, extracted, {
             "policy": standing_policy, "policy_path": policy_path, "policy_sha": policy_sha,
-            "manifest": manifest, "model": model, "transport": gated, "usage": usage,
+            "manifest": manifest, "model": model, "transport": guarded, "usage": usage,
             "snapshot": snapshot, "inspected_form": inspected_form, "deferred": deferred,
             "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}, concurrency)
+    cohort_review.check_credentials(limiter)
     others = _reconcile_qualified(root, manifest, system, current, cohorts, extracted, keep)
     pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
     others["orphaned"] = pruned["orphaned"]
@@ -510,7 +527,9 @@ def rereview(root, *, policy_path, manifest, model, transport=None, apply=False,
     run makes no model call and writes nothing; it reports the selection per reason and the
     estimated model calls and tokens (``cost_estimate``: a ``model_review.estimate`` file keyed by
     model). ``limit`` bounds the renditions of one run; rerunning continues where it stopped.
-    ``receipts`` and ``max_parts`` narrow the selection as for ``qualify``.
+    ``receipts`` and ``max_parts`` narrow the selection as for ``qualify``. A credential failure
+    ends an applied run with ``IntakeError`` as in ``qualify``; other transport failures are
+    counted per code in ``transport_errors`` and leave their heads for a rerun.
     """
     _check_options(concurrency, initial_concurrency, inspected_form, deferred)
     _check_narrowing(receipts, max_parts)
@@ -727,8 +746,15 @@ def _parser():
     return parser
 
 
+EXIT_STATUS = ("exit status: 1 when model calls failed in transport (counted per code in "
+               "transport_errors; those documents stay pending and the rest are processed); "
+               "2 on an error such as credentials_rejected or credentials_unavailable, which stops "
+               "the run at the first refused or missing credential; otherwise 0")
+
+
 def _model_options(command, *, models_required, deferred):
     """The model review options ``qualify`` and ``rereview`` share."""
+    command.epilog = EXIT_STATUS
     command.add_argument("--policy", required=True, dest="policy_path")
     command.add_argument("--manifest", required=True)
     command.add_argument("--models-config", required=models_required, type=Path,
@@ -878,8 +904,9 @@ def main(argv=None):
         if args.command in {"expand-archives", "delete-archive-original"}:
             return _archive_command(args)
         if args.command == "rereview":
-            print(json.dumps(_rereview(args), sort_keys=True))
-            return 0
+            report = _rereview(args)
+            print(json.dumps(report, sort_keys=True))
+            return 1 if report.get("transport_errors") else 0
         if args.command == "deselect":
             report = _deselect(args)
             if args.report:
@@ -904,7 +931,8 @@ def main(argv=None):
         if key in report:
             summary[key] = report[key]
     print(json.dumps(summary, sort_keys=True))
-    return 0
+    # Documents whose model call failed in transport stay pending: the run did not succeed.
+    return 1 if report["counts"].get("transport_errors") else 0
 
 
 if __name__ == "__main__":

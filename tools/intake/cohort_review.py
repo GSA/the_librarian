@@ -19,6 +19,37 @@ from . import adapters, model_review, runner, selection_manifest, standing, stor
 from .contracts import IntakeError
 
 RUNNABLE = {"staged", "running", "retryable"}
+# Transport codes after which every later call of the run would fail alike: the provider refused
+# the credential (401, 403), or no credential could be resolved. Each ends the run (``credential_stop``).
+CREDENTIAL_CODES = {"http-401": "credentials_rejected", "http-403": "credentials_rejected",
+                    "credential-unavailable": "credentials_unavailable",
+                    "credential-command-unsupported": "credentials_unavailable"}
+
+
+def credential_stop(transport):
+    """``transport``, already gated by a ``throttle.Limiter(..., halt=CREDENTIAL_CODES)``, that
+    ends the run at the first credential failure.
+
+    The limiter admits no HTTP attempt after it (a queued call or a retry fails with the same code
+    without reaching the provider), and here each such failure raises ``IntakeError``
+    (``credentials_rejected`` or ``credentials_unavailable``) instead of becoming a per-document
+    ``transport-error``, so nothing is staged for the document and every unsettled one stays pending.
+    """
+    def call(model, messages):
+        try:
+            return transport(model, messages)
+        except model_review.TransportError as error:
+            if error.code not in CREDENTIAL_CODES:
+                raise
+            raise IntakeError(CREDENTIAL_CODES[error.code]) from None
+    return call
+
+
+def check_credentials(limiter):
+    """Raise ``credential_stop``'s ``IntakeError`` when ``limiter`` halted on a credential failure,
+    even one whose document was settled by another writer meanwhile."""
+    if limiter.halted is not None:
+        raise IntakeError(CREDENTIAL_CODES[limiter.halted])
 
 
 def _selection_room(root, manifest, rendition):
@@ -179,6 +210,8 @@ def _new_review(root, entry, run, corr, event_id, reviewed, spent=None):
     run["usage"].update(reviewed["usage"])
     if reviewed["status"] != "reviewed":
         entry.update(qualification="pending-review", review_status=reviewed["status"])
+        if "code" in reviewed:
+            entry["transport_code"] = reviewed["code"]
         if "parts" in reviewed:
             entry["review_parts"] = reviewed["parts"]
         return None

@@ -191,6 +191,59 @@ class LimiterTests(unittest.TestCase):
         limiter = throttle.Limiter(5, initial=1, adaptive=False)
         self.assertEqual((limiter.limit, limiter.report()["initial"]), (5, 5))
 
+    def test_a_halt_code_admits_no_further_attempt_queued_or_retried(self):
+        limiter, calls = throttle.Limiter(6, initial=1, halt={"http-401"}), []
+
+        def rejected(model, messages):
+            calls.append(model)
+            time.sleep(0.05)  # the other callers queue behind the single slot meanwhile
+            raise TransportError("http-401")
+        codes = []
+
+        def worker():
+            try:
+                gated("m", [])
+            except TransportError as error:
+                codes.append(error.code)
+        with limiter.gating(rejected) as gated:
+            threads = [threading.Thread(target=worker) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual((len(calls), codes, limiter.halted), (1, ["http-401"] * 6, "http-401"))
+        self.assertEqual(limiter.report()["calls"], 1)
+
+        # A real transport's retry after a backoff wait is not sent once another call was refused.
+        import email.message
+        import io
+        import tempfile
+        import urllib.error
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory) / "models.json"
+            models.write_text(json.dumps({"providers": {"usai": {
+                "baseUrl": "https://api.example.invalid/v1", "apiKey": "k", "models": [{"id": "m"}]}}}))
+            statuses = [503, 401]
+
+            def urlopen(request, timeout):
+                raise urllib.error.HTTPError(request.full_url, statuses.pop(0), "e",
+                                             email.message.Message(), io.BytesIO(b""))
+            limiter = throttle.Limiter(2, halt={"http-401"})
+            failed = []
+
+            def sleep(seconds):
+                try:
+                    transport("m", [])
+                except TransportError as error:
+                    failed.append(error.code)
+            transport = model_review.usai_transport(models, urlopen=urlopen, sleep=sleep)
+            with limiter.gating(transport):
+                with self.assertRaises(TransportError) as caught:
+                    transport("m", [])
+        self.assertEqual((statuses, failed, caught.exception.code), ([], ["http-401"], "http-401"))
+        self.assertEqual(limiter.report()["calls"], 2)
+
 
 class RangeFormTests(unittest.TestCase):
     EXPECTED = {"records": list(range(10)), "warnings": ["#/payload/warnings/0"]}
