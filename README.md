@@ -381,6 +381,7 @@ Run these from the clone root. Each supports `--help`.
 | `python -m tools.extraction.provision_libreoffice` | Optional legacy Office runtime: `install` (no root; pinned, checksum-verified), `install-system` (sudo; apt-get/dnf with bubblewrap), `verify`, `status`; see [tools/extraction/README.md](tools/extraction/README.md#legacy-office-conversion-libreoffice) |
 | `python -m tools.extraction.office_runtime` | `status`: whether legacy Office files convert now, and under which sandbox |
 | `python -m tools.retirement` | Read-only retirement manifest of a legacy tree joined to catalog receipts (`manifest`) and byte check of a restored copy (`verify`); see [context/retirement.md](context/retirement.md) |
+| `python -m tools.instance_backup` | Portable whole-instance backup (`create`, `verify`, `inspect`): verified store snapshots plus every retained file a restored instance needs to be searchable, including extractions and archive members; see [Instance backup](#instance-backup) |
 | `python -m tools.store_audit` | Scheduled full verification of the catalog, review events, claim corrections (when initialized), intake ledger and newest backups; JSON report, exit 1 if any store is flagged (cron/systemd timer; see the design doc) |
 | `python -m tools.review_events.event_store` | Review store: `init`, `status`, `audit`, `schema`, `get`, `append`, `backup`, `verify-backup`, `restore` |
 | `python -m tools.review_events.event_reader` | Query (`query`) and export (`export`) reviews |
@@ -461,6 +462,52 @@ Schedule it with the file audit above, for example `23 3 * * *  cd /path/to/inst
 -m tools.store_audit --root . > .local/store-audit.json || mail -s "Librarian store audit" owner@example.org
 < .local/store-audit.json`. Details and the tamper classes each check catches:
 [design](docs/design/current-state.md#store-validation-cadence-kata-91h5).
+
+### Instance backup
+
+`tools.backups` keeps per-store snapshots inside `.local`; they do not restore a searchable instance on
+another host. `tools.instance_backup` writes one portable archive (Kata t09t):
+
+```sh
+.venv/bin/python -m tools.instance_backup --root "$PWD" create --output /backups/librarian-20261201
+.venv/bin/python -m tools.instance_backup verify /backups/librarian-20261201 --require-searchable
+.venv/bin/python -m tools.instance_backup inspect /backups/librarian-20261201
+```
+
+`create` writes `<output>.tar.gz`, `<output>.tar.gz.sha256` and a body-free `<output>.manifest.json`
+(mode `0600`; the output must be outside the instance and must not exist). It holds verified snapshots of
+the catalog, the review events, the claim corrections (when initialized) and an online SQLite backup of
+the intake ledger (never the live database, journal or lock files), `config/*.local.json`, the selection
+manifest, `documents/`, `sources/`, `human-dropbox/` when present, the extractions home, `findings/` and
+`archives/` **including the expanded `members/`** under the intake home. It leaves out `.venv*`,
+`__pycache__`, credential files by well-known name (`.env*`, `*.pem`, `id_rsa`...), locks and partial
+files, the stores' own `backups/` directories and the derived index. `--exclude-archive-members` drops
+the members (only for archives whose originals still exist elsewhere); the manifest records it.
+
+The manifest carries store revisions, section file, directory and byte counts, what was excluded and two
+flags, recomputed from the archive by `verify`: `searchable_restore_ready` (the catalog and review events
+are present and the selection manifest's documents and renditions, and every retained file the catalog pins
+for the selected receipts, are archived with the pinned hashes: the backup can rebuild the index) and
+`archive_deletion_safe` (every extracted archive member is archived with its recorded hash and nothing
+depends on a folder outside the instance: safe to continue to `cohort delete-archive-original`).
+`verify --require-searchable` and `--require-archive-deletion-safe` exit 1 when a flag is false. `verify`
+checks the tarball SHA-256, every entry (names without `..` or absolute paths, only regular files and
+directories, no special modes), each file's hash, and the embedded SQLite snapshots (`integrity_check`,
+identity, revision); it reads only the backup. A sound backup is a snapshot of one moment per store, taken
+store by store; stop intake runs while it is created for one consistent point.
+
+To restore, clone the toolkit at the new path and extract over it, then rebuild the derived index and
+rebind the ledger to the new host path:
+
+```sh
+tar -xzf librarian-20261201.tar.gz -C /new/instance --exclude=.instance-backup
+cd /new/instance
+.venv/bin/python -m tools.context_index.context_index build
+.venv/bin/python -m tools.initialize --relocate
+.venv/bin/python -m tools.store_audit --root .
+.venv/bin/python -m tools.context_index.integrity --root . audit
+.venv/bin/python -m tools.context_index.context_index search "a term"
+```
 
 ## MCP for consumer agents
 

@@ -1128,7 +1128,43 @@ restated here.
   corruption-then-retention, prune, `tools.backups` CLI, `synchronous=FULL` at init),
   `tests/test_catalog_daily_snapshot.py`.
 - Not covered: offsite copies, scheduled backups, snapshots of the intake ledger
-  and the rebuildable index.
+  and the rebuildable index by `tools.backups` (the instance backup below covers the ledger).
+- **Instance backup (Kata t09t).** `python -m tools.instance_backup` (`create`, `verify`, `inspect`) writes one
+  portable `<output>.tar.gz` with a `.sha256` file and a body-free `.manifest.json` (all `0600`; output must be
+  outside the instance, new, and below no symlink). Stores come first: the catalog, review events and claim
+  corrections (when initialized) through their own `backup` and verification, and the intake ledger through
+  `Connection.backup` under the ledger writer lock followed by `integrity_check` and `foreign_key_check`;
+  live databases, journals and locks are never read as files. They are taken one after another, so the
+  manifest records each store's revision rather than claiming one instant. Then every retained file is
+  streamed once, hashed from the bytes written (a size or mtime change while read refuses the backup):
+  `config/*.local.json`, the selection manifest, `.local/instance.json`, the policy's markdown and original
+  roots, `human-dropbox/`, the extractions home, `<intake home>/findings` and `<intake home>/archives` with
+  `members/`. The layout follows the instance's `storage_roots`, not fixed paths. Left out and counted:
+  `.venv*` and `__pycache__` directories, credential files by well-known name, upload partials, locks,
+  journals, extraction `work/`, the stores' `backups/` directories, the derived index, symlinks and
+  special files (a symlink inside `archives/` makes `archive_deletion_safe` false).
+  The tar begins with `.instance-backup/stores.json` (layout and store descriptors) and ends with
+  `files.jsonl` (path, section, SHA-256, size of every file) and `manifest.json`; members sit at their live
+  relative paths, directories `0700`, files `0600`. `create` reads the archive back through the `verify`
+  checks before publishing it. `verify` is streaming and read-only: tarball SHA-256 against the sidecar,
+  the sidecar manifest against the embedded one, entry names (no empty, `.` or `..` parts, backslash, NUL or
+  absolute names), types (regular files and directories only, so no symlink, hard link, device or fifo),
+  modes (no setuid, group or other bits), duplicates, every file's hash against `files.jsonl`, each store
+  snapshot's hash, `integrity_check`, application id, store id and revision, then the two flags recomputed
+  from the archive: `searchable_restore_ready` (catalog and review events present; every selected document and
+  rendition in the selection manifest present with the recorded hash; every present retained file the
+  catalog snapshot pins for the selected receipts present with its pinned hash and size) and
+  `archive_deletion_safe` (every `extracted` member of every non-refused expansion manifest present at
+  `archives/<sha>/members/<path>` with the manifest's hash and size, no `pre-expanded` members that live
+  outside the instance, no unreadable expansion manifest, no archive symlink). `--exclude-archive-members`
+  is recorded in the manifest and leaves `archive_deletion_safe` false whenever an expansion has members.
+  Not covered: a backup is not a consistent cut across stores while writers run; secret detection is by file
+  name only; `verify` does not replay a store's whole history (run `store_audit` on the restored instance,
+  which the restore runbook does). The ledger is bound to its host path, so a restored instance needs
+  `tools.initialize --relocate` before the audit. Evidence: `tests/test_instance_backup.py` (`CreateTests`,
+  `ReadinessTests`, `VerifyTests` for hostile entries, tampered hashes, forged flags and wrong snapshots, and
+  `RoundTripTests::test_a_backup_restores_into_a_new_path_and_is_searchable`: extract into a fresh toolkit
+  copy, `context_index build`, `initialize --relocate`, `store_audit`, `integrity audit`, `search`).
 
 ## 5. Catalog validation, writers and cost
 
