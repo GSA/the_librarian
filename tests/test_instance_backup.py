@@ -28,6 +28,11 @@ from tests import test_workspace
 MEMBER = b"# Member\n\nMemberOnlyToken lives inside an archive.\n"
 
 
+def tar_names(path):
+    with tarfile.open(path, "r:gz") as tar:
+        return tar.getnames()
+
+
 def read_tar(path):
     with tarfile.open(path, "r:gz") as tar:
         return {m.name: (m, tar.extractfile(m).read() if m.isfile() else None) for m in tar.getmembers()}
@@ -264,6 +269,42 @@ class CreateTests(BackupCase):
         manifest = self.create()
         self.assertEqual({e["name"] for e in manifest["stores"]},
                          {"catalog", "review-events", "intake-ledger"})
+        backup.verify(self.prefix)
+
+    def test_a_competing_create_cannot_replace_a_published_backup(self):
+        first = self.create()
+        before = {name: (self.out / name).read_bytes() for name in
+                  ("instance.tar.gz", "instance.tar.gz.sha256", "instance.manifest.json")}
+        # Both creators passed the up-front existence check; the loser must not clobber the winner.
+        with mock.patch.object(backup.os.path, "lexists", return_value=False):
+            with self.assertRaises(backup.InstanceBackupError) as raised:
+                self.create()
+        self.assertEqual(raised.exception.code, "output-exists")
+        self.assertEqual(before, {name: (self.out / name).read_bytes() for name in before})
+        self.assertEqual(backup.verify(self.prefix)["tarball"]["sha256"], first["tarball"]["sha256"])
+        self.assertEqual([p.name for p in self.out.iterdir() if p.name.startswith(".")], [])
+
+    def test_an_extractions_home_inside_a_content_root_is_archived_once(self):
+        layout = dict(backup._layout(self.root), extractions="sources/nested-extractions")
+        nested = self.root / layout["extractions"]
+        nested.mkdir()
+        (nested / "page.md").write_text("extracted\n")
+        with mock.patch.object(backup, "_layout", return_value=layout):
+            manifest = self.create()
+        self.assertEqual(manifest["sections"]["extractions"]["files"], 1)
+        names = tar_names(self.tar())
+        self.assertEqual(names.count("sources/nested-extractions/page.md"), 1)
+        backup.verify(self.prefix)
+
+    def test_a_selection_manifest_inside_a_content_root_is_archived_once(self):
+        layout = dict(backup._layout(self.root), selection_manifest="documents/selection.json")
+        original = self.root / backup._layout(self.root)["selection_manifest"]
+        (self.root / layout["selection_manifest"]).write_bytes(original.read_bytes())
+        with mock.patch.object(backup, "_layout", return_value=layout):
+            manifest = self.create()
+        self.assertEqual(manifest["sections"]["selection"]["files"], 1)
+        names = tar_names(self.tar())
+        self.assertEqual(names.count("documents/selection.json"), 1)
         backup.verify(self.prefix)
 
     def test_a_storage_root_override_is_followed(self):

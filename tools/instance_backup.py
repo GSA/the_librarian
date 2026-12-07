@@ -305,6 +305,8 @@ class _Writer:
 
     def file(self, source, relative, section):
         """Add the regular file ``source`` as ``relative``; its hash is taken from the bytes archived."""
+        if relative in self.collected.files:  # one tar entry per path, whichever traversal reaches it first
+            return
         if "/" in relative:
             self.directory(relative.rsplit("/", 1)[0])
         capture = bytearray() if self.collected.wants(relative) else None
@@ -523,10 +525,24 @@ def create(root, output, *, exclude_archive_members=False):
         _require(_scan(partial, staging) == manifest, "self-verification-failed")
         digest = durable.sha256_file(partial)
         manifest["tarball"] = {"name": tarball.name, "bytes": partial.stat().st_size, "sha256": digest}
-        os.rename(partial, tarball)
-        _write_new(checksum, f"{digest}  {tarball.name}\n".encode())
-        _write_new(sidecar, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
-        durable.fsync_directory(parent)
+        published = []
+        try:
+            # ``link`` never replaces: a competing create of the same prefix fails here and leaves the
+            # first backup's three files untouched (``_write_new`` is exclusive for the other two).
+            try:
+                os.link(partial, tarball)
+            except FileExistsError as error:
+                raise InstanceBackupError("output-exists") from error
+            published.append(tarball)
+            _write_new(checksum, f"{digest}  {tarball.name}\n".encode())
+            published.append(checksum)
+            _write_new(sidecar, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
+            durable.fsync_directory(parent)
+        except BaseException as error:
+            if not (isinstance(error, InstanceBackupError) and error.code == "output-exists" and not published):
+                for path in published:
+                    path.unlink(missing_ok=True)
+            raise
         return manifest
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -549,11 +565,15 @@ def _archive(root, layout, stores, sources, staging, partial, exclude_members):
             if (root / binding).is_file() and not (root / binding).is_symlink():
                 writer.file(root / binding, binding, "instance")
             _config(writer, root, layout)
+            # Storage and the selection manifest have their own traversals (and rules); a content root
+            # that contains them must not archive them a second time under the looser ordinary rules.
+            dedicated = {layout[key]: "dedicated" for key in ("extractions", "findings", "archives",
+                                                              "selection_manifest")}
             for name in layout["markdown_roots"]:
-                writer.tree(name, "documents", ORDINARY)
+                writer.tree(name, "documents", ORDINARY, skip=dedicated)
             for name in layout["original_roots"]:
-                writer.tree(name, "sources", ORDINARY)
-            writer.tree("human-dropbox", "human-dropbox", ORDINARY)
+                writer.tree(name, "sources", ORDINARY, skip=dedicated)
+            writer.tree("human-dropbox", "human-dropbox", ORDINARY, skip=dedicated)
             writer.tree(layout["extractions"], "extractions", INTERNAL,
                         skip={f"{layout['extractions']}/work": "transient"})
             writer.tree(layout["findings"], "findings", INTERNAL)
