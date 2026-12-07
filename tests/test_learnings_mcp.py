@@ -34,6 +34,12 @@ class LearningConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build("--learning-writes", "--agent-label", "A B")
 
+    def test_writes_need_an_output_budget_that_can_carry_the_receipt(self):
+        with self.assertRaisesRegex(ValueError, "max-output-chars"):
+            self.build("--learning-writes", "--agent-label", "pi", "--max-output-chars", "3999")
+        self.assertTrue(self.build("--learning-writes", "--agent-label", "pi", "--max-output-chars", "4000").learning_writes)
+        self.assertEqual(self.build("--max-output-chars", "100").max_output_chars, 100)  # read-only keeps any budget
+
     def test_the_label_may_serve_both_the_audit_log_and_the_learnings(self):
         config = self.build("--learning-writes", "--audit-log", "--agent-label", "pi")
         self.assertEqual(config.audit_log, Path(".local/audit/pi-mcp-access.jsonl"))

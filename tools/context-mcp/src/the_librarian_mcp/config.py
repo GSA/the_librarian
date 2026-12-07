@@ -11,6 +11,7 @@ from typing import ClassVar
 from . import audit
 
 AUDIT_DEFAULT = "derive-from-agent-label"
+MIN_WRITE_RECEIPT_CHARS = 4000  # mirrors tools.review_events.learnings.MIN_RECEIPT_CHARS plus MCP envelope headroom
 
 
 # The toolkit is not importable from this package's environment: the server runs its CLIs with
@@ -130,6 +131,9 @@ class Config:
             raise ValueError("learning_writes must be a boolean")
         if self.learning_writes and self.agent_label is None:
             raise ValueError("--learning-writes requires --agent-label: each learning is attributed to it")
+        if self.learning_writes and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
+            raise ValueError(f"--learning-writes requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
+                             "so a committed write's receipt can always be returned")
 
     @property
     def learning_actor(self) -> str:

@@ -80,6 +80,7 @@ MAX_CITATIONS = 10
 MAX_TAGS = 10
 MAX_RECORDS = 20
 MAX_ENTRIES = 20000
+MIN_RECEIPT_CHARS = 4000  # a write receipt (identifiers and state, no submitted text) always fits
 LEARNING_ID = re.compile(r"lrn-[a-f0-9]{20}")
 DISPOSITION_ID = re.compile(r"dsp-[a-f0-9]{20}")
 RECEIPT = re.compile(r"D0*[1-9][0-9]*")
@@ -666,6 +667,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         require(1 <= args.max_chars <= 1000000, "Output budget must be 1-1000000 characters")
+        if args.command in ("init", "record", "disposition", "retract", "backup", "restore"):
+            # Refuse before any change: a committed write whose receipt cannot be printed is unreportable.
+            require(args.max_chars >= MIN_RECEIPT_CHARS,
+                    f"Mutations require a receipt budget of at least {MIN_RECEIPT_CHARS}")
         if args.command == "init":
             result = initialize(args.root)
         elif args.command == "status":

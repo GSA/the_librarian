@@ -396,6 +396,25 @@ class CommandLine(Case):
         self.assertEqual(restored.returncode, 0, restored.stderr)
         self.assertEqual(json.loads(self.cli("status").stdout)["entries"], 3)
 
+    def test_a_budget_too_small_for_the_receipt_is_refused_before_anything_is_written(self):
+        record = ("record", "--kind", "finding", "--summary", "x", "--basis", "observed",
+                  "--actor", "a", "--request-id", "req-small")
+        for command in (("--max-chars", "10", *record), ("--max-chars", "3999", "backup")):
+            with self.subTest(command=command):
+                done = self.cli(*command)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("receipt budget", done.stderr)
+        self.assertEqual(learnings.status(self.root)["entries"], 0)
+        self.assertEqual(len(self.files()), 1)
+        done = self.cli("--max-chars", str(learnings.MIN_RECEIPT_CHARS), *record)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_largest_write_receipt_fits_the_minimum_budget(self):
+        drafts = [self.draft(summary="y" * 1000) for _ in range(learnings.MAX_RECORDS)]
+        result = learnings.append(self.root, drafts, "a" * 200, "req-" + "z" * 100)
+        out = json.dumps({"notice": learnings.NOTICE, **learnings._receipt(result)})
+        self.assertLess(len(out) + 400, learnings.MIN_RECEIPT_CHARS)  # 400: the MCP envelope
+
     def test_failures_are_one_line_without_a_traceback(self):
         for args in (("record", "--kind", "finding", "--summary", "x", "--basis", "observed",
                       "--citation", "{not json", "--actor", "a", "--request-id", "req-1"),
