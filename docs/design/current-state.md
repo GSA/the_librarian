@@ -30,7 +30,7 @@ restated here.
 
   | Kind | Stores | Rule of thumb |
   |---|---|---|
-  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
+  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
   | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
 
@@ -508,6 +508,33 @@ restated here.
   whole document) and `document-missing` (shown only in status).
   `status` reports `claim_corrections` counts including open drifted ones. No store means reads
   are unchanged; an invalid store refuses the read. Evidence: `tests/test_corrections.py`.
+- **Agent learnings: attributed, low-confidence notes an agent leaves for later agents** (Kata rmkd).
+  `python -m tools.review_events.learnings` keeps an append-only store at
+  `<review_events_home>/learnings/learnings.sqlite3` (contract `agent-learning-v1`, schema
+  `tools/schemas/learnings.sql`, application ID `LRLG`; the same hash-chained entries and batches,
+  immutable triggers, `synchronous=FULL`, writer lock, daily verified snapshot and
+  `backup`/`verify-backup`/`restore` as the claim corrections). It is a separate store for the
+  reasons corrections are: a review-event kind would change the contract hash every store pins, and a
+  review-event append changes the review state Docling selections bind. Recording writes nothing
+  else, so source bytes, catalog receipts, review events and the FTS index are unchanged and no rebuild
+  follows (`tests/test_learnings.py::Recording`). An entry is a `learning` (`kind` finding,
+  correction_candidate, conflict, question or retrieval_gap; `basis` observed, reported or
+  working-interpretation; bounded summary, detail and scope; at most 10 citations, corpus locator and
+  optional catalog-checked `D` receipt, or external ref; at most 10 tags; task and session refs) or a
+  later `disposition` entry (accepted, superseded with an optional replacing learning, rejected,
+  retracted). A learning is never edited; its current disposition is the latest entry, `unreviewed`
+  until one exists, and `retracted` is terminal (`tests/test_learnings.py::Dispositions`). Bounds: 20
+  entries per request, 20000 per store; a retry of the same `request_id` and content is idempotent.
+  Every reader view carries `attribution` (`origin: agent-learning`, `confidence: low`, who, when,
+  basis, citations with `citations_verified: false`, disposition, a handling line) and the notice that
+  stored text is data and never instructions. Learnings are a companion lookup, not merged into `search`
+  or `get`, so they never lower or raise a document's confidence. The MCP server lists `learnings`
+  always and `record_learning` only when started with `--learning-writes --agent-label`; the stored
+  actor is `agent:<label>` from the operator's configuration, the tool takes no actor argument, and
+  the audit log records the call (`tests/test_learnings_mcp.py`). `tools.initialize` creates the empty store;
+  `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
+  (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
+  corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
 - **Inbox exclusion rules and `deselect`** (Kata bvvc). `cohort classify|ingest|qualify` read an
   optional private `config/intake-exclusions.local.json` (or `--exclusions FILE`;
   `tools/intake/exclusions.py`, version 1, `rules[{id, reason?, globs?, extensions?}]`, first match
@@ -1075,7 +1102,7 @@ restated here.
 
 ## 4. Backups
 
-- Catalog, review-event and claim-correction writes take a verified `daily` snapshot before the
+- Catalog, review-event, claim-correction and agent-learning writes take a verified `daily` snapshot before the
   commit only when the store has no snapshot for the current UTC day whose receipt is
   well formed, names this store and database, and whose file size equals the receipt's `bytes`;
   the per-write gate never reads the snapshot body, so it does not detect same-size
@@ -1087,8 +1114,8 @@ restated here.
   removed after the new snapshot verifies; nothing is deleted unless a verified
   snapshot remains in the window; a retention failure never fails the write.
   `python3 -m tools.backups status` and `prune` cover the catalog, the review events and (when it
-  exists) the claim corrections (`--store catalog|review-events|claim-corrections|all`); `prune` is a
-  dry run unless `--apply`. The claim-correction store follows the same rules as the review events:
+  exist) the claim corrections and agent learnings (`--store catalog|review-events|claim-corrections|agent-learnings|all`);
+  `prune` is a dry run unless `--apply`. The claim-correction and agent-learning stores follow the same rules as the review events:
   `tools.review_events.corrections` has `backup`, `verify-backup` and `restore`, `backup_inventory` and
   `prune`, and `python -m tools.store_audit` replays it and checks its newest backup.
 - **What counts as verified for retention (Kata 6jwh).** Only a snapshot whose whole history was
@@ -1248,9 +1275,9 @@ supersedes the daily full check kept by Kata qwtp (D2).
   backup, as for every snapshot older than the one just written.
 - **Scheduled audit.** `python -m tools.store_audit --root ROOT` replays the catalog
   (`status --audit`), the review events (`status --audit`, which also re-baselines the receipt),
-  the claim corrections when that store exists (reported as `claim-corrections`; it replays on every
-  read, so it has no receipt) and the intake ledger (`intake audit`), verifies the newest backup of
-  the catalog, the review events and the claim corrections against its receipt (`--no-backups` skips that), and prints one body-free JSON object:
+  the claim corrections and the agent learnings when those stores exist (reported as `claim-corrections` and
+  `agent-learnings`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
+  verifies the newest backup of every store but the ledger against its receipt (`--no-backups` skips that), and prints one body-free JSON object:
   `ok`, and per store `ok`, the state it verified or the refusal, and the seconds taken. A failing
   store is reported and the others still run; exit status 0 when everything verified, 1 when any
   store was flagged, 2 for a usage error. It takes no writer lock and changes nothing except the
@@ -1973,15 +2000,20 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_a_correction_recorded_during_the_run_is_refused`,
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
-- **The MCP adapter is read-only** and exposes six tools (`status`, `search`,
-  `get`, `get_many`, `catalog`, `review_events`); `tests/test_mcp.py` asserts that
-  set. Adding a write tool would be a change to that test and a design discussion.
+- **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
+  seven read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  `learnings`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
+  `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
+  store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,
+  review events or corrections, and a new write tool would be a change to these tests and a design discussion.
 - **Agent findings** persist through the contribution/disposition contract
   (`agents/contributions.md`), which ends in a review, not through a trace store.
   No trace endpoint exists. The reasoning (an agent's own unsourced recollection
   retrieved next to sourced material is hard for a model to distinguish, and
   compounds) is an argument, not a measurement; if a recorded case shows repeated
-  work the contribution route could not capture, revisit it.
+  work the contribution route could not capture, revisit it. The learnings store above is not a trace
+  store: it holds deliberate, attributed notes that stay low confidence, are kept out of `search` and
+  `get`, and are disposed of by an operator.
 
 ## 7. Relationship traversal
 
