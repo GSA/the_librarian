@@ -1,6 +1,8 @@
 # The Librarian MCP adapter
 
-Read-only stdio tools over the local reader and native review-event store.
+Stdio tools over the local reader and native review-event store: read-only, plus an opt-in
+`record_learning` write (`--learning-writes --agent-label LABEL`) that appends attributed,
+low-confidence agent learnings to their own store and never changes source text, catalog or reviews.
 Install from the toolkit root with `python -m pip install ./tools/context-mcp`.
 This package is the adapter, not the complete reader distribution; retain the
 toolkit source files and provide their explicit paths.
@@ -45,6 +47,16 @@ librarian-audit --root <root> report [--log PATH]
 ```
 
 See the [current-state design](../../docs/design/current-state.md) (observation).
+
+## Agent learnings
+
+`learnings` is always listed and reads the instance's agent-learning store (`tools.review_events.learnings`),
+returning entries marked `origin: agent-learning`, `confidence: low`, with who, when, basis, unverified
+citations and disposition. `record_learning` exists only when the server starts with `--learning-writes`,
+which requires `--agent-label`: that label (as `agent:<label>`) is the stored author, and the tool accepts
+no actor argument. Each write is bounded, idempotent per `request_id`, and recorded in the audit log when
+one is enabled. An operator disposes of entries with the store's CLI; see the
+[toolkit README](../../README.md#agent-learnings).
 
 ## Retrieval diagnostics
 

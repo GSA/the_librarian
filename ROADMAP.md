@@ -1,7 +1,7 @@
 # The Librarian development and ingestion roadmap
 
 **Audience:** maintainers, operators and their agents.
-**Updated:** November 20, 2026.
+**Updated:** December 7, 2026.
 **Status:** capability inventory and proposed work, not an implementation,
 permission grant, delivery commitment or program-readiness register.
 
@@ -97,9 +97,15 @@ the stores refuse a mismatched contract themselves.
 - Manual upload (`submit-file`) and marked local drop (`drop-scan`,
   `drop-submit`) (`tests/test_intake_upload.py`).
 - Read-only cohort intake (`tools.intake.cohort`): `classify`, batched `ingest`,
-  model-assisted standing-policy `qualify`, standalone `publish`,
-  `recover-identity` (`tests/test_intake_cohort.py`, `tests/test_intake_batch.py`,
-  `tests/test_standing.py`, `tests/test_model_review.py`).
+  model-assisted standing-policy `qualify` (including contiguous multi-part
+  review for oversized renditions, inline-image placeholder reduction, targeted
+  `--receipt`/`--receipts-file` and `--max-parts` caps, instance exclusion rules,
+  `deselect` with byte-identical deduplication, `agent-copies` reporting, and
+  explicit exit codes `1`/`2` on transport or credential failures), `rereview`,
+  standalone `publish`, and `recover-identity` (`tests/test_intake_cohort.py`,
+  `tests/test_intake_batch.py`, `tests/test_standing.py`,
+  `tests/test_model_review.py`, `tests/test_review_parts.py`,
+  `tests/test_inline_data.py`, `tests/test_intake_exclusions.py`).
 - MHTML/Confluence `.doc` extraction (`tools/extraction/mhtml.py`,
   `tests/test_mhtml.py`).
 - Read-only, body-free progress view (`progress`, `progress-serve`)
@@ -138,7 +144,7 @@ to exist in this distribution.
 | Read-only remote discovery | Open | No remote connector; local explicit-root inventory, marked local drop and read-only local inbox classification exist | Generalize `drive-intake` planning and verified retained-byte bindings; remove installation-specific account/drive counts, paths and configuration |
 | Continuous copy and intake | Partial | Private exact-request intake ledger, explicit native writer stages, bounded attempts/DLQ/replay, acknowledgment recording, explicit manual file upload / marked local-drop intake and operator-run read-only cohort intake; no acquisition or scheduler | Add separately authorized connectors, scheduling and return transport; a read-only mount is not a local copy or ingestion service |
 | MCP audit and body-free metrics | Partial | Opt-in body-free retrieval diagnostics implemented for search absence and a bare read count (`tools/diagnostics/retrieval_log.py`); opt-in full-text per-agent MCP audit log (`--audit-log`, [design](docs/design/current-state.md#6-observation-audit-log-and-diagnostics)); body-free intake progress view; no cohort metrics in the MCP diagnostics | Add cohort metrics if wanted; keep private modes, explicit logging failures and no telemetry-as-job-authority. The audit log is implemented (`tests/test_mcp_audit.py`); see [Retrieval diagnostics from agent execution](#retrieval-diagnostics-from-agent-execution) |
-| Low-confidence information | Partial | `confidence-v1` labels with stable reasons on search hits, `get`/`get_many` packets and `status` counts; reviewer deferrals qualify as low confidence by operator opt-in (`--deferred qualify-low-confidence`, `cohort recover-deferred`); `cohort rereview` re-reviews older-policy and insufficient-scope standing reviews as corrections (`--include-older-rejected` after a criteria change); policy-pinned review criteria label embedded instructions and sparse records low confidence and carry earlier qualified reviews; seams for converter/OCR kinds (`RENDITION_REASONS`), agent-generated origins (upload `agent_generated`); agent-written context trees ingest as a cohort with a declared origin (`cohort ... --agent-origin`, git commit/date provenance, `origin` on search hits); append-only claim corrections (`tools.review_events.corrections`: correct, dispute, confirm, retract with a cited document, transcript or answered question) mark claims `open-correction` at read time ([design](docs/design/current-state.md#3-intake-and-review)) | Extracting corrections from transcripts automatically, an MCP correction writer, catalog-level counts |
+| Low-confidence information | Partial | `confidence-v1` labels with stable reasons on search hits, `get`/`get_many` packets and `status` counts; reviewer deferrals qualify as low confidence by operator opt-in (`--deferred qualify-low-confidence`, `cohort recover-deferred`); `cohort rereview` re-reviews older-policy, insufficient-scope and budget-exceeded standing reviews as corrections (`--include-older-rejected` after a criteria change); oversized renditions with large inline `data:` payloads replace image bytes in reviewer prompts and search text with placeholders while retaining exact originals and marking `inline-data-reduced` (`tests/test_inline_data.py`); policy-pinned review criteria label embedded instructions and sparse records low confidence and carry earlier qualified reviews; seams for converter/OCR kinds (`RENDITION_REASONS`), agent-generated origins (upload `agent_generated`); agent-written context trees ingest as a cohort with a declared origin (`cohort ... --agent-origin`, git commit/date provenance, `origin` on search hits, `cohort agent-copies` audit); append-only claim corrections (`tools.review_events.corrections`: correct, dispute, confirm, retract with a cited document, transcript or answered question) mark claims `open-correction` at read time ([design](docs/design/current-state.md#3-intake-and-review)) | Extracting corrections from transcripts automatically, an MCP correction/learning writer (`rmkd`), catalog-level counts |
 | Retrieval refinements | Open | Exact/compact/batched reads exist; later source-budget batch plans and reversible discovery archives absent | Port deterministic complete-packet sizing guidance and explicit archive inclusion without losing qualifiers or silently retrying |
 | Reader diagnostics and regressions | Delivered | The event reader's output-limit refusal reports the required and selected character counts without source text and notes that an outer client/tool limit may still apply (`tests/test_review_event_output_limit.py`, Kata 6sc9) | None; keep exact payloads and the outer response-budget caveat |
 | Explicit relationship traversal | Open | No derived graph | Evaluate a generic `context-graph` adaptation after core field use; preserve canonical evidence routes and stale-read refusal. Evaluation recorded in the [design](docs/design/current-state.md#7-relationship-traversal) (no real failed question has been recorded) |

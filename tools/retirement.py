@@ -5,6 +5,7 @@ each one to the instance: first by the intake ledger's ``docs`` rows (system and
 recorded SHA-256), then by content against the catalog's current ``original`` artifacts. Every
 file ends in exactly one category; a file with neither a receipt nor an explicit, reasoned
 disposition is *unresolved*, and the manifest is ``ready`` only when nothing is unresolved.
+``account`` compares a manifest rebuilt against a restored instance with the baseline (restore drill, Kata r49h).
 ``verify`` re-hashes a restored or archived copy against a manifest (with ``--deletions`` it also accepts
 the originals ``deletions.jsonl`` records as deleted from a live tree). Neither command writes the
 tree or the instance; output goes to a private directory outside the tree.
@@ -383,6 +384,63 @@ def verify(manifest, tree, *, workers=2, report=None, deletions=None):
     return result
 
 
+RECEIPTED = {"receipt-verified", "receipt-by-content"}
+
+
+def account(baseline, restored, *, report=None):
+    """Compare a manifest rebuilt against a restored instance with the pre-deletion baseline (Kata r49h).
+
+    Both manifests must describe the same tree bytes. Every baseline entry is looked up by path in the
+    restored manifest and counted as ``lost`` (it had a receipt, an expansion or an explicit resolution and the
+    restored instance no longer accounts for it), ``changed`` (the tree bytes or the receipt differ) or
+    ``missing`` (no such path). A gap the baseline already had and the restored run closed is ``improved``,
+    never a mismatch; a gap that stays open is not a restore failure (the baseline's own ``ready`` says so).
+    Per-path detail goes to the private ``report``; the result holds counts only.
+    """
+    _, before = read_manifest(baseline)
+    header, after = read_manifest(restored)
+    found = {e["path"]: e for e in after}
+    problems = {"lost": [], "changed": [], "missing": []}
+    improved = 0
+    for old in before:
+        new = found.get(old["path"])
+        if new is None:
+            problems["missing"].append(old["path"])
+            continue
+        if (old["size"], old["sha256"]) != (new["size"], new["sha256"]):
+            problems["changed"].append(old["path"])
+            continue
+        was, now = old["category"], new["category"]
+        if was in UNRESOLVED:
+            improved += now not in UNRESOLVED
+        elif was in RECEIPTED:
+            if now not in RECEIPTED:
+                problems["lost"].append(old["path"])
+            elif old.get("receipt") != new.get("receipt"):
+                problems["lost"].append(old["path"])  # the baseline's receipt is no longer the one that holds the bytes
+        elif was == "archive-expanded":
+            if now != was or new["archive"]["members_in_catalog"] < old["archive"]["members_in_catalog"]:
+                problems["lost"].append(old["path"])
+        elif now in UNRESOLVED:
+            problems["lost"].append(old["path"])
+    def count(entries):
+        counts = defaultdict(int)
+        for entry in entries:
+            counts[entry["category"]] += 1
+        return dict(sorted(counts.items()))
+    mismatches = sum(len(items) for items in problems.values())
+    result = {"entries": len(before), "accounted": len(before) - mismatches,
+              **{name: len(items) for name, items in problems.items()},
+              "improved": improved, "mismatches": mismatches,
+              "baseline_categories": count(before), "restored_categories": count(after),
+              "baseline_sha256": hashlib.sha256(Path(baseline).read_bytes()).hexdigest(),
+              "restored_sha256": hashlib.sha256(Path(restored).read_bytes()).hexdigest(),
+              "restored_catalog_revision": header.get("catalog_revision")}
+    if report is not None:
+        _write_private(Path(report), json.dumps({**result, **problems}, sort_keys=True, indent=1) + "\n")
+    return result
+
+
 def parser():
     value = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                     formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -404,6 +462,12 @@ def parser():
     check_command.add_argument("--deletions", type=Path, help="deletions.jsonl: accept a missing entry only when "
                                                               "it records that path and hash as deleted")
     check_command.add_argument("--workers", type=int, default=2)
+    account_command = commands.add_parser(
+        "account", help="compare a manifest rebuilt against a restored instance with the baseline manifest")
+    account_command.add_argument("--baseline", type=Path, required=True, help="the pre-deletion manifest.jsonl")
+    account_command.add_argument("--restored", type=Path, required=True,
+                                 help="a manifest.jsonl built with the same tree against the restored instance")
+    account_command.add_argument("--report", type=Path, help="private (0600) file listing every difference")
     return value
 
 
@@ -414,6 +478,9 @@ def main(argv=None):
                        rules=load_rules(args.dispositions) if args.dispositions else (),
                        workers=args.workers, catalog_file=args.catalog_file)
         status = 0 if result["ready"] else 1
+    elif args.command == "account":
+        result = account(args.baseline, args.restored, report=args.report)
+        status = 0 if result["mismatches"] == 0 else 1
     else:
         result = verify(args.manifest, args.tree, workers=args.workers, report=args.report,
                         deletions=args.deletions)

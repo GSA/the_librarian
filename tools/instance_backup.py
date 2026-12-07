@@ -5,7 +5,7 @@
 and pass the audits without the original host:
 
 * **Stores.** Verified snapshots of the initialized authority stores (catalog, review events, claim
-  corrections) taken through each store's own ``backup`` and verification, and an online SQLite backup
+  corrections, agent learnings) taken through each store's own ``backup`` and verification, and an online SQLite backup
   (``Connection.backup`` under the ledger writer lock, then ``PRAGMA integrity_check``) of the intake
   ledger. Live database, journal and lock files are never copied. The stores are captured before the
   files, so every file a catalog snapshot pins was already written when it was taken. The stores are
@@ -62,7 +62,7 @@ MAX_META_BYTES = 512 * 1024 * 1024
 SECTIONS = ("stores", "instance", "config", "selection", "documents", "sources", "human-dropbox",
             "extractions", "findings", "archives")
 APPLICATION_IDS = {"catalog": 0x4C434154, "review-events": 0x4C524556, "claim-corrections": 0x4C52434F,
-                   "intake-ledger": 0x4C494E54}
+                   "agent-learnings": 0x4C524C47, "intake-ledger": 0x4C494E54}
 # Credential files by well-known name only: a source document called "tokens.md" is content, not a secret.
 SECRET = re.compile(r"^(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json"
                     r"|.*\.(pem|p12|pfx))$", re.IGNORECASE)
@@ -125,7 +125,7 @@ def _authority(root, sources, entries, name, locations, take, verify):
     entries.append({"name": name, "kind": "authority", "path": path, "sha256": durable.sha256_file(snapshot),
                     "bytes": snapshot.stat().st_size, "application_id": APPLICATION_IDS[name],
                     "store_id": state["store_id"], "revision": state["revision"],
-                    "records": state.get("records", state.get("events")), "state_token": state["state_token"]})
+                    "records": state.get("records", state.get("events", state.get("entries"))), "state_token": state["state_token"]})
 
 
 def _online_backup(connection, target):
@@ -137,7 +137,7 @@ def _snapshot_stores(root, staging):
     """``(entries, sources)``: one descriptor per store and the file to archive at each store path."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import corrections, event_store as events
+    from tools.review_events import corrections, event_store as events, learnings
 
     entries, sources = [], {}
     _authority(root, sources, entries, "catalog", catalog.locations, catalog.backup, catalog.verify_backup)
@@ -145,6 +145,8 @@ def _snapshot_stores(root, staging):
                lambda path: events.verified_snapshot(path, root))
     _authority(root, sources, entries, "claim-corrections", corrections.locations, corrections.backup,
                corrections.verified_snapshot)
+    _authority(root, sources, entries, "agent-learnings", learnings.locations, learnings.backup,
+               learnings.verified_snapshot)
     ledger_db = ledger.locations(root)[2]
     if ledger_db.exists():
         staged = Path(staging) / "intake.sqlite3"

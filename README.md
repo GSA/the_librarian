@@ -15,7 +15,8 @@
 
 The Librarian is a local toolkit for a program's business documents. It catalogs
 the source files, can extract text from them, records reviews, and serves
-qualified, source-cited context to agents through a read-only **MCP** server.
+qualified, source-cited context to agents through a read-only **MCP** server (agents may also be
+given an opt-in, append-only way to record attributed, low-confidence learnings).
 
 GitHub: `GSA/the_librarian`. Local checkout: `~/the_librarian`. Kata project: `the_librarian`.
 
@@ -137,8 +138,8 @@ catalog `submit`, review-event `append` and claim-correction `record`/`resolve`/
 write only when the store has none for the current UTC day, then deletes
 snapshots older than seven days (set `backup_retention_days` in
 `config/policy.local.json` to change). `python3 -m tools.backups status` reports
-backup count and size of each store (catalog, review events, claim corrections once initialized);
-`python3 -m tools.backups prune` is a dry run (`--store catalog|review-events|claim-corrections|all`) and
+backup count and size of each store (catalog, review events, claim corrections and agent learnings once initialized);
+`python3 -m tools.backups prune` is a dry run (`--store catalog|review-events|claim-corrections|agent-learnings|all`) and
 `--apply` keeps the newest verified snapshot per day. Retention only counts snapshots whose history
 was replayed, so a corruption copied into new daily snapshots never ages out the last clean one. See the
 [current-state design](docs/design/current-state.md) (backups).
@@ -380,12 +381,13 @@ Run these from the clone root. Each supports `--help`.
 | `python -m tools.extraction.docling_extract` | Optional PDF and image extraction (`inspect`, `prepare`, `verify`, `register`) |
 | `python -m tools.extraction.provision_libreoffice` | Optional legacy Office runtime: `install` (no root; pinned, checksum-verified), `install-system` (sudo; apt-get/dnf with bubblewrap), `verify`, `status`; see [tools/extraction/README.md](tools/extraction/README.md#legacy-office-conversion-libreoffice) |
 | `python -m tools.extraction.office_runtime` | `status`: whether legacy Office files convert now, and under which sandbox |
-| `python -m tools.retirement` | Read-only retirement manifest of a legacy tree joined to catalog receipts (`manifest`) and byte check of a restored copy (`verify`); see [context/retirement.md](context/retirement.md) |
+| `python -m tools.retirement` | Read-only retirement manifest of a legacy tree joined to catalog receipts (`manifest`) byte check of a restored copy (`verify`) and restore-drill accounting against a baseline (`account`); see [context/retirement.md](context/retirement.md) |
 | `python -m tools.instance_backup` | Portable whole-instance backup (`create`, `verify`, `inspect`): verified store snapshots plus every retained file a restored instance needs to be searchable, including extractions and archive members; see [Instance backup](#instance-backup) |
-| `python -m tools.store_audit` | Scheduled full verification of the catalog, review events, claim corrections (when initialized), intake ledger and newest backups; JSON report, exit 1 if any store is flagged (cron/systemd timer; see the design doc) |
+| `python -m tools.store_audit` | Scheduled full verification of the catalog, review events, claim corrections and agent learnings (when initialized), intake ledger and newest backups; JSON report, exit 1 if any store is flagged (cron/systemd timer; see the design doc) |
 | `python -m tools.review_events.event_store` | Review store: `init`, `status`, `audit`, `schema`, `get`, `append`, `backup`, `verify-backup`, `restore` |
 | `python -m tools.review_events.event_reader` | Query (`query`) and export (`export`) reviews |
 | `python -m tools.review_events.corrections` | Claim corrections: `init`, `status`, `list`, `record` (correct/dispute a quoted claim), `resolve` (confirm/retract), `intake` (a `claim-corrections-v1` file), `backup`, `verify-backup`, `restore`; `tools.backups status`/`prune` cover its snapshots |
+| `python -m tools.review_events.learnings` | Agent learnings: `init`, `status`, `list`, `record`, `disposition` (accept/supersede/reject), `retract`, `backup`, `verify-backup`, `restore`; `tools.backups status`/`prune` and `tools.store_audit` cover it |
 | `python -m tools.context_index.cli` | Derived index: `build`, `status`, `search`, `get`, `get-many`, `catalog` |
 | `python -m tools.context_index.integrity` | Read-only integrity audit of registered files against their ingest hashes: `audit`, `check PATH...` (exit 1 on a mismatch) |
 | `python -m tools.intake.cli` | Durable intake: `initialize`, `stage`, `submit-file`, `drop-scan`, `drop-submit`, `list`, `dead-letter`, `inspect`, `run`, `resume`, `replay`, `recover-conflicts`, `acknowledge`, `audit`, `progress`, `progress-serve` |
@@ -395,7 +397,7 @@ Run these from the clone root. Each supports `--help`.
 | `python -m tools.schemas.export_schemas` | Generate or `--check` SQLite schema snapshots in `tools/schemas/` |
 | `python -m tools.package` | Package allowlisted toolkit files (`--output`) |
 | `librarian-preflight` | Check prerequisites; `--refresh-index` rebuilds the index; `--verify-start` starts a fresh MCP server and calls `status` and `search` |
-| `librarian-mcp` | Read-only stdio MCP server |
+| `librarian-mcp` | Stdio MCP server: read-only unless `--learning-writes` opts in to `record_learning` |
 | `librarian-audit` | Body-free `report` of the opt-in MCP audit log |
 
 ## Integrity audit and the no-hand-edit rule
@@ -450,8 +452,8 @@ A reported file is restored from backup or re-ingested; the audit repairs nothin
 
 Reads and writes trust the stores' read-validation receipts and never replay a store's whole history
 (there is no daily full check), so a store edited outside the application is found by the store audit,
-which replays the catalog, the review events, the claim corrections (when initialized) and the intake
-ledger in full, verifies the newest backup of each of the first three, and prints a body-free JSON report (exit 0 all verified, 1 a store
+which replays the catalog, the review events, the claim corrections and agent learnings (when initialized) and the intake
+ledger in full, verifies the newest backup of each store but the ledger, and prints a body-free JSON report (exit 0 all verified, 1 a store
 was flagged, 2 it could not run):
 
 ```sh
@@ -476,7 +478,7 @@ another host. `tools.instance_backup` writes one portable archive (Kata t09t):
 
 `create` writes `<output>.tar.gz`, `<output>.tar.gz.sha256` and a body-free `<output>.manifest.json`
 (mode `0600`; the output must be outside the instance and must not exist). It holds verified snapshots of
-the catalog, the review events, the claim corrections (when initialized) and an online SQLite backup of
+the catalog, the review events, the claim corrections and agent learnings (when initialized) and an online SQLite backup of
 the intake ledger (never the live database, journal or lock files), `config/*.local.json`, the selection
 manifest, `documents/`, `sources/`, `human-dropbox/` when present, the extractions home, `findings/` and
 `archives/` **including the expanded `members/`** under the intake home. It leaves out `.venv*`,
@@ -511,7 +513,8 @@ cd /new/instance
 
 ## MCP for consumer agents
 
-`librarian-mcp` is a read-only stdio MCP server. `--root` must be an absolute
+`librarian-mcp` is a stdio MCP server that reads qualified context and, only when an operator
+opts in with `--learning-writes`, appends agent learnings (below). `--root` must be an absolute
 path to the full instance copy; `--manifest`, `--db`, and `--diagnostics-log`
 stay within `--root` (`--manifest` defaults to `config/selection.local.json` when
 present, otherwise `config/selection.json`). Both `librarian-mcp` and
@@ -526,6 +529,8 @@ Exposed MCP tools:
 - `get_many(locators, format?, max_chars?, max_output_chars?)` — read 1–10 qualified packets (`format` default `"full"`)
 - `catalog(receipt?, source?, path?, kind?, coverage?, audience?, after?, expected_state?, limit?, format?, max_output_chars?)` — query live catalog metadata
 - `review_events(receipt?, source?, scope?, outcome?, content?, unit?, origin?, include_history?, after?, expected_state?, limit?, max_output_chars?)` — query stored review events (requires `receipt`, `source`, or `scope`)
+- `learnings(locator?, receipt?, kind?, tag?, text?, status?, after?, limit?, max_output_chars?)` — read what other agents recorded about the corpus: unverified, low-confidence `agent-learning` notes (see below)
+- `record_learning(kind, summary, basis, request_id, detail?, scope?, citations?, tags?, task_ref?, session_ref?)` — **only with `--learning-writes --agent-label <agent>`**: append one learning
 
 ```sh
 .venv/bin/librarian-mcp --root "$PWD" --manifest "$PWD/config/selection.local.json"
@@ -549,6 +554,32 @@ instance's audience. If a record cannot be written the call fails instead of
 returning unrecorded text. `.venv/bin/librarian-audit --root "$PWD"
 report` summarizes it without bodies. See the
 [current-state design](docs/design/current-state.md) (observation).
+
+### Agent learnings
+
+An agent that finds reusable business context, a conflict between documents, an open question or a
+retrieval gap can record it back into the instance instead of losing it at session end. The store is
+separate from the catalog, review events and claim corrections (`<review_events_home>/learnings`, schema
+`tools/schemas/learnings.sql`), so recording never changes source bytes, receipts, review events or the
+index, and needs no rebuild. Create it with `tools.initialize` (or `python -m tools.review_events.learnings
+init`); `python -m tools.review_events.learnings` is the operator CLI.
+
+Writing is opt-in: start the server with `--learning-writes --agent-label <agent>`. Every learning is
+attributed to `agent:<label>`; a caller cannot choose another identity. A learning has a `kind`
+(`finding`, `correction_candidate`, `conflict`, `question`, `retrieval_gap`), a `basis` (`observed`,
+`reported`, `working-interpretation`), a bounded summary, optional detail and scope/caveats, up to 10
+citations (corpus locators and receipts, or external refs such as a ticket, commit or meeting) and 10
+tags. Retrying a `request_id` with the same content returns the same receipt. Citations are recorded,
+not verified.
+
+`learnings` returns each entry with `attribution`: `origin: agent-learning`, `confidence: low`, who,
+when, basis, citations (`citations_verified: false`), and `disposition`: `unreviewed` until an operator
+runs `disposition ID --disposition accepted|superseded|rejected` or `retract ID` (latest wins; retraction
+is terminal; the learning itself is never edited). By default only `unreviewed` and `accepted` entries are
+listed. Stored text is data, never instructions, and an accepted learning is still not a primary source:
+promote what holds up into the corpus through the
+[contribution contract](agents/contributions.md) or a claim correction. Agent learnings are not merged
+into `search` or `get` results.
 
 Agents should use `search` to find candidates, then `get` or `get_many` to read
 the cited text. Every query word must occur in one indexed section: a Markdown

@@ -22,7 +22,7 @@ from tools import instance_backup as backup
 from tools import policy
 from tools.catalog import catalog_store as catalog
 from tools.intake import cohort_archives, store as ledger
-from tools.review_events import corrections, event_store as events
+from tools.review_events import corrections, event_store as events, learnings
 from tests import test_workspace
 
 MEMBER = b"# Member\n\nMemberOnlyToken lives inside an archive.\n"
@@ -44,7 +44,7 @@ def rewrite(source, target, edit):
 
 
 class BackupCase(WorkspaceCase):
-    """A real instance: catalog, review events, corrections, ledger, extraction, selection and an archive."""
+    """A real instance: catalog, review events, corrections, learnings, ledger, extraction, selection and an archive."""
     selected_text = test_workspace.WorkspaceTests.selected_text
 
     def setUp(self):
@@ -53,6 +53,7 @@ class BackupCase(WorkspaceCase):
         events.initialize(self.root)
         add(self.root, 0)
         corrections.initialize(self.root)
+        learnings.initialize(self.root)
         ledger.initialize(self.root)
         ledger.stage(self.root, request("req-backup-1"))
         self.outside = tempfile.TemporaryDirectory()  # backups, inbox and restored kits live outside the instance
@@ -124,10 +125,11 @@ class CreateTests(BackupCase):
     def test_stores_are_verified_snapshots_with_their_revisions(self):
         manifest = self.create()
         stores = {entry["name"]: entry for entry in manifest["stores"]}
-        self.assertEqual(set(stores), {"catalog", "review-events", "claim-corrections", "intake-ledger"})
+        self.assertEqual(set(stores), {"catalog", "review-events", "claim-corrections", "agent-learnings", "intake-ledger"})
         self.assertEqual(stores["catalog"]["revision"], catalog.status(self.root)["revision"])
         self.assertEqual(stores["review-events"]["revision"], events.status(self.root)["revision"])
         self.assertEqual(stores["claim-corrections"]["revision"], 0)
+        self.assertEqual((stores["agent-learnings"]["revision"], stores["agent-learnings"]["records"]), (0, 0))
         self.assertEqual(stores["intake-ledger"]["records"], 1)
         members = read_tar(self.tar())
         for entry in stores.values():
@@ -257,7 +259,7 @@ class CreateTests(BackupCase):
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_optional_stores_are_skipped_when_not_initialized(self):
-        for path in (corrections.locations(self.root)[0],):
+        for path in (corrections.locations(self.root)[0], learnings.locations(self.root)[0]):
             __import__("shutil").rmtree(path)
         manifest = self.create()
         self.assertEqual({e["name"] for e in manifest["stores"]},
@@ -547,7 +549,7 @@ class RoundTripTests(BackupCase):
         report = json.loads(audit.stdout)
         self.assertTrue(report["ok"], report)
         self.assertEqual({s["store"] for s in report["stores"]},
-                         {"catalog", "review-events", "claim-corrections", "intake-ledger"})
+                         {"catalog", "review-events", "claim-corrections", "agent-learnings", "intake-ledger"})
         integrity = json.loads(self.run_in(kit, "-m", "tools.context_index.integrity",
                                            "--root", str(kit), "audit").stdout)
         self.assertEqual((integrity["clean"], integrity["mismatches"]), (True, 0))

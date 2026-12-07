@@ -87,6 +87,7 @@ def main(argv=None):
         for module, path in (
             ("tools.catalog.catalog_store", Path(roots["catalog_home"]) / "catalog.sqlite3"),
             ("tools.review_events.event_store", Path(roots["review_events_home"]) / "events.sqlite3"),
+            ("tools.review_events.learnings", Path(roots["review_events_home"]) / "learnings/learnings.sqlite3"),
         ):
             reports.append(command(root, module, "status" if (root / path).exists() else "init"))
         instance = policy.record_instance_binding(root)

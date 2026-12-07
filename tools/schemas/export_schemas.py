@@ -16,6 +16,7 @@ SOURCES = {
     "context-index.sql": ("tools/context_index/context_index.py", "DDL", "SCHEMA"),
     "intake.sql": ("tools/intake/store.py", "DDL", "SCHEMA"),
     "corrections.sql": ("tools/review_events/corrections.py", "DDL", "SCHEMA"),
+    "learnings.sql": ("tools/review_events/learnings.py", "DDL", "SCHEMA"),
 }
 
 
