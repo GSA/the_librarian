@@ -837,7 +837,9 @@ the key and rerun; documents reviewed before the failure are not paid for again.
 transport failure leaves only that document pending, the run continues, the printed report counts
 the failures per code (`counts.transport_errors` for `qualify`, `transport_errors` for
 `rereview`, e.g. `{"http-500": 2}`), and the command exits 1. Rerun the stage until it exits 0;
-saved reviews cost nothing.
+saved reviews cost nothing. Because a `qualify` transport failure stages no review event,
+`cohort rereview` does not select it: rerun `cohort qualify` on that inbox (optionally scoped
+with `--receipt` / `--receipts-file`) rather than `rereview`.
 
 **Oversized renditions are reviewed in parts.** A rendition whose reviewer prompt would exceed
 400,000 characters, or whose records or pages exceed the policy budget, is cut into contiguous
