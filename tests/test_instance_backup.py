@@ -575,7 +575,7 @@ class RoundTripTests(BackupCase):
         clone_release(kit)
         with tarfile.open(prefix.with_name(prefix.name + ".tar.gz"), "r:gz") as tar:
             members = [m for m in tar.getmembers() if not m.name.startswith(backup.META)]
-            tar.extractall(kit, members=members, filter="data")
+            tar.extractall(kit, members=members, filter="tar")  # keeps the 0700 store homes (data would apply the umask)
 
     def test_a_backup_restores_into_a_new_path_and_is_searchable(self):
         self.create()
