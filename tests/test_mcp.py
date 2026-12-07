@@ -127,10 +127,10 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     await session.initialize()
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "catalog", "review_events"})
+                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
-                        ("catalog", {}), ("review_events", {"scope": "documentation"}),
+                        ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
                     ):
                         response = await session.call_tool(tool, arguments)
                         self.assertFalse(response.is_error, response)
@@ -141,6 +141,9 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(payload["hits"], [])
                         else:
                             self.assertEqual(payload["count"], 0)
+                    response = await session.call_tool("record_learning", {
+                        "kind": "finding", "summary": "x", "basis": "observed", "request_id": "req-1"})
+                    self.assertTrue(response.is_error)  # writes are opt-in
                     response = await session.call_tool("catalog", {"summary": True})
                     self.assertFalse(response.is_error, response)
                     summary = json.loads(response.content[0].text)

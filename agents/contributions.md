@@ -21,6 +21,13 @@ Use one bounded block per reusable finding and keep task-only implementation cho
   unavailable when none exists>
 ```
 
+An agent whose MCP server has `--learning-writes` can record a contribution directly with `record_learning`
+(kinds `finding`, `correction_candidate`, `conflict`, `question`, `retrieval_gap`; basis as above; citations
+for evidence). That entry is an unverified, low-confidence `agent-learning` in the instance's learnings
+store, not a registered submission: maintenance reviews it, answers with a disposition entry (`accepted`,
+`superseded`, `rejected`, `retracted`) and, if it holds up, still saves the narrative through the
+steps below. Use the block for anything that needs a receipt or a handoff outside the instance.
+
 Keep the task/run reference and local `C1`, `C2` correlation keys stable across agents. Preserve original submitted bytes and link corrections as new submissions.
 
 ## Authorized maintenance handoff
