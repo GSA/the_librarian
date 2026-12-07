@@ -23,7 +23,7 @@ import zipfile
 from tools import policy
 from tools.catalog import catalog_store as catalog
 from tools.durable import batched_directory_syncs, batching, fsync_directory_later
-from tools.extraction import convert, mhtml
+from tools.extraction import convert, extract, mhtml
 from tools.extraction.extract import TEXT_SUFFIXES
 from . import runner, store
 from .contracts import IntakeError, canonical, decode, digest, fields, identifier, relative, require, sha, text
@@ -46,7 +46,7 @@ FORMATS = {
     "odt": ({".odt"}, 16 * MIB),
     "text": (set(TEXT_SUFFIXES), 16 * MIB),
     "gemini-txt": ({".txt"}, 16 * MIB),
-    "mhtml": (set(TEXT_SUFFIXES), 16 * MIB),
+    "mhtml": (set(TEXT_SUFFIXES), extract.MAX_MIME_SOURCE),
     # Office documents and RTF converted to a derived Markdown rendition (``tools/extraction/convert.py``).
     **{name: (set(suffixes), convert.MAX_SOURCE) for name, suffixes in convert.FORMATS.items()},
 }

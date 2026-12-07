@@ -1,4 +1,5 @@
 """Read-only local cohort intake: classify, submit and extract with body-free counts."""
+import base64
 import contextlib
 import hashlib
 import io
@@ -261,6 +262,47 @@ class IngestTests(CohortCase):
         report = cohort.ingest(self.root, self.inbox, system="inbox", actor="cohort-runner")
         self.assertEqual((report["counts"]["outcome"]["extracted"], report["counts"]["outcome"]["failed"]), (6, 0))
         self.assertEqual(cohort.recover_blocked_extractions(self.root, "extract-mutation")["candidates"], 0)
+
+
+class LargeMimeTests(CohortCase):
+    """A Confluence export with many embedded images is mostly image bytes, not text (Kata j5wh)."""
+
+    def big(self):
+        image = base64.encodebytes(b"\x89PNG" + bytes(18 * 1024 * 1024)).decode()
+        raw = CONFLUENCE.replace(
+            b"------=_Part_1--\r\n",
+            b"------=_Part_1\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n"
+            b"Content-Location: image1.png\r\n\r\n" + image.encode().replace(b"\n", b"\r\n")
+            + b"------=_Part_1--\r\n")
+        self.writable()
+        (self.inbox / "a/Big Export.doc").write_bytes(raw)
+        return raw
+
+    def test_a_mime_export_over_16_mib_of_images_is_admitted_and_extracted_as_text(self):
+        raw = self.big()
+        self.assertGreater(len(raw), 16 * 1024 * 1024)
+        entries = {e["relative"]: e for e in cohort.classify(self.root, self.inbox)}
+        self.assertEqual((entries["a/Big Export.doc"]["disposition"], entries["a/Big Export.doc"]["format"]),
+                         ("admit", "mhtml"))
+        report = cohort.ingest(self.root, self.inbox, system="inbox", actor="cohort-runner")
+        entry = next(e for e in report["entries"] if e["relative"] == "a/Big Export.doc")
+        self.assertEqual(entry["outcome"], "extracted")
+        payload = json.loads((self.root / entry["rendition"]).read_text())["payload"]
+        self.assertEqual([r["text"] for r in payload["lines"]], ["Fund codes are four characters\n"])
+
+    def test_plain_text_keeps_its_16_mib_cap(self):
+        self.writable()
+        (self.inbox / "a/huge.md").write_bytes(b"x" * (17 * 1024 * 1024))
+        entries = {e["relative"]: e for e in cohort.classify(self.root, self.inbox)}
+        self.assertEqual(entries["a/huge.md"]["disposition"], "over-limit")
+
+    def test_a_mime_export_over_64_mib_is_still_over_limit(self):
+        self.writable()
+        with (self.inbox / "a/Giant.doc").open("wb") as stream:
+            stream.write(CONFLUENCE)
+            stream.truncate(64 * 1024 * 1024 + 1)
+        entries = {e["relative"]: e for e in cohort.classify(self.root, self.inbox)}
+        self.assertNotEqual(entries["a/Giant.doc"]["disposition"], "admit")
 
 
 class BlockedCase(CohortCase):

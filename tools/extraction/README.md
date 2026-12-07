@@ -197,7 +197,7 @@ read-only copy of the model assets (about 0.15 s and 380 MB of temporary disk pe
 running conversion, removed with the operation) so a change to the shared model
 directory mid-run cannot affect it. Native
 (stdlib) formats parse inside the toolkit process without that sandbox, so
-their source limit is lower: 16 MiB, with renditions limited to 64 MiB.
+their source limit is lower: 16 MiB, with renditions limited to 64 MiB. A Confluence MIME export is the exception at 64 MiB, because the reader skips its embedded image parts and keeps only the text parts.
 
 Common codes are actionable: `missing_dependency` means provision the dedicated
 interpreter; `missing_assets` or `invalid_assets` means provision and verify the
