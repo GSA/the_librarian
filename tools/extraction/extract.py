@@ -27,6 +27,10 @@ HOME = Path("data/extractions/.local")
 VERSION = 1
 # Native formats parse in this unsandboxed process, so their source cap is below the Docling 64 MiB.
 MAX_SOURCE = 16 * 1024 * 1024
+# A Confluence MIME export is mostly embedded image parts that the reader skips and never decodes
+# (it keeps only the text/html parts, within its own part and line limits), so its source cap is the
+# Office converters' 64 MiB.
+MAX_MIME_SOURCE = 64 * 1024 * 1024
 MAX_XML = 8 * 1024 * 1024
 MAX_EXPANDED = 64 * 1024 * 1024
 MAX_ELEMENTS = 100000
@@ -347,13 +351,17 @@ def _odt(raw):
         }
 
 
-def read_source(path):
+def source_limit(format_name):
+    return MAX_MIME_SOURCE if format_name == "mhtml" else MAX_SOURCE
+
+
+def read_source(path, limit=MAX_SOURCE):
     path = catalog.safe_path(path)
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "Source must be a regular file")
-        raw = stream.read(MAX_SOURCE + 1)
-    require(len(raw) <= MAX_SOURCE, "Source exceeds size limit")
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "Source exceeds size limit")
     return raw
 
 
@@ -371,7 +379,7 @@ def source(root, receipt, format_name):
                 "odt": {".odt"}}[format_name]
     require(relative.suffix.lower() in suffixes, "Selected format disagrees with source extension")
     path = catalog.safe_path(root / relative)
-    raw = read_source(path)
+    raw = read_source(path, source_limit(format_name))
     observed = digest(raw)
     require(data["sha256"] is None or data["sha256"] == observed,
             "Source differs from catalog hash; reconcile its identity/version before extraction")
@@ -466,7 +474,7 @@ def bundle(root, receipt, format_name):
 
 def unchanged(root, value):
     path = catalog.safe_path(root / value["source"]["path"])
-    require(digest(read_source(path)) == value["source"]["sha256"],
+    require(digest(read_source(path, source_limit(value["payload"]["format"]))) == value["source"]["sha256"],
             "Source changed during extraction/registration")
     require(fingerprint(root, value["payload"]["format"]) == value["extractor"]["sha256"],
             "Extractor changed during operation")
