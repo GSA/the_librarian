@@ -141,7 +141,7 @@ restated here.
   permissions, no sharing across roots, threads or processes, identical catalog and
   report with and without the scope). Measurements: Kata ajmk and its PR.
 - **Topology.** One instance is one full clone: its own checkout, `.venv`,
-  `config/*.local.json`, inbox and stores. Policy is resolved per `--root` on
+  `config/*.local.json`, `.local/runbook/`, inbox and stores. Policy is resolved per `--root` on
   every operation; a root without its own policy files gets only the versioned
   defaults (`tests/test_policy_isolation.py`). Instances can run different
   versions. The reason is isolation by filesystem with no cross-instance code
@@ -150,7 +150,12 @@ restated here.
   record the distribution version, store contract versions or interpreter minor:
   the stores refuse a mismatched contract themselves (section 1, `contract_hash`,
   `user_version`, application id), `git log` in the clone is the distribution
-  version, and nothing would read a second copy (Kata 7jkt decision).
+  version, and nothing would read a second copy (Kata 7jkt decision). Upstream
+  acquisition, connector credentials and `collector.receipt/v1` retention live
+  outside `the_librarian` in `the_collector`, which exports a deterministic
+  read-only cohort directory (`collector export cohort-inbox --material-only`)
+  consumed by the instance's `cohort.qualify` runbook without dirtying tracked
+  Git files (`tests/test_intake_cohort.py::QualifyTests::test_collector_material_only_cohort_inbox_handoff_updates_incrementally_across_revisions`).
 
 ## 2. Distribution and runtime
 
@@ -170,8 +175,11 @@ restated here.
   diagnostics and documentation are packaged. Every manifest entry must be a
   tracked, existing file and none may match an exclusion. The check runs only in a
   Git checkout whose top level is the toolkit root and skips in packaged kits,
-  which carry no `.git`. Evidence:
-  `tests/test_packaging.py::PackageTests::test_manifest_covers_every_tracked_file`.
+  which carry no `.git`. Packaged files are also checked to ensure zero
+  instance-specific deployment identifiers appear in `release-files.json`.
+  Evidence:
+  `tests/test_packaging.py::PackageTests::test_manifest_covers_every_tracked_file`,
+  `::PackageTests::test_release_files_contain_no_instance_deployment_identifiers`.
 - **License.** The repository takes GSA's default project license: `LICENSE.md`
   (US-government public domain plus the CC0 1.0 Universal waiver), with matching
   `CONTRIBUTING.md` and `SECURITY.md`, all packaged. The adapter declares
@@ -807,12 +815,18 @@ restated here.
   that restores the mtime still changes `ctime`, but a tool that also resets `ctime` is outside what
   stat can show, which is why the mode is opt-in (efz3 decision D8). A row never vouches for a chain
   `ingest` would refuse: a head that does not repeat the document's operation, receipt and format is
-  state `mismatch`, a branching chain is `ambiguous`, and an upload correction repoints the row in the
-  staging transaction and drops the old stat identity; none of these is trusted. Evidence:
-  `tests/test_intake_docs.py` (recording, same-transaction rollback, correction repointing, backfill
+  state `mismatch`, a branching extraction or registration chain is `ambiguous`, and an upload
+  correction repoints the row in the staging transaction and drops the old stat identity (or removes
+  the row if the `upload-*` parent already has another correction, matching `docsync.derived`); none
+  of these is trusted. `cohort_ingest._identify_entries` resolves each entry's receipt through the
+  current head of its `upload-inbox-*` `correction_of` chain (`store.Heads`) under one ledger lock,
+  chaining repeated updates (`v1 -> v2 -> v3`) and content reverts linearly. Evidence:
+  `tests/test_intake_docs.py` (recording, same-transaction rollback, correction repointing,
+  multi-revision updates and content reverts, branching upload and registration chains, backfill
   and audit, same-size edit with restored mtime, rename-over, truncate, append and touch with and
   without `--trust-stat`, report equality with and without it),
-  `tests/test_intake_cohort.py::test_a_trusted_qualify_replay_skips_unchanged_files_and_qualifies_alike`.
+  `tests/test_intake_cohort.py::test_a_trusted_qualify_replay_skips_unchanged_files_and_qualifies_alike`,
+  `::QualifyTests::test_collector_material_only_cohort_inbox_handoff_updates_incrementally_across_revisions`.
 - **Extraction parses each document once per ingest and re-checks it four times.**
   `extract.bundle` reads the receipt's catalog snapshot, reads and hashes the original,
   recomputes the extractor identity (code and policy) and parses. A first ingest ran it six

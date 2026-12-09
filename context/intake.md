@@ -486,15 +486,19 @@ new `mhtml` submission that is recorded as a correction of the old one
 `ingest ... --system LABEL --actor A [--limit N] [--batch-size N] [--parse-workers N] [--extract-concurrency N]` submits each admitted file as
 a `local-path` upload (stable `inbox-<hash>` submission ID, ASCII-safe name,
 percent-encoded inbox-relative locator, pinned SHA-256) and runs
-`extract-prepare` then `extract-register` through the ledger. When an inbox
-file's bytes change after intake, a content-salted submission ID is derived and
-submitted as a correction of the prior submission (`correction_of`). Outcomes are
+`extract-prepare` then `extract-register` through the ledger. Each entry's
+receipt is resolved through the head of its `upload-inbox-*` `correction_of`
+chain (`store.Heads`): when an inbox file's bytes change after intake, a
+content-salted submission ID is derived (also salted with the head's ID if the
+file reverted to bytes an earlier revision in the chain already used) and
+submitted as a correction of the current head (`correction_of`), so repeated
+updates (`v1 -> v2 -> v3`) form a linear chain. Outcomes are
 counted as `received`, `extracted`, `failed`, `changed-since-intake` and
 `not-processed`; reruns are idempotent. `retried_after_conflict` counts entries
 (and attempts) that lost a writer race and were retried, separately from
 failures; `failed_by_code` groups failures by `stage/code`, and each failed
 entry carries body-free `stage`, `status`, `category`, `code` and `attempts`. The inbox is never written.
-Extraction and registration are read through the head of their `correction_of` chain, resolved by
+Receipt, extraction and registration are read through the head of their `correction_of` chain, resolved by
 the store (`store.Heads`), never by request name: a registration repaired by a correction is
 `extracted` with the head's rendition and hash, a blocked, dead-lettered or still staged head is
 settled and reported as itself, and an entry with no correction produces the report and ledger
@@ -573,6 +577,27 @@ and the same policy, manifest and index; saved reviews are reused (0 model calls
 each cohort's selections return, while the others stay. After a standing-policy version bump,
 requalify every cohort before expecting a publication: a selection citing an older version's
 review is refused until its cohort is requalified.
+
+**Product-vs-instance boundary and `the_collector` cohort handoff.** The product repository
+(`the_librarian`) tracks only generic code, schemas, synthetic tests and `.example.json`
+templates (`release-files.json`; zero deployment identifiers in tracked files). A private
+installed instance clone keeps all live state in gitignored paths: `.local/instance.json`
+(instance and store UUIDs and storage-root layout), `config/*.local.json` (`policy.local.json`,
+`standing-policy.local.json`, `selection.local.json`, `intake-exclusions.local.json`, optional
+`agent-origin.local.json`, `evals.local.json`), private store directories, and private operator
+runbooks under `.local/runbook/` (`run-intake.sh`, `approvals/`). Upstream connectors,
+credentials, profile allowlists, `collector.receipt/v1` buckets and consumer cursors live outside
+`the_librarian` in `the_collector`. `collector export cohort-inbox --material-only [--consumer
+NAME] --out DIR` materializes a deterministic `<system>/<upstream_id>--<id_tag>/<filename>` (plus
+`att-01-<filename>`, ...) cohort tree (0700/0600) where trivial upstream churn (`v2`) leaves the
+staged file untouched (`v1`) and material upstream updates (`v3`, `v4`, ...) overwrite the staged
+file at the same relative path. Running `python -m tools.intake.cohort qualify --root ROOT
+--inbox DIR --system LABEL ... --trust-stat` from the instance's private runbook skips unchanged
+items (`v2`) with 0 model calls and 0 store writes, chains material revisions (`v1 -> v3 -> v4`)
+via `correction_of`, reviews only changed or newly added items, replaces `D_old -> D_new` in
+`config/selection.local.json` while preserving other cohorts' entries, and runs incremental
+`standing-publish` without dirtying tracked Git files.
+
 **Standing scope.** The policy's `scope.receipts` and `scope.audiences` decide which renditions
 `qualify` may review. A rendition outside the scope costs no model call: `qualify` reads its
 `receipt_id` and `audience` from the pinned rendition (the check the adapter makes) before
