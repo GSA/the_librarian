@@ -628,6 +628,7 @@ class ReplayTests(CohortCase):
         inspected.assert_not_called()
 
     def test_a_file_modified_between_runs_is_still_detected_and_corrected(self):
+        from tools.intake import docsync
         first = self.ingest()
         old = next(e for e in first["entries"] if e["relative"] == "a/notes.md")
         self.writable()
@@ -640,6 +641,17 @@ class ReplayTests(CohortCase):
         self.assertEqual(sidecar["correction_of"], old["submission_id"])
         self.assertEqual(second["counts"]["outcome"], first["counts"]["outcome"])
         self.assertEqual(self.ingest(), second)
+        self.writable()
+        (self.inbox / "a/notes.md").write_bytes(b"# Notes\nA third line\n")
+        third = self.ingest()
+        newest = next(e for e in third["entries"] if e["relative"] == "a/notes.md")
+        self.assertEqual(newest["outcome"], "extracted")
+        self.assertNotEqual(newest["submission_id"], new["submission_id"])
+        third_sidecar = json.loads((self.root / Path(newest["original"]).parent / "submission.json").read_text())
+        self.assertEqual(third_sidecar["correction_of"], new["submission_id"])
+        self.assertEqual(self.ingest(), third)
+        self.assertEqual(docsync.audit(self.root)["differences"], [])
+        self.assertEqual(docsync.audit(self.root)["counts"]["skipped"], {})
 
     def test_a_file_modified_after_classification_is_changed_since_intake_on_replay(self):
         self.ingest()

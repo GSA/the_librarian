@@ -642,14 +642,19 @@ def settled_summary(known, correlation_id):
     return cached and cached[1]
 
 
-def known_requests(root, correlation_ids):
+def known_requests(root, correlation_ids, *, heads=None):
     """One ledger lock: ``{id: (decoded request, summary)}`` for each saved request among ``correlation_ids``."""
     found = {}
     with store.locked(root) as c:
         for correlation_id in correlation_ids:
-            row = c.execute("SELECT raw FROM requests WHERE correlation_id=?", (correlation_id,)).fetchone()
+            target = heads.resolve(c, correlation_id) if heads is not None else correlation_id
+            if target is None:
+                continue
+            row = c.execute("SELECT raw FROM requests WHERE correlation_id=?", (target,)).fetchone()
             if row is not None:
-                found[correlation_id] = (decode(row[0]), store.summary(c, correlation_id))
+                entry = (decode(row[0]), store.summary(c, target))
+                found[correlation_id] = entry
+                found[target] = entry
     return found
 
 
