@@ -872,6 +872,88 @@ class QualifyTests(QualifyCase):
             notes_hits = index.search(db, "Notes", 10, None, root=self.root)["hits"]
             self.assertEqual([h["path"] for h in notes_hits], [new_notes["rendition"]])
 
+    def test_collector_material_only_cohort_inbox_handoff_updates_incrementally_across_revisions(self):
+        from tools.context_index import context_index as index
+        from tools.intake import docsync
+        from tools.review_events import event_store as events
+
+        outbox = self.root / ".local/collector-outbox/cohort-inbox"
+        ticket_dir = outbox / "jira/PROJ-101--0123456789ab"
+        page_dir = outbox / "confluence/12345--abcdef012345"
+        ticket_dir.mkdir(parents=True, mode=0o700)
+        page_dir.mkdir(parents=True, mode=0o700)
+        ticket_md = ticket_dir / "PROJ-101.md"
+        att_spec = ticket_dir / "att-01-spec.txt"
+        page_md = page_dir / "page-12345.md"
+        ticket_md.write_bytes(b"# PROJ-101\nInitial ticket summary\n")
+        att_spec.write_bytes(b"Attachment spec line\n")
+        page_md.write_bytes(b"# Architecture\nInitial page content\n")
+        for f in (ticket_md, att_spec, page_md):
+            f.chmod(0o600)
+
+        docsync.backfill(self.root, apply=True)
+        transport, calls = self._transport()
+
+        def run_qualify():
+            return cohort.qualify(
+                self.root, outbox, system="collector-cohort", actor="cohort-runner",
+                policy_path="config/standing-policy.local.json",
+                manifest="config/selection.local.json",
+                model="gpt-5.6-terra", transport=transport,
+                context=["documents/context.md"], trust_stat=True)
+
+        # v1 (initial collector cohort-inbox export): all 3 items ingested, reviewed, selected, published.
+        v1 = run_qualify()
+        self.assertEqual(v1["counts"]["qualification"], {"qualified": 3})
+        self.assertEqual(len(calls), 3)
+        v1_ticket = next(e for e in v1["entries"] if e["relative"].endswith("/PROJ-101.md"))
+
+        # v2 (trivial upstream churn skipped by collector --material-only): 0 model calls, 0 store writes.
+        calls.clear()
+        cat_token = catalog.status(self.root)["state_token"]
+        rev_token = events.status(self.root)["state_token"]
+        v2 = run_qualify()
+        self.assertEqual(v2["counts"]["qualification"], {"qualified": 3})
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(catalog.status(self.root)["state_token"], cat_token)
+        self.assertEqual(events.status(self.root)["state_token"], rev_token)
+
+        # v3 (first material update to PROJ-101.md + new attachment): only the 2 changed/added items reviewed.
+        ticket_md.write_bytes(b"# PROJ-101\nMaterial revision two\n")
+        att_notes = ticket_dir / "att-02-notes.txt"
+        att_notes.write_bytes(b"Second attachment line\n")
+        att_notes.chmod(0o600)
+        v3 = run_qualify()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(v3["counts"]["qualification"], {"qualified": 4})
+        v3_ticket = next(e for e in v3["entries"] if e["relative"].endswith("/PROJ-101.md"))
+        v3_sidecar = json.loads(
+            (self.root / Path(v3_ticket["original"]).parent / "submission.json").read_text())
+        self.assertEqual(v3_sidecar["correction_of"], v1_ticket["submission_id"])
+
+        # v4 (second material update to PROJ-101.md): chains linearly from v3 -> v4, 1 model call.
+        calls.clear()
+        ticket_md.write_bytes(b"# PROJ-101\nMaterial revision three\n")
+        v4 = run_qualify()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(v4["counts"]["qualification"], {"qualified": 4})
+        v4_ticket = next(e for e in v4["entries"] if e["relative"].endswith("/PROJ-101.md"))
+        v4_sidecar = json.loads(
+            (self.root / Path(v4_ticket["original"]).parent / "submission.json").read_text())
+        self.assertEqual(v4_sidecar["correction_of"], v3_ticket["submission_id"])
+        self.assertEqual(docsync.audit(self.root)["differences"], [])
+        self.assertEqual(docsync.audit(self.root)["counts"]["skipped"], {})
+
+        with contextlib.closing(index.readonly(self.root / cohort.DEFAULT_INDEX)) as db:
+            self.assertEqual(
+                len(index.search(db, "Material revision three", 10, None, root=self.root)["hits"]), 1)
+            self.assertEqual(
+                len(index.search(db, "Second attachment line", 10, None, root=self.root)["hits"]), 1)
+            self.assertEqual(
+                len(index.search(db, "Initial ticket summary", 10, None, root=self.root)["hits"]), 0)
+            self.assertEqual(
+                len(index.search(db, "Material revision two", 10, None, root=self.root)["hits"]), 0)
+
     def test_qualify_requires_a_maintained_context_before_touching_anything(self):
         transport, calls = self._transport()
         with self.assertRaises(IntakeError) as caught:

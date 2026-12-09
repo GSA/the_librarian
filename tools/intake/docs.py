@@ -158,14 +158,21 @@ def repoint(c, parent, child):
 
     A correction of an upload request supersedes that submission: its row now describes the new one
     (receipt, original and hash from the new request; no extraction yet; the old stat identity is
-    dropped because it described the old file). A correction of an extraction or registration request
-    becomes the head its rows follow, unless ``parent`` already has another correction, which makes
-    the chain ambiguous (as ``store.head`` refuses it): those rows are marked ``ambiguous`` and stop
-    being trusted.
+    dropped because it described the old file), unless ``parent`` already has another correction,
+    which leaves the path with no single live submission and removes its row. A correction of an
+    extraction or registration request becomes the head its rows follow, unless ``parent`` already
+    has another correction, which makes the chain ambiguous (as ``store.head`` refuses it): those
+    rows are marked ``ambiguous`` and stop being trusted.
     """
     if not present(c):
         return
+    ambiguous_chain = c.execute(
+        "SELECT 1 FROM requests WHERE correction_of=? AND correlation_id!=?", (parent, child)).fetchone()
     if parent.startswith("upload-"):
+        if ambiguous_chain:
+            sids = [r.removeprefix("upload-") for r in sorted(_descendants(c, parent)) if r.startswith("upload-")]
+            c.execute("DELETE FROM docs WHERE submission_id IN (%s)" % ",".join("?" * len(sids)), sids)
+            return
         for row in c.execute("SELECT * FROM docs WHERE submission_id=?", (parent[len("upload-"):],)).fetchall():
             receipt_id, original, sha256 = _receipt(c, child)
             sid = child[len("upload-"):]
@@ -176,7 +183,7 @@ def repoint(c, parent, child):
                       "WHERE system=? AND path=?", (sid, receipt_id, original, sha256, now["state"],
                                                     now["conflicts"], time.time(), row["system"], row["path"]))
         return
-    if c.execute("SELECT 1 FROM requests WHERE correction_of=? AND correlation_id!=?", (parent, child)).fetchone():
+    if ambiguous_chain:
         chain = sorted(_descendants(c, parent))
         marks = ",".join("?" * len(chain))
         c.execute("UPDATE docs SET state='ambiguous', extract_head=NULL, register_head=NULL, conflicts=0, "
