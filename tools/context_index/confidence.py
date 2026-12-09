@@ -224,7 +224,7 @@ def origin_reasons(origin):
         detail += " on " + generated["generated_on"]
     repository = generated.get("source_repository")
     if repository:
-        # e.g. "from falcon-docs@<commit>:ACTIVE/notes.md"; no commit when the file was uncommitted.
+        # e.g. "from project-docs@<commit>:ACTIVE/notes.md"; no commit when the file was uncommitted.
         detail += " from " + repository
         if generated.get("source_commit"):
             detail += "@" + generated["source_commit"]

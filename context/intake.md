@@ -757,7 +757,7 @@ entry frees its manifest capacity.
 an ignored `config/*.local.json`) declaring that the inbox, or the part of it the file selects,
 was written by an AI agent. Fields: `version` (1), `generator` (printable ASCII, at most 200
 characters, e.g. `the_librarian (previous version)`), optional `source_repository` (a label such as
-`falcon-docs`), `provenance` (`git` or `none`, default `none`), optional `include` (inbox-relative
+`project-docs`), `provenance` (`git` or `none`, default `none`), optional `include` (inbox-relative
 paths walked instead of the whole inbox; a missing one refuses the run as
 `agent_origin_include_missing`, a symlinked one or one below a symlink is `unsafe-path`) and
 `exclude` (paths below which files are reported `excluded`, unread). A malformed file is
