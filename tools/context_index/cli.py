@@ -105,7 +105,10 @@ def main(argv=None):
                                               database=str(db), **count_index(connection)), ensure_ascii=False))
                 fail("Index is stale; run build. " + "; ".join(reasons))
             if args.command == "status":
+                superseded_count = connection.execute(
+                    "SELECT count(*) FROM superseded_receipts").fetchone()[0]
                 result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+                                  superseded_receipts=superseded_count,
                                   claim_corrections=corrections.summary(connection, corrections.load(root)),
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":

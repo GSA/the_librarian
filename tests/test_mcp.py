@@ -334,5 +334,246 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(many["confidence"]["level"], "normal")
 
 
+class MCPSupersession(unittest.IsolatedAsyncioTestCase):
+    """Kata ne30: correction_of supersession and replacement locators across v1 -> v2 -> v3."""
+
+    @staticmethod
+    def _transport(reject_token=None):
+        def fake(model, messages):
+            content = messages[-1]["content"]
+            payload = json.loads(content)
+            decision = "reject" if reject_token and reject_token in content else "accept"
+            reply = {
+                "decision": decision,
+                "inspected_records": [r["i"] for r in payload["records"]],
+                "inspected_warnings": [w["ref"] for w in payload["warnings"]],
+                "contradictions": [], "missing_evidence": [],
+                "explanation": "Synthetic standing review for supersession test.",
+            }
+            return {"content": json.dumps(reply),
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+        return fake
+
+    @staticmethod
+    def _seal(inbox):
+        for path in [inbox, *inbox.rglob("*")]:
+            if not path.is_symlink():
+                path.chmod(0o555 if path.is_dir() else 0o444)
+
+    @staticmethod
+    def _writable(inbox):
+        for path in [inbox, *inbox.rglob("*")]:
+            if not path.is_symlink():
+                path.chmod(0o755 if path.is_dir() else 0o644)
+
+    async def test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain(self):
+        from contextlib import closing
+        import sqlite3
+        from tools.catalog import catalog_store as catalog
+        from tools.context_index import context_index as index
+        from tools.intake import cohort, deselect, store
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "kit"
+            inbox = base / "inbox"
+            clone_release(root)
+            subprocess.run([sys.executable, str(root / "tools/initialize.py"), "--root", str(root)],
+                           capture_output=True, text=True, check=True)
+            store.initialize(root)
+            (root / "documents").mkdir(exist_ok=True)
+            (root / "documents/context.md").write_text("# Context\n\nMaintained cohort context.\n")
+            inbox.mkdir()
+            (inbox / "ticket.md").write_bytes(
+                b"# Ticket\n\nAlpha v1 secret-old-v1-body.\n\n## Removed In V3\n\nGone later.\n"
+            )
+            (inbox / "revoked.md").write_bytes(b"# Revoked\n\nRevoked secret-revoked-body.\n")
+            (inbox / "rejected.md").write_bytes(b"# Rejected\n\nRejected secret-rejected-body.\n")
+            self._seal(inbox)
+
+            qualify = lambda: cohort.qualify(
+                root, inbox, system="collector", actor="cohort-runner",
+                policy_path="config/standing-policy.local.json",
+                manifest="config/selection.local.json",
+                model="gpt-5.6-terra",
+                transport=self._transport(reject_token="secret-rejected-body"),
+                context=["documents/context.md"],
+            )
+            r1 = qualify()
+            v1_entry = next(e for e in r1["entries"] if e["relative"] == "ticket.md")
+            revoked_entry = next(e for e in r1["entries"] if e["relative"] == "revoked.md")
+            rejected_entry = next(e for e in r1["entries"] if e["relative"] == "rejected.md")
+            self.assertEqual(rejected_entry["qualification"], "rejected")
+
+            # Revoke revoked.md via deselect so it has no active selected head.
+            deselect.deselect(root, manifest="config/selection.local.json",
+                              receipts=[revoked_entry["receipt_id"]],
+                              actor="operator", reason="Revoke obsolete ticket.", apply=True)
+
+            # Update ticket.md to v2.
+            self._writable(inbox)
+            (inbox / "ticket.md").write_bytes(
+                b"# Ticket\n\nAlpha v2 secret-old-v2-body.\n\n## Removed In V3\n\nStill in v2.\n"
+            )
+            self._seal(inbox)
+            r2 = qualify()
+            v2_entry = next(e for e in r2["entries"] if e["relative"] == "ticket.md")
+            self.assertNotEqual(v2_entry["receipt_id"], v1_entry["receipt_id"])
+
+            # Update ticket.md to v3 (dropping the second heading so #heading-5 is absent in v3).
+            self._writable(inbox)
+            (inbox / "ticket.md").write_bytes(b"# Ticket\n\nAlpha v3 current-v3-body.\n")
+            self._seal(inbox)
+            r3 = qualify()
+            v3_entry = next(e for e in r3["entries"] if e["relative"] == "ticket.md")
+            self.assertNotEqual(v3_entry["receipt_id"], v2_entry["receipt_id"])
+
+            # Verify pinned_identity == inputs(keep=False)[1] and schema check in freshness.
+            manifest_path = root / "config/selection.local.json"
+            config, manifest_hash = index.load_manifest(manifest_path, root)
+            api = index.rendition_api(root)
+            self.assertEqual(
+                index.renditions.pinned_identity(root, config, api),
+                index.renditions.inputs(root, config, api, keep=False)[1],
+            )
+            db_path = root / cohort.DEFAULT_INDEX
+            with closing(index.readonly(db_path)) as db:
+                self.assertEqual(index.freshness(db, root, manifest_path, db_path, config, manifest_hash), [])
+
+            parameters = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "the_librarian_mcp.server", "--root", str(root)],
+                env=dict(os.environ, PYTHONPATH=str(root / "tools/context-mcp/src")),
+            )
+            async with stdio_client(parameters) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    status_res = await session.call_tool("status", {})
+                    self.assertFalse(status_res.is_error, status_res)
+                    status_payload = json.loads(status_res.content[0].text)
+                    self.assertEqual(status_payload["superseded_receipts"], 2)
+
+                    # 1. Requesting v1 (#heading-1, which still exists in v3) returns status="superseded"
+                    # pointing directly to v3's receipt, section locator, and document locator.
+                    v1_sec = v1_entry["rendition"] + "#heading-1"
+                    res_v1 = await session.call_tool("get", {"locator": v1_sec})
+                    self.assertFalse(res_v1.is_error, res_v1)
+                    raw_v1 = res_v1.content[0].text
+                    self.assertNotIn("secret-old-v1-body", raw_v1)
+                    self.assertNotIn(v1_entry["sha256"], raw_v1)
+                    p_v1 = json.loads(raw_v1)
+                    self.assertEqual(p_v1["status"], "superseded")
+                    self.assertEqual(p_v1["requested_locator"], v1_sec)
+                    self.assertEqual(p_v1["receipt_id"], v1_entry["receipt_id"])
+                    self.assertEqual(p_v1["superseded_by_receipt"], v3_entry["receipt_id"])
+                    self.assertEqual(p_v1["replacement_document_locator"], v3_entry["rendition"])
+                    self.assertEqual(p_v1["replacement_section_locator"], v3_entry["rendition"] + "#heading-1")
+                    self.assertEqual(p_v1["replacement_locator"], v3_entry["rendition"] + "#heading-1")
+                    self.assertEqual(
+                        p_v1["replacement_locators"],
+                        [v3_entry["rendition"] + "#heading-1", v3_entry["rendition"]],
+                    )
+                    self.assertIs(p_v1["anchor_present"], True)
+                    self.assertTrue(p_v1["published_at"])
+                    self.assertNotIn("pieces", p_v1)
+
+                    # 2. Requesting v2 (#heading-5, which was removed in v3) reports anchor_present=False
+                    # and falls back to v3's document base locator.
+                    v2_removed_anchor = v2_entry["rendition"] + "#heading-5"
+                    res_v2 = await session.call_tool("get", {"locator": v2_removed_anchor, "format": "compact"})
+                    self.assertFalse(res_v2.is_error, res_v2)
+                    raw_v2 = res_v2.content[0].text
+                    self.assertNotIn("secret-old-v2-body", raw_v2)
+                    p_v2 = json.loads(raw_v2)
+                    self.assertEqual(p_v2["status"], "superseded")
+                    self.assertEqual(p_v2["format"], "qualified-compact-v2")
+                    self.assertEqual(p_v2["receipt_id"], v2_entry["receipt_id"])
+                    self.assertEqual(p_v2["superseded_by_receipt"], v3_entry["receipt_id"])
+                    self.assertEqual(p_v2["replacement_document_locator"], v3_entry["rendition"])
+                    self.assertIsNone(p_v2["replacement_section_locator"])
+                    self.assertEqual(p_v2["replacement_locator"], v3_entry["rendition"])
+                    self.assertEqual(p_v2["replacement_locators"], [v3_entry["rendition"]])
+                    self.assertIs(p_v2["anchor_present"], False)
+                    self.assertEqual(p_v2["published_at"], p_v1["published_at"])
+
+                    # 3. Requesting v2 base document locator (no #anchor) reports anchor_present=None.
+                    res_v2_doc = await session.call_tool("get", {"locator": v2_entry["rendition"]})
+                    self.assertFalse(res_v2_doc.is_error, res_v2_doc)
+                    p_v2_doc = json.loads(res_v2_doc.content[0].text)
+                    self.assertEqual(p_v2_doc["status"], "superseded")
+                    self.assertIsNone(p_v2_doc["anchor_present"])
+                    self.assertIsNone(p_v2_doc["replacement_section_locator"])
+                    self.assertEqual(p_v2_doc["replacement_locator"], v3_entry["rendition"])
+                    self.assertEqual(p_v2_doc["replacement_locators"], [v3_entry["rendition"]])
+
+                    # 4. Following the replacement_locator with get succeeds and returns v3 content.
+                    res_v3 = await session.call_tool("get", {"locator": p_v1["replacement_locator"]})
+                    self.assertFalse(res_v3.is_error, res_v3)
+                    self.assertIn("current-v3-body", res_v3.content[0].text)
+
+                    # 5. get_many handles mixed superseded (v1, v2) and active (v3) locators.
+                    res_many = await session.call_tool("get_many", {
+                        "locators": [v1_sec, v2_removed_anchor, p_v1["replacement_locator"]],
+                    })
+                    self.assertFalse(res_many.is_error, res_many)
+                    many_payload = json.loads(res_many.content[0].text)
+                    self.assertNotIn("secret-old-v1-body", res_many.content[0].text)
+                    self.assertNotIn("secret-old-v2-body", res_many.content[0].text)
+                    reqs = many_payload["requests"]
+                    self.assertEqual(len(reqs), 3)
+                    self.assertEqual(reqs[0]["status"], "superseded")
+                    self.assertEqual(reqs[0]["packet"]["status"], "superseded")
+                    self.assertEqual(reqs[0]["packet"]["superseded_by_receipt"], v3_entry["receipt_id"])
+                    self.assertEqual(reqs[0]["packet"]["replacement_locator"], v3_entry["rendition"] + "#heading-1")
+                    self.assertEqual(reqs[1]["status"], "superseded")
+                    self.assertEqual(reqs[1]["packet"]["anchor_present"], False)
+                    self.assertEqual(reqs[1]["packet"]["replacement_locator"], v3_entry["rendition"])
+                    self.assertTrue(reqs[2]["packet"]["pieces"])
+
+                    # 6. Boundary checks (#azg7): revoked, rejected, and unknown receipts fail with
+                    # Locator not indexed and leak zero metadata; unknown anchor on active v3 also fails.
+                    for bad_locator in (
+                        revoked_entry["rendition"] + "#line-1",
+                        rejected_entry["rendition"] + "#line-1",
+                        f"data/extractions/.local/D999/{'a' * 64}/extraction.json#line-1",
+                        v3_entry["rendition"] + "#missing-anchor",
+                    ):
+                        with self.subTest(bad_locator=bad_locator):
+                            bad_res = await session.call_tool("get", {"locator": bad_locator})
+                            self.assertTrue(bad_res.is_error)
+                            self.assertIn("Locator not indexed", bad_res.content[0].text)
+                            self.assertNotIn("secret-revoked-body", bad_res.content[0].text)
+                            self.assertNotIn("secret-rejected-body", bad_res.content[0].text)
+
+            # 7. Legacy catalog (without lookup indexes) and audience/coverage boundary checks.
+            from tools.catalog import pins
+            expected_superseded = index.renditions.superseded(root, config, api)
+            self.assertEqual([r["receipt_id"] for r in expected_superseded],
+                             sorted([v1_entry["receipt_id"], v2_entry["receipt_id"]], key=lambda r: int(r[1:])))
+            with pins.snapshot(root, write=False) as snap:
+                snap.indexed = False
+                self.assertEqual(index.renditions._superseded(snap, config["renditions"], api),
+                                 expected_superseded)
+            v2_orig = next(
+                r for r in catalog.read_records(root, receipt=v2_entry["receipt_id"])["records"]
+                if r["kind"] == "artifact" and r["data"]["role"] == "original"
+            )
+            v2_orig["data"]["audience"] = "human"
+            catalog.submit(root, [v2_orig], actor="operator", request_id="restrict-v2-audience",
+                           expected_state=catalog.status(root)["state_token"],
+                           reason="Mark v2 original human-only")
+            config, manifest_hash = index.load_manifest(manifest_path, root)
+            index.build(root, manifest_path, db_path, config, manifest_hash)
+            with closing(index.readonly(db_path)) as db:
+                rows = db.execute("SELECT receipt_id FROM superseded_receipts").fetchall()
+                self.assertEqual(rows, [])
+            with closing(sqlite3.connect(db_path)) as db:
+                db.execute("DROP TABLE superseded_receipts")
+                db.commit()
+            with closing(index.readonly(db_path)) as db:
+                self.assertIn("supersession schema missing; run build",
+                              index.freshness(db, root, manifest_path, db_path, config, manifest_hash))
+
+
 if __name__ == "__main__":
     unittest.main()
