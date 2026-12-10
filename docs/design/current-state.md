@@ -481,7 +481,9 @@ restated here.
   [codes]}` and `--low-confidence include|last|exclude` (default `include`, rank order) ranks
   low hits after normal ones or leaves them out while counting them in
   `low_confidence_excluded` (an empty result caused only by that filter reports
-  `filtered: low-confidence-excluded` instead of an absence classification); `get` pieces, compact `documents` (`qualified-compact-v2`) and
+  `filtered: low-confidence-excluded` instead of an absence classification). Equally ranked hits
+  (`bm25` ties between near-identical editions) go to the higher receipt number first, then path and
+  line, so a newer edition outranks a stale copy (`test_equally_ranked_editions_resolve_to_the_newest_receipt_not_the_lowest_path`); `get` pieces, compact `documents` (`qualified-compact-v2`) and
   `get_many` documents (`qualified-many-*-v2`) carry the full label, and each read has a
   top-level `confidence` block with the worst level and each present reason's explanation and
   correction. `status` (and intake progress) report `confidence: {normal, low, low_reasons}`;
