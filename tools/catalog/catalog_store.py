@@ -966,7 +966,7 @@ def read_records(root, *, kind=None, receipt=None, source=None, path=None, cover
         state = validated_state(connection, home)
         if expected_state is not None and expected_state != state["state_token"]:
             raise StaleState("Stale query state")
-        current_view(connection, within_receipts)
+        current_view(connection, *([] if within_receipts is None else [within_receipts]))
         scopes, parameters = _read_filters(connection, kind, receipt, source, path, coverage, audience)
         where = " AND ".join(scopes) or "1"
         query = "SELECT id FROM catalog_current WHERE " + where
@@ -1027,7 +1027,7 @@ def summarize_records(root, *, expected_state=None, limit=25, within_receipts=No
         connection.execute("BEGIN")
         state = validated_state(connection, home)
         require(expected_state is None or expected_state == state["state_token"], "Stale query state")
-        current_view(connection, within_receipts)
+        current_view(connection, *([] if within_receipts is None else [within_receipts]))
 
         def counts(field, kind):
             return {str(row[0]): row[1] for row in connection.execute(
