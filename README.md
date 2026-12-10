@@ -23,8 +23,9 @@ open-source suite:
 | [Engineer](https://github.com/GSA/the_engineer) | **Coding Platform** | Local AI workstation where agents query The Librarian over MCP while building and reviewing changes |
 
 This repository ships with zero program data. Each program runs in its own
-separate **instance copy** ([below](#instance-copies)) whose data and local
-configuration stay inside gitignored `.local/` and `config/*.local.json`.
+separate **instance copy** ([below](#instance-copies)) whose content and local
+configuration stay in gitignored instance paths (`sources/`, `documents/`,
+`.local/`, and `config/*.local.json`, configurable through policy).
 
 ## Setup
 
