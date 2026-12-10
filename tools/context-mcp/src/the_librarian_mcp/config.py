@@ -68,6 +68,7 @@ class Config:
     audit_log: Path | str | None = None
     agent_label: str | None = None
     learning_writes: bool = False
+    expose_catalog: bool = False
 
     context_module: ClassVar[str] = "tools.context_index.context_index"
     event_module: ClassVar[str] = "tools.review_events.event_reader"
@@ -91,6 +92,8 @@ class Config:
         self._resolve_store_paths()
         self._check_logs()
         self._check_learning_writes()
+        if type(self.expose_catalog) is not bool:
+            raise ValueError("expose_catalog must be a boolean")
         self._check_limits()
 
     def _resolve_store_paths(self):
@@ -207,4 +210,10 @@ def parser(description: str) -> argparse.ArgumentParser:
                         help="Opt in to the record_learning tool: agents may append attributed, "
                              "low-confidence agent learnings to the instance's learnings store "
                              "(requires --agent-label)")
+    result.add_argument("--expose-catalog", action="store_true",
+                        help="Let the catalog and review_events tools read the WHOLE catalog and event "
+                             "store, including receipts outside the published selection and without an "
+                             "index-freshness check. Off by default: both tools are limited to the "
+                             "published selection. Status shows the setting and every audit record "
+                             "carries it")
     return result

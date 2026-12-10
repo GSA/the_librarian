@@ -951,7 +951,12 @@ def _record_versions(connection, record_id):
 
 
 def read_records(root, *, kind=None, receipt=None, source=None, path=None, coverage=None,
-                 audience=None, after=None, limit=25, expected_state=None, include_history=False):
+                 audience=None, after=None, limit=25, expected_state=None, include_history=False,
+                 within_receipts=None):
+    """Page current records; ``within_receipts`` limits every count and record to those receipts' scope.
+
+    The scope is each named receipt, its sources, its artifacts and the relationships touching those
+    artifacts or sources (see ``current_view``). ``None`` reads the whole catalog."""
     path = _check_read_arguments(kind, receipt, source, path, coverage, audience, after, limit, expected_state,
                                  include_history)
     home, db, _ = locations(root)
@@ -961,7 +966,7 @@ def read_records(root, *, kind=None, receipt=None, source=None, path=None, cover
         state = validated_state(connection, home)
         if expected_state is not None and expected_state != state["state_token"]:
             raise StaleState("Stale query state")
-        current_view(connection)
+        current_view(connection, within_receipts)
         scopes, parameters = _read_filters(connection, kind, receipt, source, path, coverage, audience)
         where = " AND ".join(scopes) or "1"
         query = "SELECT id FROM catalog_current WHERE " + where
@@ -1011,8 +1016,10 @@ def _receipt_scope(connection, receipt):
     return members
 
 
-def summarize_records(root, *, expected_state=None, limit=25):
-    """Aggregate counts over the current catalog from one validated snapshot; no record bodies."""
+def summarize_records(root, *, expected_state=None, limit=25, within_receipts=None):
+    """Aggregate counts over the current catalog from one validated snapshot; no record bodies.
+
+    ``within_receipts`` counts only those receipts' scope (see ``current_view``)."""
     require(type(limit) is int and limit > 0, "limit must be a positive integer")
     home, db, _ = locations(root)
     require(home.is_dir() and stat.S_IMODE(home.stat().st_mode) == 0o700, "Catalog home missing or not private")
@@ -1020,7 +1027,7 @@ def summarize_records(root, *, expected_state=None, limit=25):
         connection.execute("BEGIN")
         state = validated_state(connection, home)
         require(expected_state is None or expected_state == state["state_token"], "Stale query state")
-        current_view(connection)
+        current_view(connection, within_receipts)
 
         def counts(field, kind):
             return {str(row[0]): row[1] for row in connection.execute(
@@ -1047,10 +1054,42 @@ def summarize_records(root, *, expected_state=None, limit=25):
         }
 
 
-def current_view(connection):
-    connection.execute("""CREATE TEMP VIEW catalog_current AS
-        SELECT c.record_id AS id,json_extract(v.payload,'$.kind') AS kind,v.payload
-        FROM current_records c JOIN versions v ON v.revision=c.revision AND v.ordinal=c.ordinal""")
+_CURRENT_SELECT = """SELECT c.record_id AS id,json_extract(v.payload,'$.kind') AS kind,v.payload
+        FROM current_records c JOIN versions v ON v.revision=c.revision AND v.ordinal=c.ordinal"""
+
+
+def current_view(connection, within_receipts=None):
+    """Create the temp view ``catalog_current``, optionally limited to some receipts' scope.
+
+    With ``within_receipts`` the view holds only the scope ``read_records(receipt=...)`` reads for
+    each named receipt: the receipt, its sources, its artifacts and the relationships touching those
+    artifacts or sources. Every other record, and so every count over the view, is absent."""
+    if within_receipts is None:
+        connection.execute("CREATE TEMP VIEW catalog_current AS " + _CURRENT_SELECT)
+        return
+    connection.execute("CREATE TEMP VIEW catalog_all AS " + _CURRENT_SELECT)
+    connection.execute("CREATE TEMP TABLE wanted_scope(receipt TEXT PRIMARY KEY)")
+    connection.executemany("INSERT OR IGNORE INTO wanted_scope VALUES (?)",
+                           [(receipt,) for receipt in within_receipts])
+    connection.execute("CREATE TEMP TABLE scope_endpoints(id TEXT PRIMARY KEY)")
+    connection.execute("CREATE TEMP TABLE scope_ids(id TEXT PRIMARY KEY)")
+    connection.execute("""INSERT OR IGNORE INTO scope_endpoints
+        SELECT j.value FROM catalog_all r, json_each(r.payload,'$.data.source_ids') j
+        WHERE r.kind='receipt' AND r.id IN (SELECT receipt FROM wanted_scope)""")
+    connection.execute("""INSERT OR IGNORE INTO scope_endpoints
+        SELECT id FROM catalog_all WHERE kind='artifact'
+        AND json_extract(payload,'$.data.receipt_id') IN (SELECT receipt FROM wanted_scope)""")
+    connection.execute("""INSERT OR IGNORE INTO scope_ids
+        SELECT id FROM catalog_all WHERE kind='receipt' AND id IN (SELECT receipt FROM wanted_scope)""")
+    connection.execute("""INSERT OR IGNORE INTO scope_ids
+        SELECT id FROM catalog_all WHERE kind IN ('artifact','source')
+        AND id IN (SELECT id FROM scope_endpoints)""")
+    connection.execute("""INSERT OR IGNORE INTO scope_ids
+        SELECT id FROM catalog_all WHERE kind='relationship'
+        AND (json_extract(payload,'$.data.from_id') IN (SELECT id FROM scope_endpoints)
+          OR json_extract(payload,'$.data.to_id') IN (SELECT id FROM scope_endpoints))""")
+    connection.execute("CREATE TEMP VIEW catalog_current AS "
+                       "SELECT * FROM catalog_all WHERE id IN (SELECT id FROM scope_ids)")
 
 
 def read_records_by_receipt(root, receipt_ids, *, limit=25, expected_state=None):

@@ -89,6 +89,7 @@
   "tests/support.py",
   "tests/test_mcp.py",
   "tests/test_mcp_audit.py",
+  "tests/test_mcp_selection_boundary.py",
   "tools/__init__.py",
   "tools/backups.py",
   "tools/durable.py",

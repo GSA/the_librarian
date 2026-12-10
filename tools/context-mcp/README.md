@@ -28,6 +28,24 @@ The toolkit root README describes empty initialization, external policy and
 content selection, preflight, source packaging and permission boundaries.
 No organization data or demonstration corpus is bundled.
 
+## Selection boundary for `catalog` and `review_events`
+
+`search` and `get` show only the published selection. `catalog` and `review_events` follow the same
+boundary by default: they read the receipts named by `config/selection.json` `renditions[]` (with
+each receipt's sources, artifacts and relationships, and the events whose `source.receipt_id` is one
+of them), and `total_matching`, `next_after` and `summary` count only that scope. Their `state` holds
+only `state_token` and `scope`, because whole-store counts would describe unselected records. Both
+refuse a stale index, like `get`. Free text in review events (evidence `quote`/`pointer`,
+`uncertainties`, `reason`, `correction_reason`, `scope.description`, relationship `scope`/`basis`) is
+model-written from untrusted documents; the response wraps each as `{"untrusted_text": ...}` and sets
+`untrusted_text_notice`. The stored events are unchanged. Documents listed in `documents[]` have no
+receipt and do not appear in `catalog`.
+
+`--expose-catalog` (off by default) lifts both limits: whole-catalog records and counts, all events,
+no freshness check on `catalog`, and the same untrusted-text wrapping. `status` returns
+`expose_catalog`, and every audit record carries it. Clients that listed unselected receipts through
+`catalog` must now ask the operator for this flag.
+
 ## Full-text audit log
 
 `--audit-log [PATH] --agent-label LABEL` opts into a full-text audit of every
