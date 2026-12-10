@@ -376,7 +376,29 @@ restated here.
   extraction or registration through the head of its validated `correction_of`
   chain, never by request name: a repaired entry is `extracted` with the head's
   evidence, a blocked or ambiguous head is `failed` with its own code, and an
-  entry with no correction reports and writes as before. A head must repeat the
+  entry with no correction reports and writes as before. Upload requests also
+  follow the `correction_of` chain head of the inbox path's initial submission
+  (`upload.known_requests(..., heads=...)`), so multi-hop file updates
+  (`v1 -> v2 -> v3`) form a linear `correction_of` chain in the ledger and a
+  linear `version-of` chain in the catalog. When an upstream update swaps an
+  ancestor receipt `D_old` for a newly selected head `D_new` in the manifest,
+  `context_index.build` stores a bounded `superseded_receipts` table
+  (`receipt_id`, `superseded_by_receipt`, `replacement_path`, `published_at`)
+  derived from selected active heads and their catalog `version-of` original
+  ancestors within the same audience and policy boundary (`#azg7`), bound into
+  `rendition_identity`. Requesting a superseded `D_old` extraction locator via
+  `get` or `get-many` (or MCP `get` / `get_many`) returns `status: "superseded"`
+  with `superseded_by_receipt`, `replacement_locator` (including matching
+  `#anchor` in `D_new` when still present), `replacement_locators`,
+  `anchor_present` and `published_at` without exposing unselected text. The
+  bare rendition path (`replacement_document_locator`, and the fallback
+  `replacement_locator` when the anchor was removed) is itself retrievable: `get`
+  returns the document's records within the usual `--max-chars` budget. An
+  update that restores earlier bytes (`v1 -> v2 -> v3 -> v2`) derives a new
+  submission identity from its parent, so it becomes the new chain head, and an
+  ambiguous upload correction chain fails only its own entry
+  (`receipt/ambiguous_correction`). Revoked, rejected or out-of-boundary receipts return `Locator not indexed`
+  (Kata ne30). A head must repeat the
   entry's operation, receipt and format (`correction_mismatch`). A registration
   blocked as `changed-extraction-identity` (the extractor code changed after the
   stage pinned it, and replay keeps the pin) is repaired by
@@ -386,8 +408,11 @@ restated here.
   restaged by `cohort recover-blocked-extractions --code CODE` as an unrun
   correction that the next ingest converts and registers.
   Evidence: `tests/test_intake_cohort.py::CorrectionChainTests`,
+  `::ReplayTests::test_a_file_modified_between_runs_is_still_detected_and_corrected`,
+  `::ReplayTests::test_an_ambiguous_upload_correction_chain_fails_only_its_entry`,
   `::RecoverIdentityTests`, `::QualifyRepairedTests`,
-  `::IngestTests::test_extractions_blocked_by_a_fixed_toolkit_are_restaged_for_the_next_ingest`.
+  `::IngestTests::test_extractions_blocked_by_a_fixed_toolkit_are_restaged_for_the_next_ingest`,
+  `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the

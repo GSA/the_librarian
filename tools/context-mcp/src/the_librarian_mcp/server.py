@@ -242,7 +242,7 @@ def create_server(config: Config) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def status() -> TextContent:
-        """Check selected document-index freshness, document counts by confidence level and claim-correction counts and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
+        """Check selected document-index freshness, document counts by confidence level, superseded_receipts count, claim-correction counts and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
         return await reader.read("status", [], config.max_output_chars)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
@@ -281,6 +281,10 @@ def create_server(config: Config) -> MCPServer:
         with its reasons. The top-level confidence block explains each reason and its correction.
         A piece carrying a recorded claim correction lists it under corrections (claim, corrected
         statement, source, status); an open one lowers that piece's confidence (open-correction).
+        When a requested extraction locator belongs to an ancestor receipt superseded via
+        correction_of by a selected active receipt, returns status "superseded" with
+        superseded_by_receipt, replacement_locator, replacement_locators and published_at instead
+        of unselected text.
         """
         source = reader.budget(max_chars, config.max_source_chars, "max_chars")
         output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")
@@ -299,7 +303,8 @@ def create_server(config: Config) -> MCPServer:
         Each document carries confidence {level, reasons}; the top-level confidence block explains
         each reason and its correction. Low-confidence text is marked, never withheld. Pieces
         carrying a recorded claim correction list it under corrections; an open one gives the piece
-        its own lowered confidence.
+        its own lowered confidence. A request whose receipt was superseded via correction_of by a
+        selected active receipt carries status "superseded" and its replacement_locator in packet.
         """
         source = reader.budget(max_chars, config.max_source_chars, "max_chars")
         output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")

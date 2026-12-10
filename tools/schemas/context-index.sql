@@ -22,4 +22,10 @@ CREATE TABLE document_confidence (
     path TEXT PRIMARY KEY REFERENCES documents(path),
     level TEXT NOT NULL CHECK (level IN ('normal', 'low')), label TEXT NOT NULL
 );
+CREATE TABLE superseded_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    superseded_by_receipt TEXT NOT NULL,
+    replacement_path TEXT NOT NULL REFERENCES documents(path),
+    published_at TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE search_fts USING fts5(title, text, tokenize='unicode61');

@@ -189,22 +189,26 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True):
         root, [item["receipt_id"] for item in selections], limit=100)
     work = _Work(root, engine, catalog, snapshot, receipt_records, review_snapshot, no_symlinks)
     review_state = review_snapshot.state["state_token"] if reviewed else None
+    superseded_rows = superseded(root, config, engine)
     if not keep and len(selections) >= PARALLEL_MIN:
         found = _parallel_identity(work, selections)
         if found is not None:
-            return [], engine.digest(_combine(found, review_state).encode("utf-8"))
+            return [], engine.digest(_combine(found, review_state, superseded_rows).encode("utf-8"))
     result, pieces = [], []
     for item in selections:
         piece, kept = _check_selection(work, item)
         if keep:
             result.append(kept)
         pieces.append(piece)
-    return result, engine.digest(_combine(pieces, review_state).encode("utf-8"))
+    return result, engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
 
 
-def _combine(pieces, review_state):
+def _combine(pieces, review_state, superseded_rows=()):
     """The text a selection identity is hashed from: each selection's identity JSON, in order."""
-    return "[" + json.dumps(review_state) + ", [" + ", ".join(pieces) + "]]"
+    base = "[" + json.dumps(review_state) + ", [" + ", ".join(pieces) + "]]"
+    if not superseded_rows:
+        return base
+    return "[" + base + ", " + json.dumps(list(superseded_rows), sort_keys=True) + "]"
 
 
 def pinned_identity(root, config, engine, review_snapshot=None):
@@ -237,7 +241,108 @@ def pinned_identity(root, config, engine, review_snapshot=None):
                 name for item in part for name in _rendition_ids(item))
             for item in part:
                 pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
-    return engine.digest(_combine(pieces, review_state).encode("utf-8"))
+        superseded_rows = _superseded(snapshot, selections, engine)
+    return engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+
+
+def _superseded(snapshot, selections, engine):
+    """Bounded supersession rows for ``selections`` from one validated catalog ``snapshot``.
+
+    Walks ``version-of`` original-artifact edges backward from selected active heads, keeping
+    only unselected ancestor receipts whose original stays within the head's audience and policy
+    boundary (Kata ne30, #azg7).
+    """
+    if not selections:
+        return []
+    selected_heads = {}
+    for item in selections:
+        selected_heads.setdefault(item["receipt_id"], (item["path"], _rendition_ids(item)[0]))
+    receipt_texts = snapshot.texts(selected_heads)
+    heads = {rid: json.loads(text) for rid, text in receipt_texts.items()}
+    orig_texts = snapshot.texts(
+        head["data"]["artifact_id"] for head in heads.values()
+        if head.get("kind") == "receipt" and "artifact_id" in head.get("data", {})
+    )
+    originals = {aid: json.loads(text) for aid, text in orig_texts.items()}
+    stamps = snapshot.committed_at(
+        [*selected_heads, *(child_id for _, child_id in selected_heads.values())]
+    )
+    frontier = []
+    visited = set()
+    for head_receipt, (head_path, child_id) in selected_heads.items():
+        head = heads.get(head_receipt, {})
+        orig_id = head.get("data", {}).get("artifact_id")
+        orig = originals.get(orig_id, {})
+        if head.get("kind") != "receipt" or orig.get("kind") != "artifact":
+            continue
+        published_at = max(filter(None, (stamps.get(head_receipt), stamps.get(child_id))), default="")
+        visited.add(orig_id)
+        frontier.append((orig_id, head_receipt, head_path, orig["data"].get("audience"), published_at))
+    found = {}
+    distance = 1
+    while frontier and distance <= MAX_SELECTIONS:
+        parents_by_from = snapshot.version_parents([item[0] for item in frontier])
+        if not parents_by_from:
+            break
+        candidate_ids = [
+            to_id for from_id, *_ in frontier
+            for to_id in parents_by_from.get(from_id, ())
+            if isinstance(to_id, str) and to_id.startswith("A-")
+        ]
+        if not candidate_ids:
+            break
+        parent_origs = {aid: json.loads(text) for aid, text in snapshot.texts(candidate_ids).items()}
+        parent_rids = [
+            rec["data"]["receipt_id"] for rec in parent_origs.values()
+            if rec.get("kind") == "artifact" and rec.get("data", {}).get("role") == "original"
+            and isinstance(rec["data"].get("receipt_id"), str)
+        ]
+        parent_recs = {rid: json.loads(text) for rid, text in snapshot.texts(parent_rids).items()}
+        next_frontier = []
+        for from_id, head_receipt, head_path, head_audience, published_at in frontier:
+            for to_id in parents_by_from.get(from_id, ()):
+                parent_orig = parent_origs.get(to_id)
+                if parent_orig is None or parent_orig.get("kind") != "artifact":
+                    continue
+                pdata = parent_orig.get("data", {})
+                old_rid = pdata.get("receipt_id")
+                parent_rec = parent_recs.get(old_rid)
+                if (parent_rec is None or parent_rec.get("kind") != "receipt"
+                        or parent_rec.get("data", {}).get("artifact_id") != to_id):
+                    continue
+                if (pdata.get("role") != "original" or pdata.get("coverage") == "excluded"
+                        or pdata.get("audience") != head_audience
+                        or not engine.original_allowed(pdata.get("path"))):
+                    continue
+                if old_rid not in selected_heads:
+                    rank = (distance, -int(head_receipt[1:]), head_path, head_receipt, published_at)
+                    if old_rid not in found or rank < found[old_rid]:
+                        found[old_rid] = rank
+                if to_id not in visited:
+                    visited.add(to_id)
+                    next_frontier.append((to_id, head_receipt, head_path, head_audience, published_at))
+        frontier = next_frontier
+        distance += 1
+    return [
+        {
+            "receipt_id": old_rid,
+            "superseded_by_receipt": head_receipt,
+            "replacement_path": head_path,
+            "published_at": published_at,
+        }
+        for old_rid, (_, _, head_path, head_receipt, published_at)
+        in sorted(found.items(), key=lambda item: int(item[0][1:]))
+    ]
+
+
+def superseded(root, config, engine):
+    """The bounded supersession rows of ``config``'s selected renditions."""
+    selections = config.get("renditions", [])
+    if not selections:
+        return []
+    from tools.catalog import pins
+    with pins.snapshot(root, write=False) as snapshot:
+        return _superseded(snapshot, selections, engine)
 
 
 def _rendition_ids(item):
@@ -877,7 +982,7 @@ def heading_sections(value, rows, lines):
             chunk, size = ([row], length) if row is not None else ([], 0)
 
 
-def store(connection, selected, engine):
+def store(connection, selected, engine, superseded_rows=()):
     for item, raw, value, metadata, label in selected:
         path = item["path"]
         connection.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (
@@ -908,3 +1013,9 @@ def store(connection, selected, engine):
                                (cursor.lastrowid, record["title"], record["search_text"]))
         if not ids:
             engine.fail("Selected rendition has no retrievable records: " + path)
+    for row in superseded_rows:
+        connection.execute(
+            "INSERT INTO superseded_receipts (receipt_id, superseded_by_receipt, replacement_path, published_at) "
+            "VALUES (?,?,?,?)",
+            (row["receipt_id"], row["superseded_by_receipt"], row["replacement_path"], row["published_at"]),
+        )

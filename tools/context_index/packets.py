@@ -2,13 +2,14 @@
 
 from collections import deque
 import json
+from pathlib import PurePosixPath
 import posixpath
 import re
 from urllib.parse import unquote, urlsplit
 
-from tools.context_index import confidence, corrections, flags as integrity_flags
+from tools.context_index import confidence, corrections, flags as integrity_flags, renditions
 from tools.context_index.context_index import (
-    REFERENCE, canonical_locator, envelope, fail, get_section, visible_lines,
+    REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
 )
 
 
@@ -47,12 +48,71 @@ def link_record(connection, path, target):
 _LOAD = object()
 
 
+def superseded_packet(connection, requested, root=None):
+    """Return a structured ``status: "superseded"`` packet when ``requested`` names an unselected
+    extraction locator whose receipt was superseded via ``correction_of`` by a selected active head,
+    or ``None`` when ``requested`` is not a superseded rendition locator."""
+    path, separator, fragment = requested.partition("#")
+    if not renditions.eligible(path, root) or not has_table(connection, "superseded_receipts"):
+        return None
+    receipt_id = PurePosixPath(path).parts[-3]
+    row = connection.execute(
+        "SELECT receipt_id, superseded_by_receipt, replacement_path, published_at "
+        "FROM superseded_receipts WHERE receipt_id=?",
+        (receipt_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    replacement_doc = row["replacement_path"]
+    replacement_sec = None
+    anchor_present = None
+    if separator and fragment:
+        candidate = f"{replacement_doc}#{fragment}"
+        matched = connection.execute(
+            "SELECT s.locator FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+            (candidate,),
+        ).fetchone()
+        if matched is not None:
+            replacement_sec = matched["locator"]
+            anchor_present = True
+        else:
+            anchor_present = False
+    primary = replacement_sec if replacement_sec is not None else replacement_doc
+    locators = ([replacement_sec, replacement_doc]
+                if replacement_sec is not None and replacement_sec != replacement_doc
+                else [replacement_doc])
+    return envelope(
+        root=root,
+        command="get",
+        status="superseded",
+        requested_locator=requested,
+        receipt_id=row["receipt_id"],
+        superseded_by_receipt=row["superseded_by_receipt"],
+        replacement_locator=primary,
+        replacement_document_locator=replacement_doc,
+        replacement_section_locator=replacement_sec,
+        replacement_locators=locators,
+        anchor_present=anchor_present,
+        published_at=row["published_at"],
+        caveat=(
+            f"Receipt {row['receipt_id']} was superseded via correction_of by selected receipt "
+            f"{row['superseded_by_receipt']}; unselected content is not returned. Reread the "
+            f"replacement locator in {row['superseded_by_receipt']}."
+        ),
+    )
+
+
 def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD):
     """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one)."""
     if max_chars < 1:
         fail("--max-chars must be a positive integer")
     requested = canonical_locator(locator, root)
-    selected = get_section(connection, requested, root)
+    if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is None:
+        superseded = superseded_packet(connection, requested, root=root)
+        if superseded is not None:
+            return superseded
+    whole = _document_locators(connection, requested)
+    selected = get_section(connection, whole[0] if whole else requested, root)
     flagged = integrity_flags.load(connection)
     docs = {row["path"]: {**row, "confidence": flagged.label_text(row["path"], row["confidence"])}
             for row in connection.execute(
@@ -77,7 +137,7 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         pieces[key] = _piece(connection, docs, rendition_metadata, row, start, end, text, reason,
                              source_locator)
 
-    _add_context(connection, config, requested, docs, add_piece, root)
+    _add_context(connection, config, whole or [requested], docs, add_piece, root)
     # Definitions elsewhere in a document are required to interpret reference-style links.
     for piece in _markdown_pieces(list(pieces.values()), rendition_metadata):
         definitions = json.loads(docs[piece["path"]]["reference_definitions"])
@@ -99,7 +159,7 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         claims = corrections.load(root)
     corrections.annotate_pieces(connection, pieces, corrections.place(connection, claims))
     result = envelope(
-        root=root, command="get", requested_locator=requested, locator=selected["locator"],
+        root=root, command="get", requested_locator=requested, locator=requested if whole else selected["locator"],
         caveat="Exact source text with inherited/configured context, not a synthesized or verified answer.",
         characters=required, confidence=confidence.summary(piece["confidence"] for piece in pieces),
         pieces=pieces, outbound_links=links,
@@ -129,8 +189,21 @@ def _piece(connection, docs, rendition_metadata, row, start, end, text, reason, 
     return value
 
 
-def _add_context(connection, config, requested, docs, add_piece, root):
-    """Add the requested section, then every section its inherited and configured context requires."""
+def _document_locators(connection, requested):
+    """The record locators, in order, when ``requested`` is the bare path of a selected rendition, else None.
+
+    A rendition has no document-level section, so the bare path stands for its records. The usual
+    ``--max-chars`` check refuses a document too large for the budget, naming a narrower locator.
+    """
+    if "#" in requested or connection.execute(
+            "SELECT 1 FROM rendition_documents WHERE path=?", (requested,)).fetchone() is None:
+        return None
+    return [row[0] for row in connection.execute(
+        "SELECT locator FROM sections WHERE path=? AND kind!='rendition-heading' ORDER BY id", (requested,))]
+
+
+def _add_context(connection, config, targets, docs, add_piece, root):
+    """Add the requested sections, then every section their inherited and configured context requires."""
     document_context = {doc["path"]: doc["context"]
                         for doc in [*config["documents"], *config.get("renditions", [])]}
     rules, rule_sections = {}, {}
@@ -138,7 +211,7 @@ def _add_context(connection, config, requested, docs, add_piece, root):
         section = get_section(connection, key, root)
         rules.setdefault(section["id"], []).extend(values)
         rule_sections[section["id"]] = section
-    queue = deque([(requested, "selected-section")])
+    queue = deque((target, "selected-section") for target in targets)
     seen = set()
     while queue:
         target, reason = queue.popleft()
@@ -212,6 +285,8 @@ def _own(piece, omit=DOCUMENT_KEYS):
 
 
 def compact_packet(result):
+    if result.get("status") == "superseded":
+        return {**result, "format": "qualified-compact-v2"}
     documents = {}
     references = {}
     pieces = []
@@ -265,6 +340,17 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
     for locator in locators:
         original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims)
         projected = compact_packet(original) if format_ == "compact" else original
+        if original.get("status") == "superseded":
+            requests.append({
+                "request_ref": f"r{len(requests) + 1}",
+                "input_locator": locator,
+                "status": "superseded",
+                "packet": {
+                    **{key: value for key, value in projected.items()
+                       if key not in ("audience", "notice", "handling", "command")},
+                },
+            })
+            continue
         pieces = []
         for piece in original["pieces"]:
             document_key = (piece["path"], piece["source_hash"], piece["role"])

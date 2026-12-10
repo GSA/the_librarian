@@ -468,6 +468,12 @@ CREATE TABLE document_confidence (
     path TEXT PRIMARY KEY REFERENCES documents(path),
     level TEXT NOT NULL CHECK (level IN ('normal', 'low')), label TEXT NOT NULL
 );
+CREATE TABLE superseded_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    superseded_by_receipt TEXT NOT NULL,
+    replacement_path TEXT NOT NULL REFERENCES documents(path),
+    published_at TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE search_fts USING fts5(title, text, tokenize='unicode61');
 """
 
@@ -569,7 +575,8 @@ def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
                 (path + ("#" + anchor if anchor else ""), ids[index])
                 for anchor, index in aliases.items()
             ))
-        renditions.store(connection, selected, rendition_api(root))
+        api = rendition_api(root)
+        renditions.store(connection, selected, api, renditions.superseded(root, config, api))
         validate_contexts(connection, config, root)
         connection.commit()
         if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -657,6 +664,8 @@ def freshness(connection, root, manifest, db, config, manifest_hash, expected=No
         return [*reasons, "rendition schema missing; run build"]
     if not has_table(connection, "document_confidence"):
         return [*reasons, "confidence schema missing; run build"]
+    if not has_table(connection, "superseded_receipts"):
+        return [*reasons, "supersession schema missing; run build"]
     stored = dict(connection.execute(
         "SELECT path,hash FROM documents WHERE path NOT IN (SELECT path FROM rendition_documents)"))
     current = {}

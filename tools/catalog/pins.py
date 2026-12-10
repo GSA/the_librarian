@@ -22,6 +22,8 @@ CHUNK = 2000
 _CURRENT = ("current_records c JOIN versions v ON v.revision=c.revision AND v.ordinal=c.ordinal")
 _ROLE = "json_extract(v.payload,'$.data.role')='preserved-metadata'"
 _ARTIFACT = "json_extract(v.payload,'$.kind')='artifact'"
+_VERSION_OF = ("json_extract(v.payload,'$.kind')='relationship' "
+               "AND json_extract(v.payload,'$.data.relation')='version-of'")
 
 
 class Snapshot:
@@ -31,6 +33,7 @@ class Snapshot:
         self.connection, self.state = connection, state
         self.indexed = lookup_shape(connection) == "indexed"
         self._all_sidecars = None
+        self._all_versions = None
 
     def texts(self, record_ids):
         """``{record id: payload text}`` of the current records with these ids; absent ids are omitted."""
@@ -87,6 +90,42 @@ class Snapshot:
             "AND json_extract(v.payload,'$.data.presence')='present' "
             "AND json_extract(v.payload,'$.data.path') IS NOT NULL "
             "AND json_extract(v.payload,'$.data.sha256') IS NOT NULL ORDER BY c.record_id"))
+
+    def committed_at(self, record_ids):
+        """``{record id: committed_at}`` of the revision that wrote each current record."""
+        record_ids = list(record_ids)
+        found = {}
+        for start in range(0, len(record_ids), CHUNK):
+            for row in self.connection.execute(
+                    "SELECT c.record_id, r.committed_at FROM current_records c "
+                    "JOIN revisions r ON r.revision=c.revision "
+                    "WHERE c.record_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(record_ids[start:start + CHUNK]),)):
+                found[row[0]] = row[1]
+        return found
+
+    def version_parents(self, artifact_ids):
+        """``{from_id: [to_id]}`` of current ``version-of`` relationships from these artifacts."""
+        artifact_ids = list(artifact_ids)
+        found = {}
+        if not self.indexed:
+            if self._all_versions is None:
+                self._all_versions = {}
+                for row in self.connection.execute(
+                        "SELECT json_extract(v.payload,'$.data.from_id'), "
+                        f"json_extract(v.payload,'$.data.to_id') FROM {_CURRENT} "
+                        f"WHERE {_VERSION_OF} ORDER BY c.record_id"):
+                    self._all_versions.setdefault(row[0], []).append(row[1])
+            return {aid: list(self._all_versions[aid]) for aid in artifact_ids if aid in self._all_versions}
+        for start in range(0, len(artifact_ids), CHUNK):
+            for row in self.connection.execute(
+                    "SELECT json_extract(v.payload,'$.data.from_id'), "
+                    "json_extract(v.payload,'$.data.to_id') FROM versions v WHERE "
+                    f"{_lookup_expression('from_id')} IN (SELECT value FROM json_each(?)) "
+                    f"AND {_VERSION_OF}" + store._CurrentRecords.CURRENT + " ORDER BY v.record_id",
+                    (json.dumps(artifact_ids[start:start + CHUNK]),)):
+                found.setdefault(row[0], []).append(row[1])
+        return found
 
 
 @contextmanager

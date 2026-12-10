@@ -42,15 +42,18 @@ BUSY_FAILURE = {"outcome": "failed", "stage": "ledger", "status": "retryable", "
 CHAIN_REFUSALS = {"ambiguous_correction", "correction_mismatch"}
 
 
-def submission(relative, system, fmt=None, content_sha256=None):
+def submission(relative, system, fmt=None, content_sha256=None, parent=None):
     """Stable ASCII-safe submission identity, name and locator for one inbox path.
 
     Files read as MIME HTML get a distinct identity from the plain-text identity an
     earlier toolkit version may have used, so they are received and extracted again.
     When an inbox file's bytes change after intake, ``content_sha256`` derives a new
-    submission identity that supersedes the prior one via ``correction_of``.
+    submission identity that supersedes the prior one via ``correction_of``. ``parent`` (the submission
+    ID it supersedes) is part of that identity, so restoring earlier bytes later in a chain
+    (v1 -> v2 -> v3 -> v2) is a new chain head, never a collision with the first v2 submission.
     """
     salt = ("\0" + fmt if fmt == "mhtml" else "") + ("\0" + content_sha256 if content_sha256 else "")
+    salt += "\0parent:" + parent if parent else ""
     key = hashlib.sha256((system + "\0" + relative + salt).encode("utf-8")).hexdigest()[:24]
     base = unicodedata.normalize("NFKD", relative.rsplit("/", 1)[-1])
     base = base.encode("ascii", "ignore").decode("ascii")
@@ -501,17 +504,23 @@ def _identify(root, entry, system, known):
         orig = next((r for r in upload.submit_records(prior)
                      if r["kind"] == "artifact" and r["data"].get("role") == "original"), None)
         if orig is not None and orig["data"]["sha256"] != entry["sha256"]:
-            superseded = identity["submission_id"]
-            identity = submission(entry["relative"], system, entry["format"], entry["sha256"])
+            superseded = prior["correlation_id"].removeprefix("upload-")
+            identity = submission(entry["relative"], system, entry["format"], entry["sha256"], superseded)
             known = {}
-        elif prior.get("correction_of"):
-            # An existing identity keeps the correction it was first submitted with.
-            superseded = prior["correction_of"].removeprefix("upload-")
+        else:
+            if prior["correlation_id"] != upload.correlation(identity["submission_id"]):
+                # An unchanged replay keeps the identity of the chain head it was saved under.
+                identity = {**identity, "submission_id": prior["correlation_id"].removeprefix("upload-")}
+            if prior.get("correction_of"):
+                # An existing identity keeps the correction it was first submitted with.
+                superseded = prior["correction_of"].removeprefix("upload-")
+            known = {prior["correlation_id"]: known[prior["correlation_id"]]}
     elif entry["format"] == "mhtml":
         # An entry ingested before MIME recognition (as plain text) is corrected, not kept.
         earlier = submission(entry["relative"], system)["submission_id"]
-        if upload.ledger_request(root, upload.correlation(earlier)) is not None:
-            superseded = earlier
+        head = store.find_head(root, upload.correlation(earlier))
+        if head is not None:
+            superseded = head["correlation_id"].removeprefix("upload-")
     entry.update(identity)
     return superseded, known
 
@@ -544,7 +553,10 @@ def _received(entry, ack, receipt):
 def _process(root, inbox, entry, system, actor, heads=None):
     # One ledger open yields the saved receipt request and its stage summary; submit and the receipt
     # check below reuse them for a succeeded receipt.
-    known = upload.known_requests(root, [_correlation(entry, system)])
+    failed = {}
+    known = upload.known_requests(root, [_correlation(entry, system)], heads=heads or store.Heads(), failed=failed)
+    if failed:
+        return _receipt_refused(next(iter(failed.values())))
     superseded, known = _identify(root, entry, system, known)
     try:
         ack = upload.submit(root, source_path(inbox, entry), _descriptor(entry, system, actor, superseded),
@@ -637,7 +649,7 @@ def _record(root, system, pending, heads):
                 docs.upsert(c, system, entry["relative"], entry["format"], derived, keep, now)
 
 
-def _stage_receipts(root, inbox, entries, system, actor, outcomes):
+def _stage_receipts(root, inbox, entries, system, actor, outcomes, heads=None):
     """Stage each entry's receipt request; return ``(entry, correlation ID, existing, known)`` per staged entry.
 
     The requests of the chunk's new submissions are staged with one ledger commit (``upload.stage_submissions``).
@@ -645,10 +657,16 @@ def _stage_receipts(root, inbox, entries, system, actor, outcomes):
     saved requests of the chunk cannot be read or staged at all.
     """
     correlations = {e["relative"]: _correlation(e, system) for e in entries}
-    known_all = upload.known_requests(root, list(correlations.values()))
+    failed = {}
+    known_all = upload.known_requests(root, list(correlations.values()), heads=heads or store.Heads(),
+                                      failed=failed)
     identified = []
     for entry in entries:
-        known = {c: v for c, v in known_all.items() if c == correlations[entry["relative"]]}
+        if correlations[entry["relative"]] in failed:
+            outcomes[entry["relative"]] = _receipt_refused(failed[correlations[entry["relative"]]])
+            continue
+        item_known = known_all.get(correlations[entry["relative"]])
+        known = {item_known[0]["correlation_id"]: item_known} if item_known is not None else {}
         try:
             superseded, known = _identify(root, entry, system, known)
             item = (source_path(inbox, entry), _descriptor(entry, system, actor, superseded))
@@ -679,7 +697,7 @@ def _stage_receipts(root, inbox, entries, system, actor, outcomes):
     return staged
 
 
-def _receive_batch(root, inbox, entries, system, actor):
+def _receive_batch(root, inbox, entries, system, actor, heads=None):
     """The receipt half of ``_process_batch``: ``(entries whose receipt committed, {relative path: outcome})``.
 
     The chunk's receipts commit as one catalog revision. ``outcomes`` holds every entry that did not
@@ -687,7 +705,7 @@ def _receive_batch(root, inbox, entries, system, actor):
     """
     outcomes = {}
     try:
-        staged = _stage_receipts(root, inbox, entries, system, actor, outcomes)
+        staged = _stage_receipts(root, inbox, entries, system, actor, outcomes, heads)
     except LedgerBusy:
         return [], {e["relative"]: dict(BUSY_FAILURE) for e in entries}
     try:
@@ -725,7 +743,7 @@ def _process_batch(root, inbox, entries, system, actor, heads, concurrency=1):
     the others. Returns ``{relative path: outcome}``.
     """
     with extract.keeping_parsed(len(entries)):
-        registering, outcomes = _receive_batch(root, inbox, entries, system, actor)
+        registering, outcomes = _receive_batch(root, inbox, entries, system, actor, heads)
         if registering:
             outcomes.update(_extract_batch(root, registering, actor, heads, concurrency))
     return outcomes
