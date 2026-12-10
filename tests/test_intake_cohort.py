@@ -650,8 +650,36 @@ class ReplayTests(CohortCase):
         third_sidecar = json.loads((self.root / Path(newest["original"]).parent / "submission.json").read_text())
         self.assertEqual(third_sidecar["correction_of"], new["submission_id"])
         self.assertEqual(self.ingest(), third)
+        self.writable()
+        (self.inbox / "a/notes.md").write_bytes(b"# Notes\nA different line\n")
+        fourth = self.ingest()
+        restored = next(e for e in fourth["entries"] if e["relative"] == "a/notes.md")
+        self.assertEqual(restored["outcome"], "extracted")
+        self.assertNotEqual(restored["submission_id"], new["submission_id"])
+        self.assertNotEqual(restored["submission_id"], newest["submission_id"])
+        fourth_sidecar = json.loads((self.root / Path(restored["original"]).parent / "submission.json").read_text())
+        self.assertEqual(fourth_sidecar["correction_of"], newest["submission_id"])
+        self.assertEqual(self.ingest(), fourth)
         self.assertEqual(docsync.audit(self.root)["differences"], [])
         self.assertEqual(docsync.audit(self.root)["counts"]["skipped"], {})
+
+    def test_an_ambiguous_upload_correction_chain_fails_only_its_entry(self):
+        first = self.ingest()
+        old = next(e for e in first["entries"] if e["relative"] == "a/notes.md")
+        parent = "upload-" + old["submission_id"]
+        stage = store.request(self.root, parent)["stages"][0]
+        for suffix in ("-branch-1", "-branch-2"):
+            store.stage_request(self.root, parent + suffix, [stage], correction_of=parent)
+        for batch_size in (50, 1):
+            for trust_stat in (False, True):
+                with self.subTest(batch_size=batch_size, trust_stat=trust_stat):
+                    report = cohort.ingest(self.root, self.inbox, system="inbox", actor="cohort-runner",
+                                           batch_size=batch_size, trust_stat=trust_stat)
+                    entry = next(e for e in report["entries"] if e["relative"] == "a/notes.md")
+                    self.assertEqual(entry["outcome"], "failed")
+                    self.assertEqual((entry["stage"], entry["code"]), ("receipt", "ambiguous_correction"))
+                    self.assertEqual(report["counts"]["failed_by_code"], {"receipt/ambiguous_correction": 1})
+                    self.assertEqual(report["counts"]["outcome"]["extracted"], 5)
 
     def test_a_file_modified_after_classification_is_changed_since_intake_on_replay(self):
         self.ingest()

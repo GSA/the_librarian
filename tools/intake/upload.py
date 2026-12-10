@@ -642,12 +642,23 @@ def settled_summary(known, correlation_id):
     return cached and cached[1]
 
 
-def known_requests(root, correlation_ids, *, heads=None):
-    """One ledger lock: ``{id: (decoded request, summary)}`` for each saved request among ``correlation_ids``."""
+def known_requests(root, correlation_ids, *, heads=None, failed=None):
+    """One ledger lock: ``{id: (decoded request, summary)}`` for each saved request among ``correlation_ids``.
+
+    With ``heads`` each ID resolves to its correction chain's newest request. An ID whose chain is
+    ambiguous is left out and its ``IntakeError`` recorded in ``failed`` (when given), so the caller
+    fails that one entry; without ``failed`` the error propagates.
+    """
     found = {}
     with store.locked(root) as c:
         for correlation_id in correlation_ids:
-            target = heads.resolve(c, correlation_id) if heads is not None else correlation_id
+            try:
+                target = heads.resolve(c, correlation_id) if heads is not None else correlation_id
+            except IntakeError as error:
+                if failed is None:
+                    raise
+                failed[correlation_id] = error
+                continue
             if target is None:
                 continue
             row = c.execute("SELECT raw FROM requests WHERE correlation_id=?", (target,)).fetchone()

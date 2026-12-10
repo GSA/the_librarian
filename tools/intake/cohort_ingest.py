@@ -42,15 +42,18 @@ BUSY_FAILURE = {"outcome": "failed", "stage": "ledger", "status": "retryable", "
 CHAIN_REFUSALS = {"ambiguous_correction", "correction_mismatch"}
 
 
-def submission(relative, system, fmt=None, content_sha256=None):
+def submission(relative, system, fmt=None, content_sha256=None, parent=None):
     """Stable ASCII-safe submission identity, name and locator for one inbox path.
 
     Files read as MIME HTML get a distinct identity from the plain-text identity an
     earlier toolkit version may have used, so they are received and extracted again.
     When an inbox file's bytes change after intake, ``content_sha256`` derives a new
-    submission identity that supersedes the prior one via ``correction_of``.
+    submission identity that supersedes the prior one via ``correction_of``. ``parent`` (the submission
+    ID it supersedes) is part of that identity, so restoring earlier bytes later in a chain
+    (v1 -> v2 -> v3 -> v2) is a new chain head, never a collision with the first v2 submission.
     """
     salt = ("\0" + fmt if fmt == "mhtml" else "") + ("\0" + content_sha256 if content_sha256 else "")
+    salt += "\0parent:" + parent if parent else ""
     key = hashlib.sha256((system + "\0" + relative + salt).encode("utf-8")).hexdigest()[:24]
     base = unicodedata.normalize("NFKD", relative.rsplit("/", 1)[-1])
     base = base.encode("ascii", "ignore").decode("ascii")
@@ -502,11 +505,12 @@ def _identify(root, entry, system, known):
                      if r["kind"] == "artifact" and r["data"].get("role") == "original"), None)
         if orig is not None and orig["data"]["sha256"] != entry["sha256"]:
             superseded = prior["correlation_id"].removeprefix("upload-")
-            identity = submission(entry["relative"], system, entry["format"], entry["sha256"])
+            identity = submission(entry["relative"], system, entry["format"], entry["sha256"], superseded)
             known = {}
         else:
             if prior["correlation_id"] != upload.correlation(identity["submission_id"]):
-                identity = submission(entry["relative"], system, entry["format"], entry["sha256"])
+                # An unchanged replay keeps the identity of the chain head it was saved under.
+                identity = {**identity, "submission_id": prior["correlation_id"].removeprefix("upload-")}
             if prior.get("correction_of"):
                 # An existing identity keeps the correction it was first submitted with.
                 superseded = prior["correction_of"].removeprefix("upload-")
@@ -549,7 +553,10 @@ def _received(entry, ack, receipt):
 def _process(root, inbox, entry, system, actor, heads=None):
     # One ledger open yields the saved receipt request and its stage summary; submit and the receipt
     # check below reuse them for a succeeded receipt.
-    known = upload.known_requests(root, [_correlation(entry, system)], heads=heads or store.Heads())
+    failed = {}
+    known = upload.known_requests(root, [_correlation(entry, system)], heads=heads or store.Heads(), failed=failed)
+    if failed:
+        return _receipt_refused(next(iter(failed.values())))
     superseded, known = _identify(root, entry, system, known)
     try:
         ack = upload.submit(root, source_path(inbox, entry), _descriptor(entry, system, actor, superseded),
@@ -650,9 +657,14 @@ def _stage_receipts(root, inbox, entries, system, actor, outcomes, heads=None):
     saved requests of the chunk cannot be read or staged at all.
     """
     correlations = {e["relative"]: _correlation(e, system) for e in entries}
-    known_all = upload.known_requests(root, list(correlations.values()), heads=heads or store.Heads())
+    failed = {}
+    known_all = upload.known_requests(root, list(correlations.values()), heads=heads or store.Heads(),
+                                      failed=failed)
     identified = []
     for entry in entries:
+        if correlations[entry["relative"]] in failed:
+            outcomes[entry["relative"]] = _receipt_refused(failed[correlations[entry["relative"]]])
+            continue
         item_known = known_all.get(correlations[entry["relative"]])
         known = {item_known[0]["correlation_id"]: item_known} if item_known is not None else {}
         try:
