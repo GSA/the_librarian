@@ -5,6 +5,7 @@ import io
 import importlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -276,6 +277,14 @@ class PackageTests(unittest.TestCase):
         linked.symlink_to(real, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "symlinks"):
             package.validate_output_path(linked / "release.zip")
+
+    def test_release_files_contain_no_instance_deployment_identifiers(self):
+        pattern = re.compile("fal" + "con", re.IGNORECASE)
+        matches = [
+            name for name, source in package.release_paths(ROOT)
+            if pattern.search(source.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(matches, [])
 
 
 if __name__ == "__main__":

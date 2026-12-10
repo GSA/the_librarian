@@ -2,6 +2,7 @@
 from contextlib import closing
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -313,6 +314,39 @@ class ChangeDetectionTests(DocsCase):
                 self.assertEqual(rows(self.root)[("inbox", "a/notes.md")]["mtime_ns"],
                                  path.stat().st_mtime_ns)
 
+    def test_multiple_updates_and_content_reverts_chain_linearly_and_audit_clean(self):
+        revisions = [
+            b"# Notes\nLine\n",
+            b"# Notes\nSecond revision\n",
+            b"# Notes\nThird revision\n",
+            b"# Notes\nLine\n",
+            b"# Notes\nSecond revision\n",
+        ]
+        for trust in (False, True):
+            with self.subTest(trust_stat=trust):
+                self.tearDown_inbox()
+                seen = []
+                for idx, payload in enumerate(revisions):
+                    if idx > 0:
+                        self.writable()
+                        (self.inbox / "a/notes.md").write_bytes(payload)
+                    report = self.ingest(trust_stat=trust)
+                    entry = self.entry(report, "a/notes.md")
+                    self.assertEqual(entry["outcome"], "extracted")
+                    seen.append(entry)
+                    self.assertEqual(docsync.audit(self.root)["differences"], [])
+                    self.assertEqual(docsync.audit(self.root)["counts"]["skipped"], {})
+                self.assertEqual(len({e["submission_id"] for e in seen}), len(revisions))
+                self.assertEqual(len({e["receipt_id"] for e in seen}), len(revisions))
+                for prev, curr in zip(seen, seen[1:]):
+                    sidecar = json.loads(
+                        (self.root / Path(curr["original"]).parent / "submission.json").read_text())
+                    self.assertEqual(sidecar["correction_of"], prev["submission_id"])
+                head = store.head(self.root, "upload-" + seen[0]["submission_id"])
+                self.assertEqual(head["correlation_id"], "upload-" + seen[-1]["submission_id"])
+                replay = self.ingest(trust_stat=trust)
+                self.assertEqual(self.entry(replay, "a/notes.md")["submission_id"], seen[-1]["submission_id"])
+
     def tearDown_inbox(self):
         """Fresh instance and inbox for each sub-case."""
         import shutil
@@ -373,6 +407,20 @@ class CorrectionSafetyTests(DocsCase):
             report = self.ingest(trust_stat=trust)
             self.assertEqual(report["counts"]["failed_by_code"], {"register/ambiguous_correction": 1})
         self.assertEqual(docsync.audit(self.root)["differences"], [])
+
+    def test_a_branching_upload_chain_is_ambiguous_and_never_trusted(self):
+        first = self.ingest()
+        old = self.entry(first, "a/notes.md")
+        parent = "upload-" + old["submission_id"]
+        stage = store.request(self.root, parent)["stages"][0]
+        for name in ("-one", "-two"):
+            store.stage_request(self.root, parent + name, [stage], correction_of=parent)
+        self.assertNotIn(("inbox", "a/notes.md"), rows(self.root))
+        for trust in (False, True):
+            report = self.ingest(trust_stat=trust)
+            self.assertEqual(report["counts"]["failed_by_code"], {"receipt/ambiguous_correction": 1})
+        self.assertEqual(docsync.audit(self.root)["differences"], [])
+        self.assertEqual(docsync.audit(self.root)["counts"]["skipped"], {"ambiguous": 2})
 
     def test_an_upload_correction_repoints_the_row_before_anything_else_runs(self):
         first = self.ingest()
