@@ -511,6 +511,18 @@ class MCPSupersession(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(res_v3.is_error, res_v3)
                     self.assertIn("current-v3-body", res_v3.content[0].text)
 
+                    # 4b. The fallback replacement locators (removed anchor, bare old document) also
+                    # retrieve: the bare rendition path returns the document's records.
+                    for fallback in (p_v2["replacement_locator"], p_v2_doc["replacement_locator"],
+                                     p_v1["replacement_document_locator"]):
+                        res_doc = await session.call_tool("get", {"locator": fallback})
+                        self.assertFalse(res_doc.is_error, res_doc)
+                        doc_packet = json.loads(res_doc.content[0].text)
+                        self.assertNotIn("status", doc_packet)
+                        self.assertEqual(doc_packet["requested_locator"], v3_entry["rendition"])
+                        self.assertIn("current-v3-body", res_doc.content[0].text)
+                        self.assertNotIn("secret-old", res_doc.content[0].text)
+
                     # 5. get_many handles mixed superseded (v1, v2) and active (v3) locators.
                     res_many = await session.call_tool("get_many", {
                         "locators": [v1_sec, v2_removed_anchor, p_v1["replacement_locator"]],

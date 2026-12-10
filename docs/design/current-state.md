@@ -390,8 +390,14 @@ restated here.
   `get` or `get-many` (or MCP `get` / `get_many`) returns `status: "superseded"`
   with `superseded_by_receipt`, `replacement_locator` (including matching
   `#anchor` in `D_new` when still present), `replacement_locators`,
-  `anchor_present` and `published_at` without exposing unselected text, while
-  revoked, rejected or out-of-boundary receipts return `Locator not indexed`
+  `anchor_present` and `published_at` without exposing unselected text. The
+  bare rendition path (`replacement_document_locator`, and the fallback
+  `replacement_locator` when the anchor was removed) is itself retrievable: `get`
+  returns the document's records within the usual `--max-chars` budget. An
+  update that restores earlier bytes (`v1 -> v2 -> v3 -> v2`) derives a new
+  submission identity from its parent, so it becomes the new chain head, and an
+  ambiguous upload correction chain fails only its own entry
+  (`receipt/ambiguous_correction`). Revoked, rejected or out-of-boundary receipts return `Locator not indexed`
   (Kata ne30). A head must repeat the
   entry's operation, receipt and format (`correction_mismatch`). A registration
   blocked as `changed-extraction-identity` (the extractor code changed after the
@@ -403,6 +409,7 @@ restated here.
   correction that the next ingest converts and registers.
   Evidence: `tests/test_intake_cohort.py::CorrectionChainTests`,
   `::ReplayTests::test_a_file_modified_between_runs_is_still_detected_and_corrected`,
+  `::ReplayTests::test_an_ambiguous_upload_correction_chain_fails_only_its_entry`,
   `::RecoverIdentityTests`, `::QualifyRepairedTests`,
   `::IngestTests::test_extractions_blocked_by_a_fixed_toolkit_are_restaged_for_the_next_ingest`,
   `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
