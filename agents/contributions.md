@@ -1,19 +1,33 @@
 # Context contribution and disposition
 
-Use this private handoff contract to submit reusable corpus findings from engineering or refinement work to an authorized Librarian maintenance session. Keep instance-specific findings in the program's private workspace.
+Use this private handoff contract to report **concrete contradictions** against Librarian claims and explicit **retrieval gaps** discovered during engineering, refinement, or code/cloud analysis to an authorized Librarian maintenance session. Keep instance-specific findings in the program's private workspace.
+
+## When to submit (anti-noise boundary)
+
+Coding and analysis agents should **not** submit open-ended summaries of whatever seems "important." Submit only when an objective trigger fires:
+
+1. **Contradiction (`correction` / `conflict`)**: A specific claim in `the_librarian` (at an exact `locator` + `source_hash`) is contradicted by verified primary evidence from your work—such as pinned repository code (`service-a@<commit>:path#L10-L40`), live cloud configuration, or a newer authoritative upstream record. Always state the **relative authority** between the source and the Librarian record:
+   - `implementation-diverges-from-spec`: Code or runtime is authoritative for *current operational behavior*, while normative business intent may still belong to the document (flags potential code defect or undocumented change).
+   - `supersedes-stale-doc`: The contradicting source holds higher descriptive and normative authority (for example an approved newer change, policy, or intentional replacement).
+   - `spec-supersedes-legacy-code`: The Librarian document is confirmed normative policy and the observed code is legacy/non-compliant drift.
+   - `peer-conflict`: Comparable-authority sources disagree and require human/maintenance disposition.
+2. **Explicit retrieval gap (`retrieval problem`)**: A verified system component, external feed, CMDB item, or business workflow encountered in code/tickets has zero qualified coverage in `the_librarian` (`absent-corpus`).
+
+Check `learnings(locator=...)` first when available so repeated runs do not submit duplicate unreviewed entries for the same claim and source.
 
 ## Contribution
 
-Use one bounded block per reusable finding and keep task-only implementation choices on the originating task. Mark missing evidence as `unknown` or `not inspected`.
+Use one bounded block per contradiction or retrieval gap and keep task-only implementation choices on the originating task. Mark missing evidence as `unknown` or `not inspected`.
 
 ```markdown
 ### Context contribution: <task/run reference>:C1
 
-- Kind: new context | correction | conflict | question | retrieval problem
-- Finding and reuse: <bounded claim and why it matters beyond this task>
+- Kind: correction | conflict | retrieval problem
+- Authority relation: implementation-diverges-from-spec | supersedes-stale-doc | spec-supersedes-legacy-code | peer-conflict | n/a (retrieval gap)
+- Target and claim: <exact qualified piece locator/hash and quoted Librarian claim, or searched topic for a retrieval gap>
+- Observed behavior and reuse: <what the contradicting source actually shows and why future agents need to know>
 - Basis: observed | reported | working interpretation | unresolved
-- Evidence: <source locator, author, version/commit, observation date,
-  environment, exact qualified piece locator/hash and actual inspected scope>
+- Contradicting evidence: <repo@commit:path#line, cloud snapshot, collector receipt, or corpus receipt D..., author, observation date, and actual inspected scope>
 - Affected context: <canonical destination or unknown; proposed versus confirmed>
 - Limits and handling: <missing scope, conflicts and source restrictions>
 - Origin: <ticket/Kata/run references, attributed contributor/role and date>
@@ -21,11 +35,9 @@ Use one bounded block per reusable finding and keep task-only implementation cho
   unavailable when none exists>
 ```
 
-An agent whose MCP server has `--learning-writes` can record a contribution directly with `record_learning`
-(kinds `finding`, `correction_candidate`, `conflict`, `question`, `retrieval_gap`; basis as above; citations
-for evidence). That entry is an unverified, low-confidence `agent-learning` in the instance's learnings
+An agent whose MCP server has `--learning-writes` can record a contradiction or retrieval gap directly with `record_learning` (`kind`: `correction_candidate`, `conflict`, or `retrieval_gap`; include the `authority_relation` and pinned contradicting ref in `detail` and `citations`; dedicated contradiction-and-authority enforcement is tracked in `the_librarian#a420`). That entry is an unverified, low-confidence `agent-learning` in the instance's learnings
 store, not a registered submission: maintenance reviews it, answers with a disposition entry (`accepted`,
-`superseded`, `rejected`, `retracted`) and, if it holds up, still saves the narrative through the
+`superseded`, `rejected`, `retracted`) and, if it holds up, promotes it into `claim-corrections` or saves the narrative through the
 steps below. Use the block for anything that needs a receipt or a handoff outside the instance.
 
 Keep the task/run reference and local `C1`, `C2` correlation keys stable across agents. Preserve original submitted bytes and link corrections as new submissions.
