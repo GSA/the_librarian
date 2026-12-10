@@ -8,15 +8,19 @@
 > drop folder, or a whole read-only inbox folder) through a durable ledger that
 > resumes after interruption. For an inbox folder, one command also extracts,
 > reviews with a configured model against a standing policy, and selects and
-> publishes what qualifies. Nothing fetches documents or runs on a schedule:
-> remote connectors, scheduled discovery and return transport are still
-> planned. See [Ingesting files](#ingesting-files) and
+> publishes what qualifies. Remote source connectors and raw byte retention live
+> in `GSA/the_collector` (Bronze); existing local upload/drop commands remain
+> supported for backward compatibility with deployed instances. See
+> [Ingesting files](#ingesting-files) and
 > [ROADMAP.md](ROADMAP.md#automation-pipeline).
 
-The Librarian is a local toolkit for a program's business documents. It catalogs
-the source files, can extract text from them, records reviews, and serves
-qualified, source-cited context to agents through a read-only **MCP** server (agents may also be
-given an opt-in, append-only way to record attributed, low-confidence learnings).
+The Librarian is the Silver business-context, corpus, and domain-ontology
+toolkit for a program's documentation and structured operational records. It
+catalogs source files, extracts renditions, records standing-policy reviews and
+claim corrections, and serves qualified, source-cited business context to
+downstream agents (`GSA/the_engineer` for coding and refinement, and
+`GSA/the_explorer` for code/cloud correlation) through a read-only **MCP**
+server with opt-in append-only endpoints for attributed agent feedback.
 
 GitHub: `GSA/the_librarian`. Local checkout: `~/the_librarian`. Kata project: `the_librarian`.
 
@@ -557,8 +561,11 @@ report` summarizes it without bodies. See the
 
 ### Agent learnings
 
-An agent that finds reusable business context, a conflict between documents, an open question or a
-retrieval gap can record it back into the instance instead of losing it at session end. The store is
+An agent that observes a concrete contradiction against corpus claims or an explicit retrieval gap
+can record it back into the instance instead of losing it at session end (broad `finding` and
+`question` kinds remain supported by the schema, though coding and analysis role contracts default to
+reporting verifiable contradictions and retrieval gaps; a dedicated contradiction-and-authority
+corrections endpoint is tracked in `the_librarian#a420`). The store is
 separate from the catalog, review events and claim corrections (`<review_events_home>/learnings`, schema
 `tools/schemas/learnings.sql`), so recording never changes source bytes, receipts, review events or the
 index, and needs no rebuild. Create it with `tools.initialize` (or `python -m tools.review_events.learnings

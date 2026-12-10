@@ -17,5 +17,5 @@ When local Kata task creation is authorized:
 - Retain Jira-to-Kata correlation, dependencies, open decisions, and the input revision
 - Reconcile existing mappings on retries to update in place rather than duplicating tasks
 
-Hand off both the original inputs and the refined packet to the Engineer, and return reusable corpus findings through the [contribution/disposition contract](contributions.md).
+Hand off both the original inputs and the refined packet to the Engineer. Report concrete contradictions between supplied tickets/code and cited Librarian claims (including the contradicting source and relative authority) plus explicit retrieval gaps through the [contribution/disposition contract](contributions.md), rather than open-ended context notes.
 

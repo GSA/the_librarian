@@ -5,6 +5,12 @@ Keep this repository reusable and independent of customer data:
 - Keep format syntax, generic validation, and empty-store initialization in versioned code and configuration.
 - Use temporary workspaces for tests and keep `release-files.json` limited to reusable toolkit files.
 
+Preserve strict four-product boundaries:
+- **`the_collector` (`GSA/the_collector`)** owns Bronze read-only external acquisition (Jira, Confluence, Gmail/EML, Google Drive, ServiceNow, dropbox) and `collector.receipt/v1` byte retention.
+- **`the_librarian` (`GSA/the_librarian`)** owns Silver business context: document extraction, standing-policy qualification, normalized work-item and CMDB projections, evidence-backed business-process/domain ontologies, and contradiction-driven corrections that educate downstream agents. Retain existing local intake commands (`submit-file`, `drop-scan`, `drop-submit`, cohort `--inbox`) for backward compatibility with deployed instances, while adding no new external acquisition connectors here.
+- **`the_explorer` (`GSA/the_explorer`)** owns Code and Cloud Silver indexing plus Gold cross-domain archival, refactor, and service-consolidation correlation consuming `the_librarian`.
+- **`the_engineer` (`GSA/the_engineer`)** owns the local agentic coding platform.
+
 Load the role contract that matches your task when performing role-specific work:
 - [Librarian](agents/librarian.md) for corpus maintenance and retrieval
 - [Ticket/refinement](agents/refiner.md) for issue-to-Kata refinement
