@@ -2081,6 +2081,23 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
   store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,
   review events or corrections, and a new write tool would be a change to these tests and a design discussion.
+- **An MCP client cannot learn why a file is not indexed (Kata d30y finding).** A miss is the same
+  for every cause: `search --path` fails `Search path is not in the selection`, `get` fails
+  `Locator not indexed`, and neither names a reason. Nothing else answers it. `catalog` filters on
+  retained-copy paths (`sources/intake/...`), never inbox paths, and `review_events` is keyed by
+  receipt and holds no rule or rejection reason. What each omission class leaves behind:
+  rule-excluded files get a receipt and a ledger `docs` row (`received`), but the rule name is only
+  in the ingest report; `deselect` leaves a `dispositioned` review event (rule or `duplicate-of`
+  basis) and a `deselections.jsonl` record; a standing `rejected` outcome is only a blocked review
+  stage and attempt code (`standing-rejected-*`) in the ledger, with no review event; and
+  `needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped and unsafe files are
+  classification refusals with no receipt and no ledger row, so they exist only in that run's report
+  (retirement manifests re-derive some by path, `context/retirement.md`). The data to answer a
+  lookup is therefore partial, and it lives in the intake ledger, which the MCP adapter does not read
+  (it reads only the index, catalog, review events, corrections and learnings). A lookup needs a
+  body-free per-path disposition record written at intake time (rule id, refusal code, rejected,
+  `duplicate-of:<receipt>`) plus a selection and audience decision (`#azg7`) about whether a client
+  may see unselected paths at all. Evidence: `tests/test_omission_visibility.py`.
 - **Agent findings** persist through the contribution/disposition contract
   (`agents/contributions.md`), which ends in a review, not through a trace store.
   No trace endpoint exists. The reasoning (an agent's own unsourced recollection
