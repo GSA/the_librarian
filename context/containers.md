@@ -21,9 +21,9 @@ checks pass.
 | `/var/lib/librarian` (`LIBRARIAN_INSTANCE_ROOT`) | `0700` | worker; the reader mounts it **read-only** | the instance: a copy of the toolkit, `config/*.local.json` (`0600`), `.local/` (catalog, review events, claim corrections, learnings, intake ledger, `instance.json`), and the published index `.local/context_index/index.sqlite3` |
 | `/mnt/intake-handoff/<profile>/cohort-inbox` | read-only | the Collector (`collector export cohort-inbox --material-only`) | the cohort the worker qualifies |
 | `/etc/librarian` (`LIBRARIAN_CONFIG_DIR`) | read-only | operator (ConfigMap, Secret, EFS access point) | `*.local.json` files copied into the instance at `0600` by `bootstrap` |
-| `/run/secrets/...` | read-only | orchestrator | model provider file for the worker, MCP bearer token for the reader |
+| `/run/secrets/...` or env | read-only | orchestrator | credentials: the worker's `models.json` may name its key by reference (`"apiKey": "$USAI_API_KEY"`) so the orchestrator injects the value; the reader's MCP bearer token |
 
-The volume must be owned by the container user (Docker: `chown 10001:10001`; Kubernetes `fsGroup`; EFS: an access
+The volume must be owned by the container user (Docker: `chown 10001:10001`; Kubernetes: the `librarian-volume-init` Job in `deploy/kubernetes.yaml`, with no `fsGroup`, which some drivers apply by recursively changing modes; EFS: an access
 point with POSIX uid/gid `10001` and `0700`). Use a filesystem with POSIX locks (NFSv4/EFS qualifies); the stores
 use SQLite rollback journals and `flock`.
 
@@ -54,6 +54,7 @@ Standard output of `bootstrap`, `audit` and `intake` ends with one JSON report; 
 - `/mcp` and every other path: `401` without a valid bearer token (any listed token matches, so rotation is two tokens for
   a while) or, in proxy mode, without the configured header (and an allowed value when a subjects file is given). Proxy mode
   trusts the header, so the only route to the port must be the proxy. A non-loopback bind without authentication refuses to start.
+- `--insecure-no-auth` (loopback only, for tests) serves without credentials; it is the only way to run without authentication.
 - Stateless JSON responses: replicas need no session affinity.
 - The stores open with SQLite `mode=ro`; a reader mounted read-only works after the worker's `store_audit` has recorded the
   validation receipts (a reader otherwise refreshes best-effort caches under `.local/` and the catalog's receipt; a read-only

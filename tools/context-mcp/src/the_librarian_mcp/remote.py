@@ -131,8 +131,9 @@ async def _respond(send, status: int, body: bytes, headers=()):
 class Gate:
     """ASGI wrapper: public probes, authenticated everything else. Lifespan passes through."""
 
-    def __init__(self, app, auth: Authenticator, ready=None):
-        self.app, self.auth, self.ready = app, auth, ready
+    def __init__(self, app, auth: Authenticator, ready=None, *, open_access: bool = False):
+        # ``open_access`` is only ever set after ``check_bind`` accepted ``--insecure-no-auth`` on loopback.
+        self.app, self.auth, self.ready, self.open_access = app, auth, ready, open_access
         self._cached: tuple[float, bool, str | None] | None = None
 
     async def readiness(self) -> tuple[bool, str | None]:
@@ -154,7 +155,7 @@ class Gate:
             body = {"ready": True} if ok else {"ready": False, "reason": reason}
             return await _respond(send, 200 if ok else 503, json.dumps(body).encode())
         headers = {key.lower(): value for key, value in scope["headers"]}
-        if not self.auth.permits(headers):
+        if not self.open_access and not self.auth.permits(headers):
             return await _respond(send, 401, b'{"error":"unauthorized"}',
                                   [(b"www-authenticate", b"Bearer")])
         return await self.app(scope, receive, send)

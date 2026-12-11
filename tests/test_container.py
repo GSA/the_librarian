@@ -169,6 +169,11 @@ class Workers(unittest.TestCase):
                 return mock.Mock(returncode=queue.pop(0))
             return runner
         steps = [("a", ["m1"]), ("b", ["m2"]), ("c", ["m3"])]
+        for killed in (-9, -15, 137, 127):
+            calls.clear()
+            report = container.run_steps(self.root, steps, fake([0, killed, 0]))
+            self.assertEqual((report["exit"], calls), (2, ["m1", "m2"]), killed)
+            self.assertEqual(report["steps"][-1], {"step": "b", "exit": killed})
         self.assertEqual(container.run_steps(self.root, steps, fake([0, 1, 0]))["exit"], 1)
         calls.clear()
         report = container.run_steps(self.root, steps, fake([0, 2, 0]))
@@ -232,6 +237,10 @@ class Deployment(unittest.TestCase):
             container_definition = definition["containerDefinitions"][0]
             self.assertEqual(container_definition["user"], "10001:10001")
             self.assertTrue(container_definition["readonlyRootFilesystem"])
+        intake_env = {e["name"]: e["value"] for e in families["librarian-intake"]["containerDefinitions"][0]["environment"]}
+        intake_mounts = [m["containerPath"] for m in families["librarian-intake"]["containerDefinitions"][0]["mountPoints"]]
+        self.assertTrue(any(intake_env["LIBRARIAN_MODELS_CONFIG"].startswith(path + "/") for path in intake_mounts),
+                        "the provider file must come from a mounted path")
         mounts = {m["sourceVolume"]: m for m in families["librarian-mcp"]["containerDefinitions"][0]["mountPoints"]}
         self.assertTrue(mounts["instance"]["readOnly"])
         intake = {m["sourceVolume"]: m for m in families["librarian-intake"]["containerDefinitions"][0]["mountPoints"]}
@@ -250,5 +259,7 @@ class Deployment(unittest.TestCase):
         self.assertEqual(container.DEFAULT_INSTANCE, "/var/lib/librarian")
         self.assertEqual(container.HANDOFF, "/mnt/intake-handoff")
         kubernetes = (ROOT / "deploy/kubernetes.yaml").read_text()
+        self.assertNotIn("fsGroup: ", kubernetes.replace("no fsGroup", "").replace("fsGroup\n", ""))
+        self.assertIn("librarian-volume-init", kubernetes)
         self.assertIn("path: /readyz", kubernetes)
         self.assertIn("concurrencyPolicy: Forbid", kubernetes)

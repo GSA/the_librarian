@@ -205,12 +205,13 @@ def intake_steps(root: Path, args, extra):
 
 
 def run_steps(root: Path, steps, runner=run) -> dict:
-    """Run the steps in order. Exit 0 and 1 continue (1 is a finding); anything else stops the job."""
+    """Run the steps in order. Exit 0 and 1 continue (1 is a finding); anything else (an error, a signal's
+    negative code, a shell's 127 or 137) stops the job with exit 2 and keeps the step's own code in the report."""
     report, worst = [], 0
     for name, argv in steps:
         code = runner(root, argv[0], *argv[1:], check=False).returncode
         report.append({"step": name, "exit": code})
-        if code > 1:
+        if code not in (0, 1):
             return {"steps": report, "exit": 2}
         worst = max(worst, code)
     return {"steps": report, "exit": worst}

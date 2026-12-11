@@ -457,11 +457,12 @@ def ready_check(config: Config):
     return ready
 
 
-def serve_http(server: MCPServer, config: Config, auth: remote.Authenticator, host: str, port: int) -> None:
+def serve_http(server: MCPServer, config: Config, auth: remote.Authenticator, host: str, port: int,
+               open_access: bool = False) -> None:
     import uvicorn
     # Stateless: each request stands alone, so replicas behind a load balancer need no session affinity.
     app = server.streamable_http_app(stateless_http=True, json_response=True, host=host)
-    uvicorn.run(remote.Gate(app, auth, ready_check(config)), host=host, port=port,
+    uvicorn.run(remote.Gate(app, auth, ready_check(config), open_access=open_access), host=host, port=port,
                 log_level="warning", server_header=False)
 
 
@@ -478,7 +479,8 @@ def main() -> None:
     if transport["transport"] == "stdio":
         server.run(transport="stdio")
     else:
-        serve_http(server, config, auth, transport["host"], transport["port"])
+        serve_http(server, config, auth, transport["host"], transport["port"],
+                   open_access=transport["insecure_no_auth"] and not auth.enabled)
 
 
 if __name__ == "__main__":

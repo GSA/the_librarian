@@ -3,16 +3,17 @@
   "taskDefinitions": [
     {
       "family": "librarian-intake",
-      "_comment": "Run as a scheduled task (EventBridge), one at a time. First run: override the command with [\"bootstrap\"].",
+      "_comment": "Run as a scheduled task (EventBridge), one at a time. First run: override the command with [\"bootstrap\"]. The config access point (mounted at /etc/librarian) holds the *.local.json files and models.json; models.json names the key by reference (an apiKey of \"$USAI_API_KEY\"), and ECS injects the value from Secrets Manager, so no credential is stored on the volume.",
       "requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "2048", "memory": "8192",
       "executionRoleArn": "CHANGE-ME", "taskRoleArn": "CHANGE-ME",
       "containerDefinitions": [{
         "name": "intake", "image": "CHANGE-ME/librarian-worker:latest", "essential": true, "command": ["intake"],
         "user": "10001:10001", "readonlyRootFilesystem": true,
+        "secrets": [{"name": "USAI_API_KEY", "valueFrom": "arn:aws:secretsmanager:CHANGE-ME"}],
         "environment": [
           {"name": "LIBRARIAN_PROFILE", "value": "CHANGE-ME"}, {"name": "LIBRARIAN_ACTOR", "value": "librarian-intake"},
           {"name": "LIBRARIAN_MODEL", "value": "CHANGE-ME"}, {"name": "LIBRARIAN_CONTEXT", "value": "CHANGE-ME"},
-          {"name": "LIBRARIAN_MODELS_CONFIG", "value": "/etc/librarian-secrets/models.json"}
+          {"name": "LIBRARIAN_MODELS_CONFIG", "value": "/etc/librarian/models.json"}
         ],
         "mountPoints": [
           {"sourceVolume": "instance", "containerPath": "/var/lib/librarian", "readOnly": false},

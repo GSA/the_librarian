@@ -1,5 +1,7 @@
 # Kubernetes: one ReadWriteMany volume for the instance (the intake CronJob writes, the MCP Deployment reads) and
-# the Collector's handoff volume mounted read-only. Replace the image names and storage classes. Secrets and the
+# the Collector's handoff volume mounted read-only. There is no fsGroup on purpose: some drivers apply it by
+# recursively changing modes, which would widen the stores' required 0700/0600. The volume-init Job gives the volume to
+# uid 10001 once; on EFS, an access point with POSIX uid/gid 10001 and mode 0700 does the same without it. Replace the image names and storage classes. Secrets and the
 # config ConfigMap are created separately (kubectl create secret/configmap ...); no deployment data is in this file.
 #
 #   librarian-config   ConfigMap: *.local.json files (policy, selection, standing policy)
@@ -21,12 +23,28 @@ spec:
 ---
 apiVersion: batch/v1
 kind: Job
+metadata: {name: librarian-volume-init}   # run once, first: a new volume is root-owned and the stores need uid 10001, 0700
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: init
+          image: busybox:1.37
+          command: ["sh", "-c", "chown 10001:10001 /var/lib/librarian && chmod 0700 /var/lib/librarian"]
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, capabilities: {drop: [ALL], add: [CHOWN, FOWNER, DAC_OVERRIDE]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/librarian}]
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: librarian-data}}
+---
+apiVersion: batch/v1
+kind: Job
 metadata: {name: librarian-bootstrap}
 spec:
   template:
     spec:
       restartPolicy: Never
-      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, runAsNonRoot: true}
       containers:
         - name: bootstrap
           image: librarian-worker:latest
@@ -54,7 +72,7 @@ spec:
       template:
         spec:
           restartPolicy: Never
-          securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, runAsNonRoot: true}
           containers:
             - name: intake
               image: librarian-worker:latest
@@ -86,7 +104,7 @@ spec:
   template:
     metadata: {labels: {app: librarian-mcp}}
     spec:
-      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, runAsNonRoot: true}
       containers:
         - name: mcp
           image: librarian-reader:latest

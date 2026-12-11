@@ -121,6 +121,10 @@ class Gate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "either"):
             remote.Authenticator(bearer_token_envs=("A",), proxy_header="X-User", environ={"A": TOKEN})
 
+    def test_explicit_open_mode_lets_requests_through_and_is_not_the_default(self):
+        self.assertEqual(call(remote.Gate(ok_app, remote.Authenticator(), open_access=True))[0], 200)
+        self.assertEqual(call(remote.Gate(ok_app, remote.Authenticator()))[0], 401)
+
     def test_bearer_and_proxy_header_cannot_be_combined(self):
         path = private_file(self.directory.name, "tokens", TOKEN)
         with self.assertRaisesRegex(ValueError, "either"):
@@ -249,6 +253,26 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(body), {"ready": False, "reason": "index-unavailable"})
         self.assertNotIn(str(self.root).encode(), body)
         self.assertEqual(fetch(self.url + "/healthz")[0], 200)
+
+    async def test_loopback_insecure_mode_serves_mcp_without_credentials(self):
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "the_librarian_mcp.server", "--root", str(self.root),
+             "--transport", "streamable-http", "--port", str(self.port), "--insecure-no-auth"],
+            env=dict(os.environ, PYTHONPATH=str(self.root / "tools/context-mcp/src")),
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if fetch(self.url + "/healthz")[0] == 200:
+                    break
+            except OSError:
+                time.sleep(0.1)
+        client = create_mcp_http_client()
+        async with client, streamable_http_client(self.url + "/mcp", http_client=client) as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                response = await session.call_tool("status", {})
+                self.assertFalse(response.is_error, response)
 
     async def test_stdio_transport_is_unchanged_and_refuses_http_options(self):
         result = subprocess.run(
