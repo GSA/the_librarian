@@ -266,6 +266,25 @@ restated here.
   `SIM115`; formatting and line length are not enforced. Ruff is a CI/development
   tool, not a runtime dependency. The required checks for `main` are `lint`,
   `test` and `package-smoke`; the other jobs are informational.
+- **Containers and the remote reader (Kata swsd).** `Containerfile` builds `reader`, `worker` and `worker-docling` from the
+  release allowlist (`tools.package`) as numeric user `10001:10001`; `tools/container.py` is the entrypoint. One instance lives
+  on one volume (`/var/lib/librarian`, `0700`) and the Collector's cohort inbox mounts read-only beside it. The split is by
+  writer: the `intake` job is the only writer (job lock `.local/intake/worker.lock`, exit 75 when held; `cohort qualify`
+  publishes by building a temporary index and `os.replace`), and `librarian-mcp --transport streamable-http` serves reads
+  from a read-only mount. The container's index lives at `.local/context_index/` (set by `bootstrap` in
+  `policy.local.json` on a new volume only) so the volume's toolkit files and its data never share a directory. The reader
+  refuses to start when the volume's toolkit differs from the image's, because the index freshness fingerprint covers the reader
+  code; `bootstrap` from the deployed image upgrades it. Reads open every store `mode=ro`; the one write a reader attempts is the
+  best-effort validation cache (`read-validation.json`), so the worker's `store_audit` step records receipts first.
+  `/readyz` runs the same `status` the tools use (stale or unreadable index: 503 with a fixed reason, no paths). Authentication
+  is bearer tokens (files or environment, constant-time comparison, rotation by listing two) or a trusted proxy header; an
+  unauthenticated non-loopback bind refuses to start. Not covered: TLS (terminate it at the proxy or load balancer), per-user
+  authorization, rate limits, and live cloud deployment (`the_engineer#jmga`). Evidence: `tests/test_mcp_remote.py`
+  (`Gate`, `Startup`, `LiveServer`: probes, auth, no write to the instance; `PublishedIndex`: stale index is 503 and refuses reads,
+  a republished index is served without a restart, concurrent `build` against readers never returns a torn index),
+  `tests/test_container.py` (`Bootstrap`: modes, idempotence, config copy, toolkit pinning; `Workers`: audit job, lock, step
+  order; `Deployment`: image and example definitions). The images were also built and run with the reader on a read-only
+  volume (`docker run -v ...:ro --read-only --cap-drop ALL`); that check is manual, not in CI.
 - The first proof-of-concept installation is closed; this repository does not
   maintain or port from it. Its clean-copy tests only prove this repository's
   packaging and policy boundary.

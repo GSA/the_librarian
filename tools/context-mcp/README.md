@@ -24,6 +24,16 @@ The distribution name is `the-librarian-mcp`, the module is
 The earlier `qualified-context-*` names were removed on October 21, 2026;
 update each MCP client configuration explicitly, since no alias remains.
 
+## Remote transport
+
+`--transport streamable-http` serves `/mcp` (stateless, JSON responses) instead of stdio, with `--host`
+(default loopback), `--port` and exactly one authentication method: `--bearer-token-file` (repeatable; not accessible
+to other users; lines of at least 32 characters, `#` comments), `--bearer-token-env NAME`, or `--proxy-auth-header NAME`
+(a reverse proxy that does OIDC login and is the only route to the port; optional `--proxy-allowed-subjects-file`).
+`/healthz` and `/readyz` are unauthenticated; every other path needs credentials. A non-loopback `--host` without
+authentication, and `--insecure-no-auth` off loopback, refuse to start. Transport options are refused with stdio.
+Tools and result shapes are identical to stdio. See `context/containers.md` in the toolkit.
+
 The toolkit root README describes empty initialization, external policy and
 content selection, preflight, source packaging and permission boundaries.
 No organization data or demonstration corpus is bundled.
