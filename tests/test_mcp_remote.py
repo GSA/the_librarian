@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -248,6 +249,149 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
             capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 2)
         self.assertIn("authentication", result.stderr)
+
+
+SELECTION = {"schema_version": 1, "audience": "authorized-local",
+             "documents": [{"path": "documents/guide.md", "role": "toolkit-documentation", "context": []}],
+             "context_rules": {}, "renditions": []}
+
+
+def build(root):
+    return subprocess.run([sys.executable, "-B", "-m", "tools.context_index.context_index", "--root", str(root),
+                           "build"], cwd=root, capture_output=True, text=True)
+
+
+def search(root, word):
+    return subprocess.run([sys.executable, "-B", "-m", "tools.context_index.context_index", "--root", str(root),
+                           "search", word], cwd=root, capture_output=True, text=True)
+
+
+class PublishedIndex(unittest.IsolatedAsyncioTestCase):
+    """The reader side of the intake/MCP split: read-only stores and atomic index swaps."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cleanup)
+        self.root = Path(self.directory.name) / "kit"
+        clone_release(self.root)
+        (self.root / "documents").mkdir()
+        self.guide = self.root / "documents/guide.md"
+        self.guide.write_text("# Guide\n\nalphaword material.\n")
+        (self.root / "config/selection.json").write_text(json.dumps(SELECTION))
+        subprocess.run([sys.executable, str(self.root / "tools/initialize.py")], capture_output=True, text=True,
+                       check=True)
+        self.token = private_file(self.directory.name, "token", TOKEN)
+        self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.process = None
+
+    def cleanup(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=15)
+        if self.process is not None:
+            self.process.stderr.close()
+        self.directory.cleanup()
+
+    def start(self):
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "the_librarian_mcp.server", "--root", str(self.root),
+             "--transport", "streamable-http", "--port", str(self.port), "--bearer-token-file", str(self.token)],
+            env=dict(os.environ, PYTHONPATH=str(self.root / "tools/context-mcp/src")),
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if fetch(self.url + "/healthz")[0] == 200:
+                    return
+            except OSError:
+                time.sleep(0.1)
+        self.fail("server did not start")
+
+    async def tool(self, name, arguments):
+        client = create_mcp_http_client(headers={"Authorization": "Bearer " + TOKEN})
+        async with client, streamable_http_client(self.url + "/mcp", http_client=client) as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                return await session.call_tool(name, arguments)
+
+    def files(self):
+        return {p.relative_to(self.root).as_posix(): (p.stat().st_mtime_ns, p.stat().st_size, p.stat().st_mode)
+                for p in self.root.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+    async def test_serving_every_read_tool_after_the_workers_audit_writes_nothing(self):
+        build(self.root)
+        subprocess.run([sys.executable, "-B", "-m", "tools.store_audit", "--root", str(self.root)],
+                       cwd=self.root, capture_output=True, text=True, check=True)
+        before = self.files()
+        self.start()
+        for tool, arguments in (("status", {}), ("search", {"query": "alphaword"}), ("catalog", {}),
+                                ("catalog", {"summary": True}), ("review_events", {"scope": "x"}),
+                                ("learnings", {})):
+            response = await self.tool(tool, arguments)
+            self.assertFalse(response.is_error, (tool, response))
+        found = json.loads((await self.tool("search", {"query": "alphaword"})).content[0].text)
+        self.assertEqual(len(found["hits"]), 1)
+        self.assertEqual(fetch(self.url + "/readyz")[0], 200)
+        # The review-event reader refreshes a best-effort cache; no store, index or config file may change.
+        after = self.files()
+        changed = {n for n in before.keys() | after.keys() if before.get(n) != after.get(n)}
+        self.assertEqual({n for n in changed if not n.endswith("/.local/read-validation.json")}, set())
+
+    async def test_record_learning_is_not_offered_remotely_by_default(self):
+        build(self.root)
+        self.start()
+        tools = {t.name for t in (await self._list()).tools}
+        self.assertNotIn("record_learning", tools)
+
+    async def _list(self):
+        client = create_mcp_http_client(headers={"Authorization": "Bearer " + TOKEN})
+        async with client, streamable_http_client(self.url + "/mcp", http_client=client) as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                return await session.list_tools()
+
+    async def test_a_republished_index_is_served_without_a_restart_and_staleness_is_not_ready(self):
+        build(self.root)
+        self.start()
+        self.assertEqual(fetch(self.url + "/readyz")[0], 200)
+        self.guide.write_text("# Guide\n\nbetaword material.\n")
+        time.sleep(remote.READY_CACHE_SECONDS + 0.5)
+        status, body = fetch(self.url + "/readyz")
+        self.assertEqual((status, json.loads(body)["reason"]), (503, "index-stale"))
+        stale = await self.tool("search", {"query": "betaword"})
+        self.assertTrue(stale.is_error, "a stale index refuses reads instead of serving old text")
+        self.assertEqual(build(self.root).returncode, 0)
+        time.sleep(remote.READY_CACHE_SECONDS + 0.5)
+        self.assertEqual(fetch(self.url + "/readyz")[0], 200)
+        fresh = json.loads((await self.tool("search", {"query": "betaword"})).content[0].text)
+        self.assertEqual(len(fresh["hits"]), 1)
+
+    def test_readers_never_see_a_torn_index_while_it_is_republished(self):
+        self.assertEqual(build(self.root).returncode, 0)
+        stop, failures, builds = threading.Event(), [], []
+
+        def publisher():
+            while not stop.is_set():
+                result = build(self.root)
+                builds.append(result.returncode)
+                if result.returncode:
+                    failures.append(("build", result.stderr))
+        thread = threading.Thread(target=publisher)
+        thread.start()
+        reads = 0
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline or reads < 20:
+                result = search(self.root, "alphaword")
+                reads += 1
+                if result.returncode != 0 or len(json.loads(result.stdout)["hits"]) != 1:
+                    failures.append(("read", result.returncode, result.stderr[:200]))
+        finally:
+            stop.set()
+            thread.join()
+        self.assertGreater(len(builds), 3, "the publisher must have swapped the index several times")
+        self.assertEqual(failures, [])
 
 
 if __name__ == "__main__":
