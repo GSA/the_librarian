@@ -205,7 +205,8 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.diagnostics.retrieval_log` | Report or prune opt-in body-free retrieval diagnostics (`tools/diagnostics/retrieval_log.py`) |
 | `python -m tools.schemas.export_schemas` | Regenerate or `--check` SQLite schema snapshots (`tools/schemas/export_schemas.py`) |
 | `python -m tools.package` | Package allowlisted toolkit files (`release-files.json`) into a clean instance zip |
-| `librarian-preflight` / `librarian-mcp` / `librarian-audit` | Instance preflight & index refresh, stdio MCP server, and body-free MCP audit reporter |
+| `librarian-preflight` / `librarian-mcp` / `librarian-audit` | Instance preflight & index refresh, MCP server (stdio, or `--transport streamable-http`), and body-free MCP audit reporter |
+| `python -m tools.container` | Container entrypoint: `bootstrap`, `verify-toolkit`, `intake`, `audit`, `mcp` ([context/containers.md](context/containers.md)) |
 
 ## Integrity audit and the no-hand-edit rule
 
@@ -251,6 +252,27 @@ To restore onto a fresh toolkit checkout at `/new/instance`, extract with
 `--exclude=.instance-backup`, then run
 `.venv/bin/python -m tools.context_index.context_index build`,
 `.venv/bin/python -m tools.initialize --relocate`, and `tools.store_audit`.
+
+## Containers and the remote MCP server
+
+`Containerfile` builds `reader` (remote MCP server), `worker` (intake job) and `worker-docling` (PDF and image
+extraction) images from the released toolkit, running as numeric user `10001:10001`. One persistent volume at
+`/var/lib/librarian` holds the instance; the Collector's cohort inbox mounts read-only at
+`/mnt/intake-handoff/<profile>/cohort-inbox`. The worker is the only writer and publishes the index atomically;
+the reader mounts the volume read-only and serves Streamable HTTP at `/mcp`, with `/healthz` and `/readyz` probes,
+bearer-token or reverse-proxy-header authentication, and no `record_learning` tool.
+
+```sh
+docker build -f Containerfile --target reader -t librarian-reader .
+docker build -f Containerfile --target worker -t librarian-worker .
+docker run --rm -v lib-data:/var/lib/librarian -v ./local/librarian-config:/etc/librarian:ro librarian-worker bootstrap
+docker run -d -p 127.0.0.1:8080:8080 -v lib-data:/var/lib/librarian:ro \
+  -e LIBRARIAN_TOKEN=... -e LIBRARIAN_MCP_TOKEN_ENVS=LIBRARIAN_TOKEN librarian-reader
+```
+
+The same adapter runs outside a container with `librarian-mcp --root ROOT --transport streamable-http --bearer-token-file F`.
+Volume layout, commands, exit codes and probe behaviour: [context/containers.md](context/containers.md); Compose,
+Kubernetes and ECS examples: `deploy/`.
 
 ## Instance copies
 

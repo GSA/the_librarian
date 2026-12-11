@@ -2,7 +2,9 @@
 #
 #   reader          Remote read-only MCP server (Streamable HTTP). Smallest image; no document converters.
 #   worker          Intake/qualification worker: reader + bubblewrap for the sandboxed converters.
-#   worker-docling  worker + the pinned Docling runtime and models for PDFs and images (about 3 GB).
+#   worker-docling  worker + the pinned Docling runtime and models for PDFs and images (about 3 GB). Its conversions
+#                   run in unprivileged user namespaces: the container needs a seccomp profile that allows
+#                   `unshare` (Docker: --security-opt seccomp=unconfined or a custom profile; not available on Fargate).
 #
 #   docker build -f Containerfile --target reader -t librarian-reader .
 #
@@ -57,7 +59,11 @@ CMD ["intake"]
 FROM ${PYTHON_IMAGE} AS docling-runtime
 # Same path as in the final image: a venv records absolute paths.
 COPY --from=toolkit /opt/librarian /opt/librarian
-COPY .github/scripts/provision-docling.sh /usr/local/bin/provision-docling.sh
+# The script's last step (`docling_extract inspect`) needs unprivileged user namespaces, which a build does not have:
+# it is dropped here and the same check runs when the worker starts (`python -m tools.extraction.pdf_image status`).
+COPY .github/scripts/provision-docling.sh /tmp/provision-docling.sh
+RUN sed -e '/^# Fails (non-zero)/,$d' /tmp/provision-docling.sh > /usr/local/bin/provision-docling.sh \
+ && chmod 0755 /usr/local/bin/provision-docling.sh
 WORKDIR /opt/librarian
 RUN --mount=type=secret,id=build-ca,required=false \
     if [ -f /run/secrets/build-ca ]; then \
@@ -65,7 +71,7 @@ RUN --mount=type=secret,id=build-ca,required=false \
              REQUESTS_CA_BUNDLE=/run/secrets/build-ca CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
     apt-get update && apt-get install -y --no-install-recommends bash \
  && rm -rf /var/lib/apt/lists/* \
- && provision-docling.sh /opt/librarian
+ && python -m venv .venv && provision-docling.sh /opt/librarian
 
 FROM worker AS worker-docling
 # Same path as where it was built (a venv records absolute paths); outside the instance volume, root-owned.

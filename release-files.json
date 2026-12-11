@@ -5,6 +5,7 @@
   "LICENSE.md",
   "CONTRIBUTING.md",
   "SECURITY.md",
+  "context/containers.md",
   "context/intake.md",
   "context/integrity.md",
   "context/retrieval-evals.md",
