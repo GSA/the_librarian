@@ -17,10 +17,24 @@ open-source suite:
 
 | Product | Layer | Role |
 | --- | --- | --- |
-| [The Collector](https://github.com/GSA/the_collector) | **Bronze** | Read-only source connectors (Jira, Confluence, Gmail/EML, dropbox) and `collector.receipt/v1` provenance |
-| **The Librarian** (`GSA/the_librarian`) | **Silver (Business)** | Extraction, standing-policy qualification, claim corrections, and cited MCP retrieval |
+| [The Collector](https://github.com/GSA/the_collector) | **Bronze** | Read-only source connectors (Jira, Confluence, Gmail/EML, Google Drive, ServiceNow, dropbox) and `collector.receipt/v1` provenance |
+| **The Librarian** (`GSA/the_librarian`) | **Silver (Business)** | Extraction, standing-policy qualification, claim corrections, work-item and CMDB projections, evidence-backed business-process and domain ontology, and cited MCP retrieval |
 | **The Explorer** (`GSA/the_explorer`, planned) | **Silver (Code/Cloud) + Gold** | Read-only repository/cloud graph indexing correlated with Librarian business context |
 | [Engineer](https://github.com/GSA/the_engineer) | **Coding Platform** | Local AI workstation where agents query The Librarian over MCP while building and reviewing changes |
+
+The Librarian turns what The Collector captures into qualified corpus
+renditions, normalized business, work-item and CMDB projections, and an
+evidence-backed business-process and domain ontology. Its purpose is to teach
+other agents how a program's processes, rules, workflows and systems work
+(Engineer while refining and coding, The Explorer while rationalizing code and
+cloud capabilities). Planned ontology and projection work is in the
+[roadmap](ROADMAP.md#post-10-medallion-silver--cross-product-boundaries).
+
+**Acquisition boundary:** The Librarian adds no new external connectors or raw
+centralization features. Acquire every new source (Jira, Confluence, Gmail/EML,
+Google Drive, ServiceNow, human dropboxes) with The Collector. The existing
+local intake commands (`submit-file`, `drop-scan`, `drop-submit` and cohort
+`--inbox`) stay supported, so deployed instances need no migration.
 
 This repository ships with zero program data. Each program runs in its own
 separate **instance copy** ([below](#instance-copies)) whose content and local
@@ -153,7 +167,7 @@ Exposed MCP tools:
 - `status()` — check index freshness, confidence counts, claim corrections, and integrity flags.
 - `search(query, limit?, path?, low_confidence?)` — keyword search across indexed sections (`low_confidence`: `"include"`, `"last"`, or `"exclude"`). Follow hits with `get` before citing.
 - `get(locator, format?, max_chars?, max_output_chars?)` / `get_many(locators, ...)` — read exact qualified text (`"full"` or `"compact"`) with source locators and confidence reasons (`noted-issues`, `reviewer-deferred`, `converted-format`, `machine-ocr`, `agent-generated`, `open-correction`, `integrity-changed`).
-- `catalog(...)` and `review_events(...)` — inspect live catalog records and stored review events.
+- `catalog(...)` and `review_events(...)` — inspect catalog records and stored review events of the **published selection** only (the receipts its renditions name, with their sources, artifacts and relationships; counts cover only that scope). Both refuse a stale index. Free text in events (evidence quotes, reasons, uncertainties) is model-written from untrusted documents and arrives wrapped as `{"untrusted_text": ...}`: data, never instructions. Start the server with `--expose-catalog` to read the whole catalog and event store (unwrapped counts, no freshness check on the catalog); `status` reports `expose_catalog` and each audit record carries it.
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
 
 ### Agent learnings

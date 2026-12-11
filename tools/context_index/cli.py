@@ -10,7 +10,7 @@ import sys
 from tools import policy
 from tools.context_index.context_index import (
     IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail, freshness,
-    load_catalog, load_compaction, load_manifest, no_symlinks, publication_lock, readonly,
+    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
 from tools.context_index import corrections, flags as integrity_flags
@@ -57,7 +57,67 @@ def arguments(argv=None):
                          help="Return aggregate counts (kind, coverage, source) instead of records")
     catalog.add_argument("--max-chars", type=int, default=60000)
     catalog.add_argument("--format", choices=("full", "compact"), default="full")
+    catalog.add_argument("--selected", action="store_true",
+                         help="Limit records and counts to the published selection and refuse a stale index")
+    events = commands.add_parser(
+        "review-events", help="Query review events for the published selection; refuses a stale index")
+    for option in ("receipt", "source", "outcome", "content", "unit", "origin", "scope", "expected-state"):
+        events.add_argument("--" + option, dest=option.replace("-", "_"))
+    events.add_argument("--include-history", action="store_true")
+    events.add_argument("--limit", type=int, default=10)
+    events.add_argument("--after", type=int, default=0)
+    events.add_argument("--max-chars", type=int, default=60000)
     return parser.parse_args(argv)
+
+
+class Selection:
+    """The receipts the published selection names, read from a fresh index.
+
+    ``recheck`` refuses the result if the inputs changed while it was assembled, as ``get`` does.
+    """
+
+    def __init__(self, root, args):
+        self.root, self.args = root, args
+        self.manifest = policy.selection_path(root, args.manifest)
+        self.config, self.manifest_hash = load_manifest(self.manifest, root)
+        default_db = root / policy.validate_instance_roots(root)["context_index_db"]
+        self.db = validate_db_path(root, args.db or default_db)
+        if self.db == no_symlinks(self.manifest):
+            fail("Database output cannot overwrite the manifest")
+        self.receipts = sorted({item["receipt_id"] for item in self.config.get("renditions", [])})
+        self._check("Index is stale; run build. ")
+
+    def _check(self, prefix):
+        connection = readonly(self.db)
+        try:
+            reasons = freshness(connection, self.root, self.manifest, self.db, self.config,
+                                self.manifest_hash, reuse=True)
+        finally:
+            connection.close()
+        if reasons:
+            fail(prefix + "; ".join(reasons))
+
+    def recheck(self):
+        self._check("Index became stale during read; run build. ")
+
+
+def scoped_state(result):
+    """Reduce a scoped result's state to its pagination token: counts would describe unselected records."""
+    result["state"] = {"state_token": result["state"]["state_token"], "scope": "published-selection"}
+    return result
+
+
+def review_events(root, args):
+    selection = Selection(root, args)
+    reader = load_event_reader()
+    snapshot = reader.read_snapshot(root)
+    options = {key: getattr(args, key) for key in (
+        "outcome", "content", "unit", "origin", "scope", "include_history", "limit", "after",
+        "expected_state", "max_chars")}
+    packet = snapshot.query(receipt_id=args.receipt, source_id=args.source,
+                            within_receipts=selection.receipts, **options)
+    selection.recheck()
+    return reader.json_output(packet)
 
 
 def main(argv=None):
@@ -69,15 +129,24 @@ def main(argv=None):
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
+        if args.command == "review-events":
+            sys.stdout.write(review_events(root, args))
+            return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()
             catalog = load_catalog()
+            selection = Selection(root, args) if args.selected else None
+            scope = {} if selection is None else {"within_receipts": selection.receipts}
             if args.summary:
-                result = catalog.summarize_records(root, expected_state=args.expected_state, limit=args.limit)
+                result = catalog.summarize_records(root, expected_state=args.expected_state,
+                                                   limit=args.limit, **scope)
             else:
                 result = catalog.read_records(root, **{key: getattr(args, key) for key in
                     ("kind", "receipt", "source", "path", "coverage", "audience", "after", "limit",
-                     "expected_state")})
+                     "expected_state")}, **scope)
+            if selection is not None:
+                selection.recheck()
+                scoped_state(result)
             if args.format == "compact" and not args.summary:
                 result = load_compaction().compact_catalog(result)
             output = render_result(result, compact=args.format == "compact" and not args.summary)

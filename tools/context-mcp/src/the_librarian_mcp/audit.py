@@ -179,8 +179,9 @@ def locked(path):
 class Log:
     """Append-only, rotated, private full-text audit writer."""
 
-    def __init__(self, root, value, agent_label, *, max_bytes=MAX_FILE_BYTES):
+    def __init__(self, root, value, agent_label, *, max_bytes=MAX_FILE_BYTES, expose_catalog=False):
         self.agent_label = label(agent_label)
+        self.expose_catalog = bool(expose_catalog)
         require(type(max_bytes) is int and max_bytes >= MIN_FILE_BYTES,
                 f"Audit rotation size must be at least {MIN_FILE_BYTES} bytes")
         self.max_bytes = max_bytes
@@ -228,6 +229,7 @@ class Log:
             "schema": SCHEMA, "run_id": self.run_id, "call_id": str(uuid.uuid4()),
             "started_at": started_at, "completed_at": completed_at,
             "duration_ms": duration_ms, "agent_label": self.agent_label,
+            "expose_catalog": self.expose_catalog,
             "tool": tool, "arguments": arguments, "outcome": outcome,
             **({"error_type": error_type} if error_type is not None else {}),
             "returned_chars": len(text),

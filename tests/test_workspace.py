@@ -287,6 +287,42 @@ class WorkspaceTests(WorkspaceCase):
             self.assertEqual(packet["renditions"][prepared["rendition"]]["method"]["name"],
                              "mhtml-html-text")
 
+    def clone_edition(self, prepared, receipt):
+        """Copy the selected rendition's index rows under another receipt, as a second edition."""
+        old = prepared["rendition"]
+        new = old.replace("/D1/", f"/{receipt}/")
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("documents", "document_confidence", "rendition_documents"):
+                row = db.execute(f"SELECT * FROM {table} WHERE path=?", (old,)).fetchone()
+                db.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(row))})", (new, *row[1:]))
+            ids = {None: None}
+            for row in db.execute("SELECT * FROM sections WHERE path=? ORDER BY id", (old,)).fetchall():
+                columns = [d[0] for d in db.execute("SELECT * FROM sections").description]
+                values = dict(zip(columns, row))
+                values.update(path=new, locator=values["locator"].replace(old, new, 1),
+                              parent_id=ids[values["parent_id"]])
+                del values["id"]
+                cursor = db.execute(
+                    f"INSERT INTO sections ({','.join(values)}) VALUES ({','.join('?' * len(values))})",
+                    list(values.values()))
+                ids[row[0]] = cursor.lastrowid
+                db.execute("INSERT INTO search_fts(rowid,title,text) SELECT ?,title,text FROM search_fts "
+                           "WHERE rowid=?", (cursor.lastrowid, row[0]))
+                db.execute("INSERT INTO aliases VALUES (?,?)", (values["locator"], cursor.lastrowid))
+                db.execute("INSERT INTO rendition_locations SELECT ?,payload FROM rendition_locations "
+                           "WHERE locator=?", (values["locator"], row[columns.index("locator")]))
+            db.commit()
+        return new
+
+    def test_equally_ranked_editions_resolve_to_the_newest_receipt_not_the_lowest_path(self):
+        prepared = self.selected_text(b"The quarterly fund code is exactly four characters.")
+        newer = self.clone_edition(prepared, "D2")
+        newest = self.clone_edition(prepared, "D10")  # D10 sorts before D2 as text
+        with closing(index.readonly(self.db)) as db:
+            hits = index.search(db, "quarterly fund code", 10, None, root=self.root)["hits"]
+            self.assertEqual([hit["path"] for hit in hits], [newest, newer, prepared["rendition"]])
+            self.assertEqual(hits, index.search(db, "quarterly fund code", 10, None, root=self.root)["hits"])
+
     def test_mime_html_rendition_refuses_a_payload_that_differs_from_a_fresh_conversion(self):
         from tools.extraction import mhtml
         raw = (b"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"

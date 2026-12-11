@@ -776,6 +776,18 @@ def _passages(rows):
         row["line_start"] <= start and end <= row["line_end"] for start, end in records.get(row["path"], ())))
 
 
+_EXTRACTION_RECEIPT = re.compile(r"/D(\d+)/[a-f0-9]{64}/extraction\.json$")
+
+
+def receipt_number(path):
+    """The catalog receipt number of an extraction path, or -1 for any other document.
+
+    Receipt IDs rise as the catalog grows, so among equally ranked hits the higher number is the
+    newer edition; ordering by path would put the older receipt first (Kata 979w)."""
+    found = _EXTRACTION_RECEIPT.search(path)
+    return int(found.group(1)) if found else -1
+
+
 def search(connection, query, limit, path, *, root=None, low_confidence="include"):
     """Literal search; ``low_confidence`` keeps low-confidence hits in rank order (``include``),
     ranks them after every normal hit (``last``) or leaves them out and counts them (``exclude``)."""
@@ -783,6 +795,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
         fail("--limit must be between 1 and 50")
     if low_confidence not in LOW_CONFIDENCE:
         fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
+    connection.create_function("receipt_number", 1, receipt_number, deterministic=True)
     parameters = [literal_query(query)]
     restriction = ""
     if path is not None:
@@ -806,7 +819,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     order = " ORDER BY " + (low + "," if low_confidence == "last" else "")
     statement = ("SELECT s.*,d.role,c.label AS confidence,snippet(search_fts,1,'','',' … ',36) AS excerpt "
                  + matching + (" AND NOT " + low if low_confidence == "exclude" else "")
-                 + order + "bm25(search_fts),s.path,s.line_start LIMIT ?")
+                 + order + "bm25(search_fts),receipt_number(s.path) DESC,s.path,s.line_start LIMIT ?")
     arguments = [*parameters, *([corrected, changed] if low_confidence != "include" else [])]
     rows = _without_overlaps(lambda count: connection.execute(statement, [*arguments, count]).fetchall(), limit)
     hits, labels = [], []
