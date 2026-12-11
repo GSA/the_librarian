@@ -1,0 +1,56 @@
+{
+  "_comment": "AWS ECS (Fargate) task definitions for the Librarian: three families sharing one EFS access point for the instance and one read-only access point for the Collector's handoff. Replace every CHANGE-ME; register with `aws ecs register-task-definition --cli-input-json`, one family per file part. Nothing here is deployed by the repository.",
+  "taskDefinitions": [
+    {
+      "family": "librarian-intake",
+      "_comment": "Run as a scheduled task (EventBridge), one at a time. First run: override the command with [\"bootstrap\"].",
+      "requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "2048", "memory": "8192",
+      "executionRoleArn": "CHANGE-ME", "taskRoleArn": "CHANGE-ME",
+      "containerDefinitions": [{
+        "name": "intake", "image": "CHANGE-ME/librarian-worker:latest", "essential": true, "command": ["intake"],
+        "user": "10001:10001", "readonlyRootFilesystem": true,
+        "environment": [
+          {"name": "LIBRARIAN_PROFILE", "value": "CHANGE-ME"}, {"name": "LIBRARIAN_ACTOR", "value": "librarian-intake"},
+          {"name": "LIBRARIAN_MODEL", "value": "CHANGE-ME"}, {"name": "LIBRARIAN_CONTEXT", "value": "CHANGE-ME"},
+          {"name": "LIBRARIAN_MODELS_CONFIG", "value": "/etc/librarian-secrets/models.json"}
+        ],
+        "mountPoints": [
+          {"sourceVolume": "instance", "containerPath": "/var/lib/librarian", "readOnly": false},
+          {"sourceVolume": "handoff", "containerPath": "/mnt/intake-handoff", "readOnly": true},
+          {"sourceVolume": "config", "containerPath": "/etc/librarian", "readOnly": true},
+          {"sourceVolume": "scratch", "containerPath": "/tmp", "readOnly": false}
+        ],
+        "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": "/librarian/intake", "awslogs-region": "CHANGE-ME", "awslogs-stream-prefix": "intake"}}
+      }],
+      "volumes": [
+        {"name": "instance", "efsVolumeConfiguration": {"fileSystemId": "CHANGE-ME", "transitEncryption": "ENABLED", "authorizationConfig": {"accessPointId": "CHANGE-ME-instance-uid-10001-0700", "iam": "ENABLED"}}},
+        {"name": "handoff", "efsVolumeConfiguration": {"fileSystemId": "CHANGE-ME", "transitEncryption": "ENABLED", "authorizationConfig": {"accessPointId": "CHANGE-ME-handoff-uid-10001", "iam": "ENABLED"}}},
+        {"name": "config", "efsVolumeConfiguration": {"fileSystemId": "CHANGE-ME", "transitEncryption": "ENABLED", "authorizationConfig": {"accessPointId": "CHANGE-ME-config-uid-10001", "iam": "ENABLED"}}},
+        {"name": "scratch"}
+      ]
+    },
+    {
+      "family": "librarian-mcp",
+      "_comment": "Run as an ECS service behind an ALB: health check path /readyz. The task role needs elasticfilesystem:ClientMount only (no ClientWrite), and the access point mounts read-only.",
+      "requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "1024", "memory": "2048",
+      "executionRoleArn": "CHANGE-ME", "taskRoleArn": "CHANGE-ME",
+      "containerDefinitions": [{
+        "name": "mcp", "image": "CHANGE-ME/librarian-reader:latest", "essential": true, "command": ["mcp"],
+        "user": "10001:10001", "readonlyRootFilesystem": true,
+        "portMappings": [{"containerPort": 8080, "protocol": "tcp"}],
+        "environment": [{"name": "LIBRARIAN_MCP_TOKEN_ENVS", "value": "LIBRARIAN_TOKEN"}],
+        "secrets": [{"name": "LIBRARIAN_TOKEN", "valueFrom": "arn:aws:secretsmanager:CHANGE-ME"}],
+        "mountPoints": [
+          {"sourceVolume": "instance", "containerPath": "/var/lib/librarian", "readOnly": true},
+          {"sourceVolume": "scratch", "containerPath": "/tmp", "readOnly": false}
+        ],
+        "healthCheck": {"command": ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"], "interval": 30, "timeout": 5, "retries": 3, "startPeriod": 60},
+        "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": "/librarian/mcp", "awslogs-region": "CHANGE-ME", "awslogs-stream-prefix": "mcp"}}
+      }],
+      "volumes": [
+        {"name": "instance", "efsVolumeConfiguration": {"fileSystemId": "CHANGE-ME", "transitEncryption": "ENABLED", "authorizationConfig": {"accessPointId": "CHANGE-ME-instance-uid-10001-0700", "iam": "ENABLED"}}},
+        {"name": "scratch"}
+      ]
+    }
+  ]
+}

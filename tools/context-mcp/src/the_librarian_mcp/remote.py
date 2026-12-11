@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import time
 
@@ -18,14 +19,16 @@ PROBES = {"/healthz", "/readyz"}
 
 
 def _lines(path: Path, label: str, *, private: bool) -> list[str]:
+    """Non-comment lines of a file. ``private`` refuses a file other users can read; group access is
+    allowed because Kubernetes (fsGroup) and ECS volumes grant the container's group."""
     try:
         info = os.stat(path)
     except OSError as error:
         raise ValueError(f"{label} file is missing or unreadable: {path}") from error
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"{label} must be a regular file: {path}")
-    if private and info.st_mode & 0o077:
-        raise ValueError(f"{label} file must not be readable by group or other (chmod 600): {path}")
+    if private and info.st_mode & 0o007:
+        raise ValueError(f"{label} file must not be accessible to other users (chmod 600 or 640): {path}")
     values = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -43,8 +46,9 @@ def _header_name(name: str) -> str:
 class Authenticator:
     """Bearer tokens read from private files, or a subject header set by a trusted reverse proxy."""
 
-    def __init__(self, bearer_token_files=(), proxy_header: str | None = None, proxy_allowed_file=None):
-        if bearer_token_files and proxy_header is not None:
+    def __init__(self, bearer_token_files=(), proxy_header: str | None = None, proxy_allowed_file=None,
+                 bearer_token_envs=(), environ=None):
+        if (bearer_token_files or bearer_token_envs) and proxy_header is not None:
             raise ValueError("Choose either bearer tokens or a proxy authentication header, not both")
         self.tokens: tuple[bytes, ...] = ()
         self.proxy_header = None if proxy_header is None else _header_name(proxy_header)
@@ -56,6 +60,15 @@ class Authenticator:
                 raise ValueError(f"Bearer token file holds no tokens: {path}")
             if any(len(token) < MIN_TOKEN_CHARS for token in found):
                 raise ValueError(f"Bearer tokens must be at least {MIN_TOKEN_CHARS} characters: {path}")
+            tokens.extend(token.encode("utf-8") for token in found)
+        environ = os.environ if environ is None else environ
+        for name in bearer_token_envs:
+            # An orchestrator secret injected as an environment variable (ECS ``secrets``, a Kubernetes ``secretKeyRef``).
+            found = [part for part in re.split(r"[\s,]+", environ.get(name, "")) if part]
+            if not found:
+                raise ValueError(f"Environment variable {name} holds no bearer tokens")
+            if any(len(token) < MIN_TOKEN_CHARS for token in found):
+                raise ValueError(f"Bearer tokens must be at least {MIN_TOKEN_CHARS} characters: ${name}")
             tokens.extend(token.encode("utf-8") for token in found)
         self.tokens = tuple(tokens)
         if proxy_allowed_file is not None:
@@ -100,7 +113,7 @@ def check_bind(host: str, auth: Authenticator, *, insecure_no_auth: bool = False
     if auth.enabled:
         return host
     if not insecure_no_auth:
-        raise ValueError("Remote transport requires authentication: set --bearer-token-file or "
+        raise ValueError("Remote transport requires authentication: set --bearer-token-file, --bearer-token-env or "
                          "--proxy-auth-header (or --insecure-no-auth on loopback for local tests)")
     if not loopback:
         raise ValueError("--insecure-no-auth is allowed only on a loopback --host; "
@@ -153,8 +166,11 @@ def add_options(parser):
     group.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback)")
     group.add_argument("--port", type=int, default=8080)
     group.add_argument("--bearer-token-file", type=Path, action="append", default=[],
-                       help="Private (0600) file of accepted bearer tokens, one per line (repeatable; "
-                            "list two tokens to rotate)")
+                       help="File of accepted bearer tokens, one per line, not accessible to other users "
+                            "(repeatable; list two tokens to rotate)")
+    group.add_argument("--bearer-token-env", action="append", default=[], metavar="NAME",
+                       help="Name of an environment variable holding accepted bearer tokens, whitespace or "
+                            "comma separated (for orchestrator-injected secrets; repeatable)")
     group.add_argument("--proxy-auth-header", default=None,
                        help="Trust this header, set by a reverse proxy that does the OIDC login and is the only "
                             "route to this port, as the caller's identity")
@@ -165,7 +181,7 @@ def add_options(parser):
     return parser
 
 
-REMOTE_KEYS = ("transport", "host", "port", "bearer_token_file", "proxy_auth_header",
+REMOTE_KEYS = ("transport", "host", "port", "bearer_token_file", "bearer_token_env", "proxy_auth_header",
                "proxy_allowed_subjects_file", "insecure_no_auth")
 
 
@@ -177,13 +193,14 @@ def split_options(values: dict) -> tuple[dict, dict]:
 
 def authenticator(remote: dict) -> Authenticator:
     if remote["transport"] == "stdio":
-        defaults = {"host": "127.0.0.1", "port": 8080, "bearer_token_file": [], "proxy_auth_header": None,
+        defaults = {"host": "127.0.0.1", "port": 8080, "bearer_token_file": [], "bearer_token_env": [],
+                    "proxy_auth_header": None,
                     "proxy_allowed_subjects_file": None, "insecure_no_auth": False}
         if any(remote[key] != value for key, value in defaults.items()):
             raise ValueError("--host, --port and the authentication options need --transport streamable-http")
         return Authenticator()
     check_port(remote["port"])
     auth = Authenticator(remote["bearer_token_file"], remote["proxy_auth_header"],
-                         remote["proxy_allowed_subjects_file"])
+                         remote["proxy_allowed_subjects_file"], remote["bearer_token_env"])
     check_bind(remote["host"], auth, insecure_no_auth=remote["insecure_no_auth"])
     return auth

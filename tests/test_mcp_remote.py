@@ -92,7 +92,8 @@ class Gate(unittest.TestCase):
 
     def test_token_files_must_be_private_and_strong(self):
         for text, mode, message in (
-            (TOKEN, 0o644, "group or other"),
+            (TOKEN, 0o644, "other users"),
+            (TOKEN, 0o604, "other users"),
             ("short", 0o600, "at least 32"),
             ("# only a comment\n", 0o600, "no tokens"),
         ):
@@ -102,6 +103,23 @@ class Gate(unittest.TestCase):
                     remote.Authenticator(bearer_token_files=(path,))
         with self.assertRaisesRegex(ValueError, "missing|regular"):
             remote.Authenticator(bearer_token_files=(Path(self.directory.name) / "absent",))
+
+    def test_group_readable_token_files_are_allowed_for_orchestrator_mounts(self):
+        path = private_file(self.directory.name, "mounted", TOKEN, 0o640)
+        gate = remote.Gate(ok_app, remote.Authenticator(bearer_token_files=(path,)))
+        self.assertEqual(call(gate, headers=[("authorization", "Bearer " + TOKEN)])[0], 200)
+
+    def test_tokens_from_environment_variables(self):
+        auth = remote.Authenticator(bearer_token_envs=("A", "B"), environ={"A": TOKEN, "B": f"{OTHER}, {TOKEN}x"})
+        gate = remote.Gate(ok_app, auth)
+        for good in (TOKEN, OTHER, TOKEN + "x"):
+            self.assertEqual(call(gate, headers=[("authorization", "Bearer " + good)])[0], 200)
+        self.assertEqual(call(gate, headers=[("authorization", "Bearer nope")])[0], 401)
+        for environ, message in (({}, "holds no bearer"), ({"A": "short"}, "at least 32")):
+            with self.assertRaisesRegex(ValueError, message):
+                remote.Authenticator(bearer_token_envs=("A",), environ=environ)
+        with self.assertRaisesRegex(ValueError, "either"):
+            remote.Authenticator(bearer_token_envs=("A",), proxy_header="X-User", environ={"A": TOKEN})
 
     def test_bearer_and_proxy_header_cannot_be_combined(self):
         path = private_file(self.directory.name, "tokens", TOKEN)

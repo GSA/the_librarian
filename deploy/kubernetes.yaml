@@ -1,0 +1,114 @@
+# Kubernetes: one ReadWriteMany volume for the instance (the intake CronJob writes, the MCP Deployment reads) and
+# the Collector's handoff volume mounted read-only. Replace the image names and storage classes. Secrets and the
+# config ConfigMap are created separately (kubectl create secret/configmap ...); no deployment data is in this file.
+#
+#   librarian-config   ConfigMap: *.local.json files (policy, selection, standing policy)
+#   librarian-models   Secret: key models.json
+#   librarian-mcp      Secret: key token (at least 32 characters)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: librarian-data}
+spec:
+  accessModes: [ReadWriteMany]       # NFS-class storage (EFS, Filestore, Azure Files)
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: intake-handoff}      # shared with the Collector, which writes it
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: librarian-bootstrap}
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: bootstrap
+          image: librarian-worker:latest
+          args: ["bootstrap"]
+          securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/librarian}
+            - {name: config, mountPath: /etc/librarian, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: librarian-data}}
+        - {name: config, configMap: {name: librarian-config}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: librarian-intake}
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid          # one writer; the worker also holds a lock and exits 75 if it loses
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+          containers:
+            - name: intake
+              image: librarian-worker:latest
+              args: ["intake"]
+              env:
+                - {name: LIBRARIAN_PROFILE, value: "CHANGE-ME"}
+                - {name: LIBRARIAN_ACTOR, value: "librarian-intake"}
+                - {name: LIBRARIAN_MODEL, value: "CHANGE-ME"}
+                - {name: LIBRARIAN_CONTEXT, value: "CHANGE-ME"}
+                - {name: LIBRARIAN_MODELS_CONFIG, value: /run/secrets/librarian/models.json}
+              securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: data, mountPath: /var/lib/librarian}
+                - {name: handoff, mountPath: /mnt/intake-handoff, readOnly: true}
+                - {name: models, mountPath: /run/secrets/librarian, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: data, persistentVolumeClaim: {claimName: librarian-data}}
+            - {name: handoff, persistentVolumeClaim: {claimName: intake-handoff, readOnly: true}}
+            - {name: models, secret: {secretName: librarian-models}}
+            - {name: tmp, emptyDir: {}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: librarian-mcp}
+spec:
+  replicas: 2                        # stateless HTTP: no session affinity needed
+  selector: {matchLabels: {app: librarian-mcp}}
+  template:
+    metadata: {labels: {app: librarian-mcp}}
+    spec:
+      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true}
+      containers:
+        - name: mcp
+          image: librarian-reader:latest
+          args: ["mcp"]
+          ports: [{containerPort: 8080}]
+          env:
+            - name: LIBRARIAN_TOKEN
+              valueFrom: {secretKeyRef: {name: librarian-mcp, key: token}}
+            - {name: LIBRARIAN_MCP_TOKEN_ENVS, value: LIBRARIAN_TOKEN}
+          securityContext: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 20}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}, periodSeconds: 10}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/librarian, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: librarian-data, readOnly: true}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: librarian-mcp}
+spec:
+  selector: {app: librarian-mcp}
+  ports: [{port: 80, targetPort: 8080}]

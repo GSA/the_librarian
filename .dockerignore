@@ -1,0 +1,20 @@
+# Only the release allowlist (tools.package) is copied into the image; this keeps the build context small
+# and keeps local data, credentials and instance state out of it.
+.git
+.github/*
+!.github/scripts
+.venv
+.local
+.env
+.env.*
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+**/*.sqlite3*
+**/*.local.json
+documents
+sources
+data
+human-dropbox
+build
+dist

@@ -1,0 +1,70 @@
+# Local Docker Compose: the Librarian worker and reader beside the Collector, sharing one handoff volume.
+#
+#   docker compose -f deploy/compose.yaml run --rm librarian-bootstrap      # once per volume
+#   docker compose -f deploy/compose.yaml run --rm librarian-intake         # each cohort refresh
+#   docker compose -f deploy/compose.yaml up -d librarian-mcp               # the remote reader
+#
+# Needs in ./local/ (not in Git): librarian-config/ (policy and selection *.local.json, standing-policy.local.json),
+# models.json (the model provider file), mcp-token (at least 32 characters). Set LIBRARIAN_PROFILE and the
+# intake variables in the environment or an env file; nothing deployment-specific is in this file.
+name: librarian
+
+x-librarian: &librarian
+  user: "10001:10001"          # the same numeric ids as the Collector image: shared volumes keep one owner
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp"]
+
+volumes:
+  librarian-data:               # /var/lib/librarian: the instance (stores, index, config), mode 0700
+  intake-handoff:               # written by the Collector (`collector export cohort-inbox`), read-only here
+
+services:
+  volume-owner:                 # a new named volume is root-owned: hand it to the container user once
+    image: busybox
+    profiles: ["setup"]
+    user: "0:0"
+    command: ["chown", "10001:10001", "/var/lib/librarian"]
+    volumes: ["librarian-data:/var/lib/librarian"]
+
+  librarian-bootstrap:
+    <<: *librarian
+    image: ${LIBRARIAN_WORKER_IMAGE:-librarian-worker}
+    command: ["bootstrap"]
+    volumes:
+      - librarian-data:/var/lib/librarian
+      - ./local/librarian-config:/etc/librarian:ro
+
+  librarian-intake:             # one-shot, single writer: run it from a scheduler, never twice at once
+    <<: *librarian
+    image: ${LIBRARIAN_WORKER_IMAGE:-librarian-worker}
+    command: ["intake"]
+    environment:
+      LIBRARIAN_PROFILE: ${LIBRARIAN_PROFILE:?name the profile whose cohort inbox to read}
+      LIBRARIAN_ACTOR: ${LIBRARIAN_ACTOR:?}
+      LIBRARIAN_MODEL: ${LIBRARIAN_MODEL:?}
+      LIBRARIAN_CONTEXT: ${LIBRARIAN_CONTEXT:?}
+      LIBRARIAN_MODELS_CONFIG: /run/secrets/models
+    secrets: [models]
+    volumes:
+      - librarian-data:/var/lib/librarian
+      - intake-handoff:/mnt/intake-handoff:ro
+
+  librarian-mcp:                # long-running, read-only reader
+    <<: *librarian
+    image: ${LIBRARIAN_READER_IMAGE:-librarian-reader}
+    command: ["mcp"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:8080"]   # put a TLS-terminating proxy in front before exposing it further
+    environment:
+      LIBRARIAN_MCP_TOKEN_FILES: /run/secrets/mcp-token
+    secrets: [mcp-token]
+    volumes:
+      - librarian-data:/var/lib/librarian:ro
+
+secrets:
+  models:
+    file: ./local/models.json
+  mcp-token:
+    file: ./local/mcp-token

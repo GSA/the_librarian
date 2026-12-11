@@ -245,6 +245,9 @@ class PackageTests(unittest.TestCase):
         ".kata.toml": "Kata project binding for this repository's own work tracking",
         ".github/": "hosting and CI configuration for this repository, not toolkit behavior",
         "ruff.toml": "repository lint configuration; no packaged code or test reads it",
+        "Containerfile": "builds the container image from the released toolkit; the image carries the kit, not this file",
+        ".dockerignore": "keeps local data out of the image build context",
+        "deploy/": "example Compose, Kubernetes and ECS definitions for the image; they hold no toolkit code",
     }
 
     def test_manifest_covers_every_tracked_file(self):

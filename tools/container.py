@@ -256,6 +256,8 @@ def serve_arguments(root: Path, args, extra) -> list[str]:
             "--host", args.host, "--port", str(args.port)]
     for name in environment_list(os.environ.get("LIBRARIAN_MCP_TOKEN_FILES")):
         argv += ["--bearer-token-file", name]
+    for name in environment_list(os.environ.get("LIBRARIAN_MCP_TOKEN_ENVS")):
+        argv += ["--bearer-token-env", name]
     header = os.environ.get("LIBRARIAN_MCP_PROXY_HEADER")
     if header:
         argv += ["--proxy-auth-header", header]
