@@ -92,8 +92,11 @@ class Snapshot:
 
     def query(self, *, receipt_id=None, source_id=None, outcome=None, content=None,
               unit=None, scope=None, origin=None, include_history=False, limit=10,
-              after=0, expected_state=None, max_chars=60000):
+              after=0, expected_state=None, max_chars=60000, within_receipts=None):
         """AND exact filters; scope is literal casefold substring, never inferred content.
+
+        ``within_receipts`` keeps only events of those receipts, so every count excludes the rest;
+        the reported state then carries only its token, because its counts describe the whole store.
 
         Sequences are store positions, not result offsets. total_matching includes
         matches before the cursor. A continuation must pin this snapshot's state.
@@ -138,6 +141,7 @@ class Snapshot:
                        content=content, unit=unit, scope=scope, origin=origin,
                        include_history=include_history, limit=limit, after=after,
                        expected_state=expected_state, max_chars=max_chars)
+        allowed = None if within_receipts is None else set(within_receipts)
         matches = []
         for sequence, event in enumerate(self.events, 1):
             if not include_history and event["event_id"] in self.successors:
@@ -150,6 +154,8 @@ class Snapshot:
                     or scope is not None and scope.casefold() not in event["scope"]["description"].casefold()
                     or origin is not None and event["provenance"]["origin"] != origin):
                 continue
+            if within_receipts is not None and event["source"]["receipt_id"] not in allowed:
+                continue
             matches.append((sequence, event))
         remaining = [(sequence, event) for sequence, event in matches if sequence > after]
         selected = remaining[:limit]
@@ -158,7 +164,9 @@ class Snapshot:
             "contract_version": 1, "audience": settings["audience"],
             "authority": event_history.AUTHORITY, "notice": NOTICE,
             "handling": settings["handling"], "generated_at": store.now(),
-            "state": deepcopy(self.state), "filters": filters,
+            "state": (deepcopy(self.state) if allowed is None else
+                      {"state_token": self.state["state_token"], "scope": "published-selection"}),
+            "filters": filters,
             "records": [{"sequence": sequence, "event": deepcopy(event),
                          "superseded_by": self.successors.get(event["event_id"])}
                         for sequence, event in selected],
