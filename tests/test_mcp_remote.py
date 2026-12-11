@@ -167,7 +167,8 @@ def fetch(url, headers=None):
         with urllib.request.urlopen(request, timeout=10) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        with error:  # an unclosed HTTPError is a ResourceWarning, which CI treats as a failure
+            return error.code, error.read()
 
 
 class LiveServer(unittest.IsolatedAsyncioTestCase):

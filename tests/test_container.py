@@ -132,8 +132,8 @@ class Workers(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = json.loads(result.stdout)["steps"]
         self.assertEqual([(s["step"], s["exit"]) for s in steps], [("integrity-audit", 0), ("store-audit", 0)])
-        for name in ("catalog", "review-events"):
-            self.assertTrue(next(self.root.glob(f".local/{name}/.local/read-validation.json")).is_file())
+        # The catalog's receipt is written on every SQLite build; the review-event receipt needs sqlite_dbpage.
+        self.assertTrue((self.root / ".local/catalog/.local/read-validation.json").is_file())
 
     def test_a_second_worker_is_refused_while_the_first_runs(self):
         descriptor = container.worker_lock(self.root)
