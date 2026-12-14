@@ -127,7 +127,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     await session.initialize()
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings"})
+                                     {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "learnings"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
@@ -352,6 +352,25 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(requests[1]["packet"]["pieces"])
                     res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "ABC"})
                     self.assertTrue(res.is_error)
+                    # Kata rv07: outline and paged get through the adapter, with budget refusals.
+                    res = await session.call_tool("outline", {"locator": "documents/custom.md"})
+                    outline = json.loads(res.content[0].text)
+                    self.assertEqual([(item["title"], item["depth"]) for item in outline["sections"]],
+                                     [("documents/custom.md", 0), ("Custom", 1)])
+                    res = await session.call_tool("outline", {"locator": "documents/custom.md",
+                                                              "max_output_chars": 100})
+                    self.assertTrue(res.is_error)
+                    self.assertIn("Complete serialized output requires", res.content[0].text)
+                    res = await session.call_tool("get", {"locator": hit, "offset": 0, "max_chars": 80})
+                    page = json.loads(res.content[0].text)
+                    self.assertEqual((page["page"]["offset"], page["page"]["complete"]), (0, True))
+                    res = await session.call_tool("get", {"locator": hit, "offset": 3})
+                    self.assertTrue(res.is_error)
+                    self.assertIn("line boundary", res.content[0].text)
+                    res = await session.call_tool("get", {"locator": hit, "offset": -1})
+                    self.assertTrue(res.is_error)
+                    res = await session.call_tool("outline", {"locator": "documents/missing.md"})
+                    self.assertTrue(res.is_error)
 
 
 class MCPSupersession(unittest.IsolatedAsyncioTestCase):
@@ -561,6 +580,24 @@ class MCPSupersession(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reqs[1]["packet"]["anchor_present"], False)
                     self.assertEqual(reqs[1]["packet"]["replacement_locator"], v3_entry["rendition"])
                     self.assertTrue(reqs[2]["packet"]["pieces"])
+
+                    # 5b. Kata rv07: outline reports superseded receipts without text, never old headings,
+                    # and a paged read of a superseded locator is superseded too; outline of v3 works.
+                    res_outline = await session.call_tool("outline", {"locator": v1_sec})
+                    self.assertFalse(res_outline.is_error, res_outline)
+                    superseded_outline = json.loads(res_outline.content[0].text)
+                    self.assertEqual((superseded_outline["command"], superseded_outline["status"]),
+                                     ("outline", "superseded"))
+                    self.assertEqual(superseded_outline["replacement_locator"], v3_entry["rendition"] + "#heading-1")
+                    self.assertNotIn("sections", superseded_outline)
+                    self.assertNotIn("secret-old-v1-body", res_outline.content[0].text)
+                    res_paged = await session.call_tool("get", {"locator": v1_sec, "offset": 0})
+                    self.assertEqual(json.loads(res_paged.content[0].text)["status"], "superseded")
+                    res_current = await session.call_tool("outline", {"locator": v3_entry["rendition"]})
+                    current = json.loads(res_current.content[0].text)
+                    self.assertNotIn("status", current)
+                    self.assertEqual([item["title"] for item in current["sections"]], ["Ticket"])
+                    self.assertEqual(current["sections"][0]["locator"], v3_entry["rendition"] + "#heading-1")
 
                     # 6. Boundary checks (#azg7): revoked, rejected, and unknown receipts fail with
                     # Locator not indexed and leak zero metadata; unknown anchor on active v3 also fails.

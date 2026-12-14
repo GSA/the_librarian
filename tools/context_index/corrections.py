@@ -167,6 +167,49 @@ def annotate_pieces(connection, pieces, placements):
             _mark(piece, found)
 
 
+def claim_lines(claim, lines, first):
+    """Spans ``[(first, last)]`` of the physical lines each whitespace-collapsed ``claim`` occurrence
+    touches in ``lines`` (the first being line number ``first``). ``claim`` is already collapsed."""
+    tokens, offset, words = [], 0, []
+    for number, line in enumerate(lines, first):
+        for word in line.split():
+            tokens.append((offset, offset + len(word), number))
+            words.append(word)
+            offset += len(word) + 1
+    collapsed, spans, at = " ".join(words), [], 0
+    while claim and (at := collapsed.find(claim, at)) != -1:
+        touched = [number for start, stop, number in tokens if start < at + len(claim) and stop > at]
+        spans.append((touched[0], touched[-1]))
+        at += 1
+    return spans
+
+
+def annotate_excerpts(excerpts, placements):
+    """Show corrections on the excerpts of a section read in parts (pages).
+
+    Each excerpt is ``(piece, whole)``: the lines of the section actually returned and the complete
+    section it was cut from (``path``, ``line_start``, ``line_end``, ``text``, and ``lines`` when its
+    line numbers are physical). A claim is matched against the whole section, then shown on every
+    excerpt whose lines the claim touches, so a claim cut by a page boundary marks both pages. A
+    claim whose lines cannot be placed (drifted away, or a record without physical lines) marks every
+    excerpt of the section."""
+    if not placements:
+        return
+    for piece, whole in excerpts:
+        found = []
+        for placement in placements:
+            if not _applies(placement, whole["path"], whole["line_start"], whole["line_end"], whole["text"]):
+                continue
+            spans = None
+            if whole.get("lines") is not None and piece["line_start"] is not None:
+                spans = claim_lines(placement["claim"], whole["lines"], whole["line_start"])
+            if not spans or any(first <= piece["line_end"] and piece["line_start"] <= last
+                                for first, last in spans):
+                found.append(placement)
+        if found:
+            _mark(piece, found)
+
+
 def sections(connection, placements):
     """``{section id: [placement]}`` for the search entries a placement applies to. Search indexes a
     section's lead text, so a claim matches there; a section whose claim drifted flags itself only."""

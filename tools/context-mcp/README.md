@@ -70,6 +70,34 @@ documents; a superseded receipt still returns `status: "superseded"`. Omitting t
 unchanged. The CLI takes `get --expected-source-hash=HASH` and repeated
 `get-many --expected-source-hash=LOCATOR=HASH`.
 
+## Section outline and paged reads
+
+`outline(locator)` lists the headings under a document path or one section, with no source text. Each
+entry has `locator` (read it with `get`), `title`, `kind`, `depth` (0 is the requested locator),
+`parent_locator`, `line_start`/`line_end`, `characters` (the section's complete text, with its
+subsections) and `own_characters` (its lead-in before the first subsection). The response carries the
+document `source_hash`. A rendition (extracted document) lists its heading spans at depth 0. A locator of
+a superseded receipt returns `status: "superseded"` with `replacement_locator`, and no headings. The CLI
+is `outline LOCATOR [--max-output-chars N]`; a result over the budget is refused, never truncated.
+
+`get` takes an optional `offset` to read a section that does not fit `max_chars` in pages. Start at 0 and
+pass each response's `page.next_offset` until `page.complete` is `true`. A page holds whole physical lines
+of the requested text, starting at `offset`, plus every piece of required context (document introduction,
+ancestor lead-ins, table headers, configured context, and the reference-link definitions that page's own
+text needs), all within `max_chars`. Context repeats on each page; it is never shared or cut. `page` gives
+`offset`, `next_offset` (`null` on the last page), `complete`, `total_characters` (the whole requested
+text), `characters` (this page's text) and `context_characters`. Concatenating the `selected-section`
+pieces of every page reproduces the section exactly; each piece's `line_start`/`line_end` locate its lines.
+
+Each page carries its own pieces' confidence and claim corrections. A correction marks the page whose lines
+hold its claim, and both pages when a page boundary cuts the claim; a drifted correction marks every page.
+`max_chars` and `max_output_chars` still refuse rather than truncate: a budget too small for the context
+plus one line fails with the characters needed. An `offset` that is not a `next_offset` a previous page
+returned (not on a line boundary, or past the end) is refused. Without `offset`, `get` is unchanged.
+Pass `expected_source_hash` on every page: a document edited between pages returns `status: "stale"`
+instead of mixed text, and a superseded locator still returns `status: "superseded"`. `get_many` does not
+page.
+
 ## Full-text audit log
 
 `--audit-log [PATH] --agent-label LABEL` opts into a full-text audit of every
@@ -112,7 +140,7 @@ observed only as a bare count; no locator is recorded, so the log cannot say
 which records were read and is not a basis for pruning selection. No
 search-to-read ratio is reported, because that number cannot distinguish an
 unconvincing search excerpt from a question the search result already answered.
-`status`, `catalog` and `review-events` write nothing. Query text, locators,
+`status`, `outline`, `catalog` and `review-events` write nothing. Query text, locators,
 excerpts, prompts and model output are not representable in a record, so they
 cannot be written. A logging failure refuses the result rather than returning
 it silently.

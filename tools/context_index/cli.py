@@ -15,7 +15,7 @@ from tools.context_index.context_index import (
 )
 from tools.context_index import corrections, flags as integrity_flags
 from tools.context_index.packets import (
-    compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
+    compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
 )
 
@@ -42,9 +42,17 @@ def arguments(argv=None):
                      help="Compact shares document metadata and omits only the navigation inventory")
     get.add_argument("--max-output-chars", type=int,
                      help="Limit the complete serialized get response, including its final newline")
+    get.add_argument("--offset", type=int,
+                     help="Read one page of the requested text, starting at this character offset (0 for the "
+                          "first page; then each page's page.next_offset). --max-chars bounds each page "
+                          "including its required context; page.complete says when the text is finished")
     get.add_argument("--expected-source-hash",
                      help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
                           "status stale with the current hash and no text")
+    heads = commands.add_parser("outline", help="List the headings under a document or section with locators and sizes")
+    heads.add_argument("locator")
+    heads.add_argument("--max-output-chars", type=int,
+                       help="Limit the complete serialized outline, including its final newline")
     many = commands.add_parser("get-many", help="Retrieve 1..10 complete packets sharing exact source spans")
     many.add_argument("locators", nargs="*")
     many.add_argument("--max-chars", type=int, default=30000,
@@ -209,9 +217,11 @@ def main(argv=None):
                                 low_confidence=args.low_confidence)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash)
+                                expected_source_hash=args.expected_source_hash, offset=args.offset)
                 if args.format == "compact":
                     result = compact_packet(result)
+            elif args.command == "outline":
+                result = outline(connection, args.locator, root=root)
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
                                      format_=args.format, root=root, expected_source_hashes=pins)
@@ -221,7 +231,7 @@ def main(argv=None):
                 fail("Index became stale during read; run build. " + "; ".join(reasons))
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
-            max_output_chars=args.max_output_chars if args.command in ("get", "get-many") else None,
+            max_output_chars=args.max_output_chars if args.command in ("get", "get-many", "outline") else None,
         ))
         return 0
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:

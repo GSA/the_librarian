@@ -1,5 +1,6 @@
 """Packet assembly and rendering: exact indexed text with its required context, never truncated."""
 
+from bisect import bisect_left, bisect_right
 from collections import deque
 import json
 from pathlib import PurePosixPath
@@ -159,10 +160,11 @@ def _documents(connection):
     return docs, dict(connection.execute("SELECT path,payload FROM rendition_documents"))
 
 
-def _collect(connection, config, targets, docs, rendition_metadata, root, *, max_chars=None):
+def _collect(connection, config, targets, docs, rendition_metadata, root, *, max_chars=None, select=None):
     """The pieces that answer ``targets``: their text and every required context piece, deduplicated.
 
-    With ``max_chars`` the walk stops as soon as the pieces exceed it (get-many's fail-fast)."""
+    With ``max_chars`` the walk stops as soon as the pieces exceed it (get-many's fail-fast). ``select``
+    (see ``_add_context``) narrows the requested sections to the excerpts a page returns."""
     pieces = {}
     assembled_chars = 0
 
@@ -182,7 +184,7 @@ def _collect(connection, config, targets, docs, rendition_metadata, root, *, max
         pieces[key] = _piece(connection, docs, rendition_metadata, row, start, end, text, reason,
                              source_locator)
 
-    _add_context(connection, config, targets, docs, add_piece, root)
+    _add_context(connection, config, targets, docs, add_piece, root, select)
     # Definitions elsewhere in a document are required to interpret reference-style links.
     for piece in _markdown_pieces(list(pieces.values()), rendition_metadata):
         definitions = json.loads(docs[piece["path"]]["reference_definitions"])
@@ -195,13 +197,19 @@ def _collect(connection, config, targets, docs, rendition_metadata, root, *, max
 
 
 def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
-           expected_source_hash=None):
+           expected_source_hash=None, offset=None):
     """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
 
     ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
-    a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned."""
+    a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned.
+
+    ``offset`` (a character offset into the requested text, from a previous page's ``next_offset``)
+    returns one page of it: as many whole lines as fit ``max_chars`` together with all their required
+    context, and a ``page`` block saying whether the text is complete."""
     if max_chars < 1:
         fail("--max-chars must be a positive integer")
+    if offset is not None and (type(offset) is not int or offset < 0):
+        fail("--offset must be a non-negative integer")
     if expected_source_hash is not None:
         validate_source_hash(expected_source_hash)
     requested = canonical_locator(locator, root)
@@ -216,30 +224,176 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         if stale is not None:
             return stale
     docs, rendition_metadata = _documents(connection)
-    pieces = _collect(connection, config, whole or [requested], docs, rendition_metadata, root,
-                      max_chars=max_chars if fail_fast else None)
+    page = excerpts = None
+    if offset is None:
+        pieces = _collect(connection, config, whole or [requested], docs, rendition_metadata, root,
+                          max_chars=max_chars if fail_fast else None)
+    else:
+        pieces, page, excerpts = _page(connection, config, whole or [requested], docs, rendition_metadata,
+                                       root, offset, max_chars)
     required = sum(len(piece["text"]) for piece in pieces)
     links = _outbound_links(connection, pieces, docs, rendition_metadata)
     if required > max_chars:
         fail(
             f"Complete packet requires {required} characters; --max-chars is {max_chars}. "
-            f"Increase --max-chars to at least {required}, or select a narrower locator. "
+            f"Increase --max-chars to at least {required}, or select a narrower locator"
+            + ("" if fail_fast else ", or read it in pages with --offset") + ". "
             "No required context has been truncated."
         )
     if claims is _LOAD:
         claims = corrections.load(root)
-    corrections.annotate_pieces(connection, pieces, corrections.place(connection, claims))
+    placements = corrections.place(connection, claims)
+    if excerpts is None:
+        corrections.annotate_pieces(connection, pieces, placements)
+    else:
+        marked = {id(piece) for piece, _ in excerpts}
+        corrections.annotate_pieces(connection, [p for p in pieces if id(p) not in marked], placements)
+        corrections.annotate_excerpts(excerpts, placements)
     result = envelope(
         root=root, command="get", requested_locator=requested, locator=requested if whole else selected["locator"],
         caveat="Exact source text with inherited/configured context, not a synthesized or verified answer.",
         characters=required, confidence=confidence.summary(piece["confidence"] for piece in pieces),
         pieces=pieces, outbound_links=links,
     )
+    if page is not None:
+        result["page"] = {**page, "characters": required - page["context_characters"]}
     selected_renditions = {piece["path"] for piece in pieces} & rendition_metadata.keys()
     if selected_renditions:
         result["renditions"] = {path: json.loads(rendition_metadata[path])
                                 for path in sorted(selected_renditions)}
     return result
+
+
+def outline(connection, locator, *, root=None):
+    """The headings under ``locator`` (a document path or one section), each with its locator and size.
+
+    Sizes are characters of the exact text ``get`` returns for that locator (``characters``, with its
+    subsections) and of its own lead-in before the first subsection (``own_characters``). A Markdown
+    document lists its headings; a rendition lists its heading spans (no nesting: each runs to the next
+    heading of any level). A locator whose receipt was superseded returns that status, without text."""
+    requested = canonical_locator(locator, root)
+    unresolved = _unresolved(connection, requested, None, root, command="outline")
+    if unresolved is not None:
+        return unresolved
+    docs, rendition_metadata = _documents(connection)
+    if requested in rendition_metadata:
+        # A rendition has no document-level section: list its heading spans.
+        path, title = requested, requested
+        rows = connection.execute(
+            "SELECT * FROM sections WHERE path=? AND kind='rendition-heading' ORDER BY line_start,id",
+            (path,)).fetchall()
+        ranks = {item["id"]: 0 for item in rows}
+    else:
+        row = get_section(connection, requested, root)
+        path, title = row["path"], row["title"]
+        rows = connection.execute(
+            "WITH RECURSIVE tree(id, depth) AS (SELECT id, 0 FROM sections WHERE id=? UNION ALL "
+            "SELECT s.id, tree.depth + 1 FROM sections s JOIN tree ON s.parent_id=tree.id "
+            "WHERE s.kind IN ('document','heading')) "
+            "SELECT s.*, tree.depth AS depth FROM tree JOIN sections s ON s.id=tree.id ORDER BY s.id",
+            (row["id"],)).fetchall()
+        ranks = {item["id"]: item["depth"] for item in rows}
+    locators = {item["id"]: item["locator"] for item in rows}
+    label = json.loads(docs[path]["confidence"])
+    return envelope(
+        root=root, command="outline", requested_locator=requested, path=path,
+        source_hash=docs[path]["hash"], title=title, confidence=confidence.summary([label]),
+        caveat="Headings and sizes of exact indexed text; read a heading's locator with get. Sizes count "
+               "the section's own text, not the context get adds to it.",
+        section_count=len(rows),
+        sections=[{"locator": item["locator"], "title": item["title"], "kind": item["kind"],
+                   "depth": ranks[item["id"]], "parent_locator": locators.get(item["parent_id"]),
+                   "line_start": item["line_start"], "line_end": item["line_end"],
+                   "characters": len(item["text"]), "own_characters": len(item["lead_text"])}
+                  for item in rows],
+    )
+
+
+def _lines(row, rendition_metadata):
+    """The physical lines of a section's text, as the index numbered them. A rendition's lines are the
+    extraction JSON's own (LF only: a JSON string may hold characters ``str.splitlines`` also splits on).
+    A Docling record is one JSON object with no line numbers, so it is a single unit."""
+    text = row["text"]
+    metadata = rendition_metadata.get(row["path"])
+    if metadata is None:
+        return text.splitlines(keepends=True)
+    if json.loads(metadata)["format"] == "docling":
+        return [text]
+    parts = text.split("\n")
+    return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def _page(connection, config, targets, docs, rendition_metadata, root, offset, max_chars):
+    """One page of the requested text: ``(pieces, page, excerpts)``.
+
+    The requested text is the requested sections' physical lines in order. A page is the longest run
+    of whole lines starting at ``offset`` whose text and complete required context fit ``max_chars``.
+    Context (document introduction, ancestor lead-ins, table headers, configured context, and the link
+    definitions the page's own text needs) is fitted per page: never shared between pages, never cut.
+    ``excerpts`` pairs each returned part of a requested section with the whole section it came from."""
+    rows = [get_section(connection, target, root) for target in targets]
+    units = [(number, index, text) for number, row in enumerate(rows)
+             for index, text in enumerate(_lines(row, rendition_metadata))]
+    starts = [0]
+    for _, _, text in units:
+        starts.append(starts[-1] + len(text))
+    total = starts[-1]
+    if offset > total or (offset == total and total):
+        fail(f"--offset {offset} is beyond the end of the requested text ({total} characters)")
+    first = bisect_left(starts, offset)
+    if starts[first] != offset:
+        fail(f"--offset {offset} is not on a line boundary; use a next_offset a previous page returned")
+
+    def build(count):
+        taken = {}
+        for number, index, text in units[first:first + count]:
+            taken.setdefault(number, [index, []])[1].append(text)
+
+        def select(row):
+            number = next((n for n, candidate in enumerate(rows) if candidate["id"] == row["id"]), None)
+            if number not in taken:
+                return []
+            index, texts = taken[number]
+            if index == 0 and len(texts) == sum(1 for unit in units if unit[0] == number):
+                return [(row["line_start"], row["line_end"], "".join(texts))]
+            return [(row["line_start"] + index, row["line_start"] + index + len(texts) - 1, "".join(texts))]
+
+        pieces = _collect(connection, config, [rows[number]["locator"] for number in taken], docs,
+                          rendition_metadata, root, select=select)
+        return pieces, sum(len(piece["text"]) for piece in pieces)
+
+    count = len(units) - first
+    pieces, required = build(count)
+    if required > max_chars:
+        # The text alone bounds the page; required context only grows with the lines taken.
+        fit = bisect_right(starts, offset + max_chars) - 1 - first
+        smallest = build(1)[1]
+        if fit < 1 or smallest > max_chars:
+            fail(f"One page needs at least {smallest} characters (its required context and one line of "
+                 f"the requested text); --max-chars is {max_chars}. Increase --max-chars to at least "
+                 f"{smallest}, or select a narrower locator. No required context has been truncated.")
+        low, high = 1, min(fit, count - 1)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if build(middle)[1] <= max_chars:
+                low = middle
+            else:
+                high = middle - 1
+        count = low
+        pieces, required = build(count)
+    excerpt_chars = starts[first + count] - starts[first]
+    excerpts = []
+    for piece in pieces:
+        if "selected-section" not in piece["reasons"]:
+            continue
+        row = next(row for row in rows if row["locator"] == piece["locator"])
+        excerpts.append((piece, {"path": row["path"], "line_start": row["line_start"],
+                                 "line_end": row["line_end"], "text": row["text"],
+                                 "lines": _lines(row, rendition_metadata)}))
+    done = first + count == len(units)
+    page = {"offset": offset, "next_offset": None if done else starts[first + count], "complete": done,
+            "total_characters": total, "context_characters": required - excerpt_chars}
+    return pieces, page, excerpts
 
 
 def _piece(connection, docs, rendition_metadata, row, start, end, text, reason, source_locator):
@@ -273,8 +427,11 @@ def _document_locators(connection, requested):
         "SELECT locator FROM sections WHERE path=? AND kind!='rendition-heading' ORDER BY id", (requested,))]
 
 
-def _add_context(connection, config, targets, docs, add_piece, root):
-    """Add the requested sections, then every section their inherited and configured context requires."""
+def _add_context(connection, config, targets, docs, add_piece, root, select=None):
+    """Add the requested sections, then every section their inherited and configured context requires.
+
+    ``select(row)`` may return ``[(line_start, line_end, text)]`` to add in place of a requested
+    section's whole text (a page of it); ``None`` keeps the whole section."""
     document_context = {doc["path"]: doc["context"]
                         for doc in [*config["documents"], *config.get("renditions", [])]}
     rules, rule_sections = {}, {}
@@ -287,7 +444,10 @@ def _add_context(connection, config, targets, docs, add_piece, root):
     while queue:
         target, reason = queue.popleft()
         row = get_section(connection, target, root)
-        add_piece(row, row["line_start"], row["line_end"], row["text"], reason)
+        excerpts = select(row) if select is not None and reason == "selected-section" else None
+        for start, end, text in ([(row["line_start"], row["line_end"], row["text"])]
+                                 if excerpts is None else excerpts):
+            add_piece(row, start, end, text, reason)
         if row["id"] in seen:
             continue
         seen.add(row["id"])

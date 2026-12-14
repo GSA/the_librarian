@@ -453,6 +453,24 @@ restated here.
   unchanged (Kata 10ee).
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Section outline and complete-section paging (Kata rv07).** `outline LOCATOR` (MCP `outline`)
+  lists the headings under a document or section with locator, depth, parent, line range and sizes
+  (`characters` with subsections, `own_characters` for the lead-in), read from the index sections table,
+  so every listed locator resolves with `get`. A rendition lists its heading spans (depth 0). `get
+  --offset N` (MCP `offset`) returns one page: the longest run of whole physical lines of the requested
+  text from character offset `N` whose text plus its complete required context fits `--max-chars`
+  (found by binary search, since context only grows with the lines taken). The `page` block reports
+  `offset`, `next_offset`, `complete`, `total_characters`, `characters`, `context_characters`. Pages
+  reassemble the section exactly; context is fitted per page and never truncated, and a budget below
+  context plus one line, an offset not on a line boundary or past the end, and an over-budget output are
+  refused. Corrections are placed against the whole section and shown on each page whose lines hold the
+  claim's words, so a claim cut by a boundary marks both pages. A pin or superseded locator is resolved
+  before paging (same code as `get`), so a stale or superseded read returns its text-free status.
+  Omitting `offset` leaves `get` unchanged. Docling records are single units (no physical lines).
+  Evidence: `tests/test_paging.py` (`Outline`, `Paging`, `PagingCorrections`),
+  `tests/test_workspace.py::WorkspaceTests::test_markdown_rendition_pages_reassemble_exactly_and_outline_its_headings`,
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`,
+  `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
@@ -2110,7 +2128,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  seven read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  eight read-only tools (`status`, `search`, `get`, `get_many`, `outline`, `catalog`, `review_events`,
   `learnings`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
   `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
   store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,

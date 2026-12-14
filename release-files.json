@@ -33,6 +33,7 @@
   "tests/test_inline_data.py",
   "tests/test_review_parts.py",
   "tests/test_corrections.py",
+  "tests/test_paging.py",
   "tests/test_corrections_backups.py",
   "tests/test_learnings.py",
   "tests/test_learnings_mcp.py",
