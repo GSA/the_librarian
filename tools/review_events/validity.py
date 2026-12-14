@@ -70,7 +70,7 @@ DRAFT_FIELDS = ("kind", "receipt_id", "effective_from", "effective_to", "superse
 LIMITS = {"reason": 1000}
 MAX_SUCCESSORS = 16
 MAX_RECORDS = 100
-MIN_RECEIPT_CHARS = 4000  # a write receipt (identifiers and state, no submitted text) always fits
+MIN_RECEIPT_CHARS = 8000  # the bounded write receipt of a full batch (100 IDs, state, backup names) always fits
 ID = re.compile(r"val-[a-f0-9]{20}")
 RECEIPT = re.compile(r"D[1-9][0-9]*")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -505,6 +505,16 @@ def status(root):
 
 # ---------------------------------------------------------------------------------------------- command line
 
+def _write_receipt(result):
+    """The bounded write receipt: identifiers and state, never the submitted text or backup paths."""
+    keep = ("command", "idempotent", "store_id", "revision", "records", "declared_receipts", "state_token",
+            "validity_ids", "committed_revision")
+    value = {name: result[name] for name in keep if name in result}
+    if result.get("backup"):
+        value["backup_revision"] = result["backup"]["revision"]
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -578,7 +588,7 @@ def main(argv=None):
                            "reason": args.reason, "source_receipt_id": args.source_receipt}]
             else:
                 drafts = [{"kind": "clear", "receipt_id": args.receipt, "reason": args.reason}]
-            result = append(args.root, drafts, args.actor, args.request_id, args.expected_state)
+            result = _write_receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
         output = canonical({"notice": NOTICE, **result}) + "\n"
         require(len(output) <= args.max_chars, "Complete output exceeds budget; no fields were truncated")
         sys.stdout.write(output)

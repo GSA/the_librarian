@@ -149,28 +149,28 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         fail("--max-chars must be a positive integer")
     if expected_source_hash is not None:
         validate_source_hash(expected_source_hash)
+    if validity is None:  # a malformed as_of or an invalid store refuses before any early result
+        validity = document_validity.read(connection, root, as_of)
     requested = canonical_locator(locator, root)
     if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is None:
         superseded = superseded_packet(connection, requested, root=root)
         if superseded is not None:
-            return superseded
+            return validity.stamp(superseded)
         path = requested.partition("#")[0]
         if expected_source_hash is not None and connection.execute(
                 "SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is not None:
             # A pinned anchor the changed document no longer has: point at the whole document.
             stale = stale_packet(connection, requested, path, path, expected_source_hash, root=root)
             if stale is not None:
-                return stale
+                return validity.stamp(stale)
     whole = _document_locators(connection, requested)
     selected = get_section(connection, whole[0] if whole else requested, root)
     if expected_source_hash is not None:
         stale = stale_packet(connection, requested, requested if whole else selected["locator"],
                              selected["path"], expected_source_hash, root=root)
         if stale is not None:
-            return stale
+            return validity.stamp(stale)
     flagged = integrity_flags.load(connection)
-    if validity is None:
-        validity = document_validity.read(connection, root, as_of)
     docs = {row["path"]: {**row, "confidence": validity.label_text(
                 row["path"], flagged.label_text(row["path"], row["confidence"]))}
             for row in connection.execute(
@@ -374,6 +374,7 @@ def compact_packet(result):
             "full_request": {
                 "command": "get", "locator": result["requested_locator"],
                 "format": "full", "max_chars": result["characters"],
+                **({"as_of": result["as_of"]} if "as_of" in result else {}),
             },
         },
     }
@@ -424,7 +425,7 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
                 "status": original["status"],
                 "packet": {
                     **{key: value for key, value in projected.items()
-                       if key not in ("audience", "notice", "handling", "command")},
+                       if key not in ("audience", "notice", "handling", "command", "as_of")},
                 },
             })
             continue

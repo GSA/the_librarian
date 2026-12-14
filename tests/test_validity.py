@@ -450,3 +450,52 @@ class Stores(ValidityCase):
 def confidence_label(code):
     from tools.context_index import confidence
     return confidence.label([confidence.reason(code, [code])])
+
+
+class Review(ValidityCase):
+    def test_a_compact_get_keeps_as_of_in_its_full_request(self):
+        self.declare("req-1", effective_to="2025-01-31")
+        compact = packets.compact_packet(self.get(as_of="2025-02-01"))
+        self.assertEqual(compact["navigation"]["full_request"]["as_of"], "2025-02-01")
+        today = packets.compact_packet(self.get())
+        self.assertEqual(today["navigation"]["full_request"].get("as_of"), today["as_of"])
+
+    def test_stale_and_superseded_results_validate_and_echo_as_of(self):
+        self.declare("req-1", effective_to="2025-01-31")
+        with closing(index.readonly(self.db)) as connection:
+            locator = self.old + "#line-1"
+            stale = packets.packet(connection, self.config_with_editions, locator, 60000, root=self.root,
+                                   expected_source_hash="0" * 64, as_of="2025-02-01")
+            self.assertEqual((stale["status"], stale["as_of"]), ("stale", "2025-02-01"))
+            self.assertNotIn("pieces", stale)
+            with self.assertRaisesRegex(index.IndexError_, "as_of"):
+                packets.packet(connection, self.config_with_editions, locator, 60000, root=self.root,
+                               expected_source_hash="0" * 64, as_of="2025-02-30")
+            many = packets.packet_many(connection, self.config_with_editions, [locator], root=self.root,
+                                       expected_source_hashes={locator: "0" * 64}, as_of="2025-02-01")
+        self.assertEqual(many["as_of"], "2025-02-01")
+        self.assertNotIn("as_of", many["requests"][0]["packet"])
+
+    def test_a_full_batch_receipt_fits_the_minimum_budget(self):
+        for number in range(4, 4 + 40):
+            self.register(f"D{number}", f"S{number}", f"A-input-{number}")
+        drafts = [{"kind": "declare", "receipt_id": f"D{number}", "reason": "Synthetic.", "effective_to": "2025-01-31"}
+                  for number in range(4, 44)] * 2 + [
+                  {"kind": "declare", "receipt_id": "D1", "reason": "Synthetic.", "effective_to": "2025-01-31"}] * 0
+        drafts = drafts[:40]
+        document = {"schema": "document-validity-v1", "declarations": drafts + [
+            dict(item, effective_to="2025-02-28") for item in drafts] + [
+            dict(item, effective_to="2025-03-31") for item in drafts[:20]]}
+        self.assertEqual(len(document["declarations"]), 100)
+        path = self.root / "full.json"
+        path.write_text(json.dumps(document))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = validity.main(["--root", str(self.root), "--max-chars", str(validity.MIN_RECEIPT_CHARS), "intake",
+                                  str(path), "--actor", "test-runner", "--request-id", "req-full",
+                                  "--expected-state", self.state()])
+        self.assertEqual(code, 0)
+        receipt = json.loads(out.getvalue())
+        self.assertEqual(len(receipt["validity_ids"]), 100)
+        self.assertLessEqual(len(out.getvalue()), validity.MIN_RECEIPT_CHARS)
+        self.assertNotIn("snapshot", out.getvalue())
