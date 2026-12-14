@@ -1266,6 +1266,45 @@ restated here.
   `RoundTripTests::test_a_backup_restores_into_a_new_path_and_is_searchable`: extract into a fresh toolkit
   copy, `context_index build`, `initialize --relocate`, `store_audit`, `integrity audit`, `search`).
 
+### Substrate ports and the local Backup backend (Kata abte; umbrella 5zyd)
+
+- **Ports.** `tools/substrate/` declares the seams between The Librarian's own scope (qualification,
+  selection, confidence, corrections, ontology, the curated MCP contract) and the machinery it shares with
+  document-bank style stores. `ports.py` has four runtime-checkable `typing.Protocol`s: `DocumentStore`
+  (put, versions, read, supersede, verify integrity, change feed), `Extractor` (capabilities per format,
+  extract), `Retriever` (search, get, a separate lexical-only `absence`) and `Backup`. `values.py` has the
+  frozen value types they exchange (`Document`, `Version`, `Rendition`, `SearchHit`, `ChangePage`), modeled
+  on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
+  body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
+  unknown name raises `ValueError`).
+- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
+  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
+  code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
+  (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
+  `inventory` and `prune(store=..., apply=...)` call each initialized store's own `backup_inventory` and
+  `prune`, so `tools.backups` keeps per-store retention, verification and the optional-store rule
+  (claim corrections and agent learnings are skipped until initialized). An unknown `store` raises
+  `BackupFailure("unknown-store")`. The per-store snapshot mechanics (`daily_snapshot`, `prune`, receipts) stay
+  in `tools/backups.py` and the stores.
+- **Callers.** `python -m tools.backups` (`status`, `prune`) and `python -m tools.instance_backup`
+  (`create`, `verify`, `inspect`) reach the backend through `registry.backup("local")`. Their arguments, JSON output,
+  exit codes and error text are unchanged. Stores still call `tools.backups.daily_snapshot` directly on the write path;
+  that is internal to the local backend and is not part of the port.
+- **No storage change.** No schema, receipt or archive format changed; the schema snapshots are untouched.
+- **Contract tests.** `tests/substrate_contract.py` has `SubstrateContract` (temporary-workspace plumbing) and
+  `BackupContract`, mixins a backend's test module combines with `unittest.TestCase` and completes with
+  `make_backend`, `prepare_instance` and `corrupt`. They check: a created backup verifies and lists its stores;
+  `inspect` does not claim verification; a damaged backup raises `BackupFailure`; `create` never replaces a
+  backup and refuses an output inside the instance; `inventory` lists every initialized store; `prune` changes
+  nothing unless applied and honors `store`. A new backend subclasses it the same way.
+  Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
+  reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
+  value types are declared; only `backup` has a backend), and the existing `tests/test_backups.py`,
+  `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
+- **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
+  `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
 ## 5. Catalog validation, writers and cost
 
 This section is the product of several performance passes. The current behavior

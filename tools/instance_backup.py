@@ -53,6 +53,7 @@ import tempfile
 import zlib
 
 from tools import durable, policy
+from tools.substrate.errors import BackupFailure
 
 SCHEMA = "librarian-instance-backup/1"
 META = ".instance-backup"
@@ -791,17 +792,19 @@ def main(argv=None):
     show.add_argument("backup", type=Path)
     args = parser.parse_args(argv)
     try:
+        from tools.substrate import registry
+        backend = registry.backup("local")
         if args.command == "create":
-            result = {"command": "create", **create(args.root, args.output,
-                                                    exclude_archive_members=args.exclude_archive_members)}
+            result = {"command": "create", **backend.create(args.root, args.output,
+                                                            exclude_archive_members=args.exclude_archive_members)}
             status = 0
         elif args.command == "verify":
-            result = verify(args.backup, workdir=args.workdir)
+            result = backend.verify(args.backup, workdir=args.workdir)
             status = int(bool(args.require_searchable and not result["searchable_restore_ready"]
                               or args.require_archive_deletion_safe and not result["archive_deletion_safe"]))
         else:
-            result, status = inspect(args.backup), 0
-    except InstanceBackupError as error:
+            result, status = backend.inspect(args.backup), 0
+    except (InstanceBackupError, BackupFailure) as error:
         print(f"instance-backup: {error.code}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
