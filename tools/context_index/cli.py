@@ -13,7 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import conflicts, corrections, flags as integrity_flags
+from tools.context_index import conflicts, contradictions, corrections, flags as integrity_flags
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -212,6 +212,7 @@ def main(argv=None):
                 result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
                                   superseded_receipts=superseded_count,
                                   claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                  agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,

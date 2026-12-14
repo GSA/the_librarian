@@ -30,7 +30,7 @@ restated here.
 
   | Kind | Stores | Rule of thumb |
   |---|---|---|
-  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
+  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); agent contradictions (`LRCD`, same pattern, unverified reports against a quoted claim, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
   | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
 
@@ -619,6 +619,40 @@ restated here.
   `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
   (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
   corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
+- **Agent contradictions: attributed reports that a pinned source contradicts a quoted claim** (Kata a420).
+  `python -m tools.review_events.contradictions` keeps an append-only store at
+  `<review_events_home>/contradictions/contradictions.sqlite3` (contract `agent-contradiction-v1`, schema
+  `tools/schemas/contradictions.sql`, application ID `LRCD`), built like the learnings store (hash-chained
+  entries and batches, immutable triggers, `synchronous=FULL`, writer lock, daily verified snapshot,
+  `backup`/`verify-backup`/`restore`) and separate from `claim-correction-v1` so that contract hash is
+  unchanged (`tests/test_contradictions.py::Integrity.test_the_target_contract_is_the_claim_correction_contract`).
+  A `contradiction` entry stores the same target as a correction (locator, path, lines, indexed
+  `source_hash`, optional receipt, quoted claim and its `claim_sha256`; `corrections.check_target` validates
+  both) plus `source {kind, ref, observed_at, observed_behavior}` and `authority_relation`. Recording
+  refuses a claim not in the fresh index, a `source_hash` that is not the indexed document's, a stale index
+  and a mismatched `receipt_id` (`Recording`). `ref` must be pinned by kind: a full 40- or 64-hex commit for
+  `code_commit` (a branch is refused), a catalog-registered `D…` receipt for `corpus_document` (which must
+  differ from the contradicted receipt), one identifier otherwise; `observed_at` may not be in the future.
+  A request is idempotent per `request_id`; a repeat of an active contradiction on `(locator,
+  claim_sha256, source.ref)` is not stored and the receipt names the existing one under `duplicates`
+  (the request is still recorded as an empty batch with its duplicate map, so a retry returns the same
+  outcome after the original is closed);
+  one claim holds at most 10 active reports. A later `disposition` entry is `promoted` (names the durable
+  `cor-…` correction), `routed` (names where it went; still active), `rejected` or `retracted`; promoted,
+  rejected and retracted are terminal (`Dispositions`). `promote` locates the claim in the fresh index at
+  the recorded `source_hash`, appends the correction (`kind` correct or dispute, source cited) and then the
+  disposition, each idempotent per `request_id`, so repeating it repairs a failure between the two
+  even after the document changed; a different request cannot promote it again (`Promotion`). Read time (`tools/context_index/contradictions.py`) places each active contradiction
+  with the correction drift rules and lists it as `contradictions` on `get`/`get_many` pieces (any format)
+  and as identifiers on `search` hits; `status` counts them (`Surfacing`). They never change a confidence
+  label, because unverified agent testimony must not move a document out of `low_confidence=exclude`; a
+  promoted correction does that. Model-written text arrives as `{untrusted_text: ...}`. The MCP server
+  lists `contradictions` always and `propose_correction` only with `--correction-writes --agent-label`
+  (at least 4000 output characters); the actor is `agent:<label>` and the tool takes none
+  (`tests/test_contradictions_mcp.py`). `tools.initialize`, `tools.backups` (`--store agent-contradictions`),
+  `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
+  targets named by a Silver ontology or entity ID (`#fqr3`) and surfacing in Silver structured queries
+  (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
 - **Inbox exclusion rules and `deselect`** (Kata bvvc). `cohort classify|ingest|qualify` read an
   optional private `config/intake-exclusions.local.json` (or `--exclusions FILE`;
   `tools/intake/exclusions.py`, version 1, `rules[{id, reason?, globs?, extensions?}]`, first match
@@ -1204,7 +1238,7 @@ restated here.
   removed after the new snapshot verifies; nothing is deleted unless a verified
   snapshot remains in the window; a retention failure never fails the write.
   `python3 -m tools.backups status` and `prune` cover the catalog, the review events and (when it
-  exist) the claim corrections and agent learnings (`--store catalog|review-events|claim-corrections|agent-learnings|all`);
+  exist) the claim corrections, agent learnings and agent contradictions (`--store catalog|review-events|claim-corrections|agent-learnings|agent-contradictions|all`);
   `prune` is a dry run unless `--apply`. The claim-correction and agent-learning stores follow the same rules as the review events:
   `tools.review_events.corrections` has `backup`, `verify-backup` and `restore`, `backup_inventory` and
   `prune`, and `python -m tools.store_audit` replays it and checks its newest backup.
@@ -1249,7 +1283,7 @@ restated here.
 - **Instance backup (Kata t09t).** `python -m tools.instance_backup` (`create`, `verify`, `inspect`) writes one
   portable `<output>.tar.gz` with a `.sha256` file and a body-free `.manifest.json` (all `0600`; output must be
   outside the instance, new, and below no symlink). Stores come first: the catalog, review events, claim
-  corrections and agent learnings (when initialized) through their own `backup` and verification, and the intake ledger through
+  corrections, agent learnings and agent contradictions (when initialized) through their own `backup` and verification, and the intake ledger through
   `Connection.backup` under the ledger writer lock followed by `integrity_check` and `foreign_key_check`;
   live databases, journals and locks are never read as files. They are taken one after another, so the
   manifest records each store's revision rather than claiming one instant. Then every retained file is
@@ -1440,8 +1474,8 @@ supersedes the daily full check kept by Kata qwtp (D2).
   backup, as for every snapshot older than the one just written.
 - **Scheduled audit.** `python -m tools.store_audit --root ROOT` replays the catalog
   (`status --audit`), the review events (`status --audit`, which also re-baselines the receipt),
-  the claim corrections and the agent learnings when those stores exist (reported as `claim-corrections` and
-  `agent-learnings`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
+  the claim corrections, agent learnings and agent contradictions when those stores exist (reported as `claim-corrections`,
+  `agent-learnings` and `agent-contradictions`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
   verifies the newest backup of every store but the ledger against its receipt (`--no-backups` skips that), and prints one body-free JSON object:
   `ok`, and per store `ok`, the state it verified or the refusal, and the seconds taken. A failing
   store is reported and the others still run; exit status 0 when everything verified, 1 when any
@@ -2166,10 +2200,12 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  seven read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
-  `learnings`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
-  `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
-  store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,
+  eight read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
+  to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
+  adds `propose_correction`, which appends to the agent-contradiction store only
+  (`tests/test_contradictions_mcp.py`); there is no tool that edits the corpus, catalog,
   review events or corrections, and a new write tool would be a change to these tests and a design discussion.
 - **`catalog` and `review_events` stay inside the published selection (Kata azg7).** By default
   the adapter runs `context_index catalog --selected` and `context_index review-events`, which load
