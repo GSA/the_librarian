@@ -15,7 +15,8 @@ from tools.context_index.context_index import (
 )
 from tools.context_index import corrections, flags as integrity_flags
 from tools.context_index.packets import (
-    compact_packet, packet, packet_many, render_result, validate_many_limits,
+    compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
+    validate_source_hash,
 )
 
 
@@ -41,6 +42,9 @@ def arguments(argv=None):
                      help="Compact shares document metadata and omits only the navigation inventory")
     get.add_argument("--max-output-chars", type=int,
                      help="Limit the complete serialized get response, including its final newline")
+    get.add_argument("--expected-source-hash",
+                     help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
+                          "status stale with the current hash and no text")
     many = commands.add_parser("get-many", help="Retrieve 1..10 complete packets sharing exact source spans")
     many.add_argument("locators", nargs="*")
     many.add_argument("--max-chars", type=int, default=30000,
@@ -49,6 +53,9 @@ def arguments(argv=None):
                       help="Compact omits only each packet's navigation inventory (default: compact)")
     many.add_argument("--max-output-chars", type=int, default=60000,
                       help="Complete serialized response budget including newline (default: 60000)")
+    many.add_argument("--expected-source-hash", action="append", default=[], metavar="LOCATOR=HASH",
+                      help="Pin a requested locator (as given) to a SHA-256 source hash; repeatable. "
+                           "A mismatch returns that request as status stale with no text")
     catalog = commands.add_parser("catalog", help="Query live metadata without requiring a document index")
     for option in ("kind", "receipt", "source", "path", "coverage", "audience", "after", "expected-state"):
         catalog.add_argument("--" + option)
@@ -120,12 +127,29 @@ def review_events(root, args):
     return reader.json_output(packet)
 
 
+def expected_hashes(pins, locators):
+    """Parse repeated ``LOCATOR=HASH`` pins; a locator may itself contain ``=``, a hash never does."""
+    result = {}
+    for pin in pins:
+        locator, separator, value = pin.rpartition("=")
+        if not separator or not locator:
+            fail(f"--expected-source-hash must be LOCATOR=HASH: {pin}")
+        if locator in result:
+            fail(f"--expected-source-hash names a locator more than once: {locator}")
+        result[locator] = value
+    validate_expected_hashes(locators, result)
+    return result
+
+
 def main(argv=None):
     connection = None
     try:
         args = arguments(argv)
         if args.command == "get-many":
             validate_many_limits(args.locators, args.max_chars, args.max_output_chars)
+            pins = expected_hashes(args.expected_source_hash, args.locators)
+        elif args.command == "get" and args.expected_source_hash is not None:
+            validate_source_hash(args.expected_source_hash)
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
@@ -184,12 +208,13 @@ def main(argv=None):
                 result = search(connection, args.query, args.limit, args.path, root=root,
                                 low_confidence=args.low_confidence)
             elif args.command == "get":
-                result = packet(connection, config, args.locator, args.max_chars, root=root)
+                result = packet(connection, config, args.locator, args.max_chars, root=root,
+                                expected_source_hash=args.expected_source_hash)
                 if args.format == "compact":
                     result = compact_packet(result)
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root)
+                                     format_=args.format, root=root, expected_source_hashes=pins)
             # Refuse a result if the inputs changed while assembling it.
             reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
             if reasons:

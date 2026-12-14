@@ -112,6 +112,78 @@ class WorkspaceTests(WorkspaceCase):
             with self.assertRaises(index.IndexError_):
                 packets.packet_many(db, self.config, [], 60000, root=self.root)
 
+    def cli(self, *operation):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = index.main(["--root", str(self.root), "--manifest", str(self.manifest),
+                               "--db", str(self.db), *operation])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch(self):
+        """Kata 10ee: a pinned read of a changed document is a typed stale status, not newer text."""
+        self.docs()
+        locator = "documents/README.md#interfaces"
+        with closing(index.readonly(self.db)) as db:
+            unpinned = packets.packet(db, self.config, locator, 60000, root=self.root)
+            seen = next(p["source_hash"] for p in unpinned["pieces"] if p["path"] == "documents/README.md")
+            self.assertEqual(packets.packet(db, self.config, locator, 60000, root=self.root,
+                                            expected_source_hash=seen), unpinned)
+        readme = self.root / "documents/README.md"
+        readme.write_text(readme.read_text() + "\nA later edit.\n")
+        self.build()
+        current = hashlib.sha256(readme.read_bytes()).hexdigest()
+        code, out, err = self.cli("get", locator, f"--expected-source-hash={seen}")
+        self.assertEqual(code, 0, err)
+        stale = json.loads(out)
+        self.assertEqual((stale["status"], stale["expected_source_hash"], stale["current_source_hash"],
+                          stale["replacement_locator"], stale["path"], stale["receipt_id"]),
+                         ("stale", seen, current, locator, "documents/README.md", None))
+        self.assertNotIn("pieces", stale)
+        code, out, _ = self.cli("get", locator, "--format=compact", f"--expected-source-hash={current}")
+        self.assertEqual(code, 0)
+        self.assertIn("pieces", json.loads(out))
+        code, omitted, _ = self.cli("get", locator)
+        self.assertEqual(code, 0)
+        self.assertIn(current, {p["source_hash"] for p in json.loads(omitted)["pieces"]})
+        # A mixed batch: only the pinned, changed request is stale; the rest read as usual.
+        code, out, err = self.cli("get-many", locator, "documents/AGENTS.md",
+                                  f"--expected-source-hash={locator}={seen}")
+        self.assertEqual(code, 0, err)
+        many = json.loads(out)
+        first, second = many["requests"]
+        self.assertEqual((first["status"], first["packet"]["current_source_hash"]), ("stale", current))
+        self.assertNotIn("pieces", first["packet"])
+        self.assertNotIn("status", second)
+        self.assertTrue(second["packet"]["pieces"])
+        self.assertNotIn(current, {d["source_hash"] for d in many["documents"].values()})
+        # A pinned anchor the edit removed is stale too, pointing at the whole document.
+        removed = "documents/README.md#gone-after-edit"
+        heading = readme.read_text()
+        readme.write_text(heading + "\n## Gone after edit\n\nSoon removed.\n")
+        self.build()
+        before = hashlib.sha256(readme.read_bytes()).hexdigest()
+        readme.write_text(heading)
+        self.build()
+        code, out, err = self.cli("get-many", removed, "documents/AGENTS.md",
+                                  f"--expected-source-hash={removed}={before}")
+        self.assertEqual(code, 0, err)
+        first, second = json.loads(out)["requests"]
+        self.assertEqual((first["status"], first["packet"]["replacement_locator"]),
+                         ("stale", "documents/README.md"))
+        self.assertTrue(second["packet"]["pieces"])
+        code, _, err = self.cli("get", removed, f"--expected-source-hash={current}")
+        self.assertEqual(code, 1)
+        self.assertIn("Locator not indexed", err)
+        for operation, message in (
+            (["get", locator, "--expected-source-hash=abc"], "64 lowercase hexadecimal"),
+            (["get-many", locator, f"--expected-source-hash=documents/other.md={seen}"], "not requested"),
+            (["get-many", locator, f"--expected-source-hash={seen}"], "LOCATOR=HASH"),
+        ):
+            with self.subTest(operation=operation):
+                code, out, err = self.cli(*operation)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(message, err)
+
     def test_missing_context_refuses_build(self):
         self.docs()
         before = self.db.read_bytes()

@@ -21,6 +21,8 @@ Text = Annotated[str, Field(min_length=1, max_length=4096)]
 Positive = Annotated[int, Field(strict=True, ge=1)]
 Sequence = Annotated[int, Field(strict=True, ge=0)]
 Locators = Annotated[list[Text], Field(min_length=1, max_length=10)]
+SourceHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+SourceHashPins = Annotated[dict[Text, SourceHash], Field(min_length=1, max_length=10)]
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 APPEND_ONLY = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
                               open_world_hint=False)
@@ -320,7 +322,7 @@ def create_server(config: Config) -> MCPServer:
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def get(
         locator: Text, format: Format = "full", max_chars: Positive | None = None,
-        max_output_chars: Positive | None = None,
+        max_output_chars: Positive | None = None, expected_source_hash: SourceHash | None = None,
     ) -> TextContent:
         """Read exact qualified text at path#anchor. Cite returned piece locators, not inferred anchors.
 
@@ -332,18 +334,22 @@ def create_server(config: Config) -> MCPServer:
         correction_of by a selected active receipt, returns status "superseded" with
         superseded_by_receipt, replacement_locator, replacement_locators and published_at instead
         of unselected text.
+        expected_source_hash (optional) pins the source_hash you saw earlier for this locator's own
+        document: if it changed, returns status "stale" with current_source_hash, receipt_id (for
+        extracted renditions) and replacement_locator, and no text. Omit it for an unpinned read.
         """
         source = reader.budget(max_chars, config.max_source_chars, "max_chars")
         output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")
+        pin = [] if expected_source_hash is None else [f"--expected-source-hash={expected_source_hash}"]
         return await reader.read("get", [
-            f"--format={format}", f"--max-chars={source}", f"--max-output-chars={output}",
+            f"--format={format}", f"--max-chars={source}", f"--max-output-chars={output}", *pin,
             "--", locator,
         ], output)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def get_many(
         locators: Locators, format: Format = "full", max_chars: Positive | None = None,
-        max_output_chars: Positive | None = None,
+        max_output_chars: Positive | None = None, expected_source_hashes: SourceHashPins | None = None,
     ) -> TextContent:
         """Read 1..10 qualified packets, sharing exact spans. Full is default; budgets refuse the whole batch.
 
@@ -352,11 +358,17 @@ def create_server(config: Config) -> MCPServer:
         carrying a recorded claim correction list it under corrections; an open one gives the piece
         its own lowered confidence. A request whose receipt was superseded via correction_of by a
         selected active receipt carries status "superseded" and its replacement_locator in packet.
+        expected_source_hashes (optional) maps a requested locator, exactly as given, to the
+        source_hash you saw earlier; a request whose document changed carries status "stale" with
+        current_source_hash and replacement_locator in packet, and no text. Unpinned requests and
+        the rest of the batch are read as usual.
         """
         source = reader.budget(max_chars, config.max_source_chars, "max_chars")
         output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")
+        pins = [f"--expected-source-hash={locator}={value}"
+                for locator, value in (expected_source_hashes or {}).items()]
         return await reader.read("get-many", [
-            f"--format={format}", f"--max-chars={source}", f"--max-output-chars={output}",
+            f"--format={format}", f"--max-chars={source}", f"--max-output-chars={output}", *pins,
             "--", *locators,
         ], output)
 
