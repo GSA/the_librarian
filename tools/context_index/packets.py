@@ -49,7 +49,7 @@ def link_record(connection, path, target):
 _LOAD = object()
 
 
-def superseded_packet(connection, requested, root=None):
+def superseded_packet(connection, requested, root=None, command="get"):
     """Return a structured ``status: "superseded"`` packet when ``requested`` names an unselected
     extraction locator whose receipt was superseded via ``correction_of`` by a selected active head,
     or ``None`` when ``requested`` is not a superseded rendition locator."""
@@ -84,7 +84,7 @@ def superseded_packet(connection, requested, root=None):
                 else [replacement_doc])
     return envelope(
         root=root,
-        command="get",
+        command=command,
         status="superseded",
         requested_locator=requested,
         receipt_id=row["receipt_id"],
@@ -109,7 +109,7 @@ def validate_source_hash(value):
     return value
 
 
-def stale_packet(connection, requested, locator, path, expected_source_hash, root=None):
+def stale_packet(connection, requested, locator, path, expected_source_hash, root=None, command="get"):
     """Return a structured ``status: "stale"`` packet, without text, when the selected document
     holding ``requested`` no longer has ``expected_source_hash``; ``None`` when it still does."""
     current = connection.execute("SELECT hash FROM documents WHERE path=?", (path,)).fetchone()["hash"]
@@ -118,7 +118,7 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
     rendition = connection.execute("SELECT payload FROM rendition_documents WHERE path=?", (path,)).fetchone()
     return envelope(
         root=root,
-        command="get",
+        command=command,
         status="stale",
         requested_locator=requested,
         path=path,
@@ -134,40 +134,35 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
     )
 
 
-def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
-           expected_source_hash=None):
-    """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
+def _unresolved(connection, requested, expected_source_hash, root, command="get"):
+    """A text-free superseded or stale packet for a locator the index no longer serves, else None."""
+    if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is not None:
+        return None
+    superseded = superseded_packet(connection, requested, root=root, command=command)
+    if superseded is not None:
+        return superseded
+    path = requested.partition("#")[0]
+    if expected_source_hash is not None and connection.execute(
+            "SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is not None:
+        # A pinned anchor the changed document no longer has: point at the whole document.
+        return stale_packet(connection, requested, path, path, expected_source_hash, root=root,
+                            command=command)
+    return None
 
-    ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
-    a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned."""
-    if max_chars < 1:
-        fail("--max-chars must be a positive integer")
-    if expected_source_hash is not None:
-        validate_source_hash(expected_source_hash)
-    requested = canonical_locator(locator, root)
-    if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is None:
-        superseded = superseded_packet(connection, requested, root=root)
-        if superseded is not None:
-            return superseded
-        path = requested.partition("#")[0]
-        if expected_source_hash is not None and connection.execute(
-                "SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is not None:
-            # A pinned anchor the changed document no longer has: point at the whole document.
-            stale = stale_packet(connection, requested, path, path, expected_source_hash, root=root)
-            if stale is not None:
-                return stale
-    whole = _document_locators(connection, requested)
-    selected = get_section(connection, whole[0] if whole else requested, root)
-    if expected_source_hash is not None:
-        stale = stale_packet(connection, requested, requested if whole else selected["locator"],
-                             selected["path"], expected_source_hash, root=root)
-        if stale is not None:
-            return stale
+
+def _documents(connection):
+    """Per-document rows (confidence labelled, integrity flags applied) and rendition metadata."""
     flagged = integrity_flags.load(connection)
     docs = {row["path"]: {**row, "confidence": flagged.label_text(row["path"], row["confidence"])}
             for row in connection.execute(
                 "SELECT d.*,c.label AS confidence FROM documents d JOIN document_confidence c USING(path)")}
-    rendition_metadata = dict(connection.execute("SELECT path,payload FROM rendition_documents"))
+    return docs, dict(connection.execute("SELECT path,payload FROM rendition_documents"))
+
+
+def _collect(connection, config, targets, docs, rendition_metadata, root, *, max_chars=None):
+    """The pieces that answer ``targets``: their text and every required context piece, deduplicated.
+
+    With ``max_chars`` the walk stops as soon as the pieces exceed it (get-many's fail-fast)."""
     pieces = {}
     assembled_chars = 0
 
@@ -181,13 +176,13 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
                 pieces[key]["reasons"].append(reason)
             return
         assembled_chars += len(text)
-        if fail_fast and assembled_chars > max_chars:
+        if max_chars is not None and assembled_chars > max_chars:
             fail(f"Individual packet exceeds the combined --max-chars budget of {max_chars}. "
                  "No required context has been truncated.")
         pieces[key] = _piece(connection, docs, rendition_metadata, row, start, end, text, reason,
                              source_locator)
 
-    _add_context(connection, config, whole or [requested], docs, add_piece, root)
+    _add_context(connection, config, targets, docs, add_piece, root)
     # Definitions elsewhere in a document are required to interpret reference-style links.
     for piece in _markdown_pieces(list(pieces.values()), rendition_metadata):
         definitions = json.loads(docs[piece["path"]]["reference_definitions"])
@@ -196,7 +191,33 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
             if definition is not None:
                 add_piece(get_section(connection, piece["path"], root), definition["line"],
                           definition["line"], definition["text"], "reference-link-definition")
-    pieces = list(pieces.values())
+    return list(pieces.values())
+
+
+def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
+           expected_source_hash=None):
+    """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
+
+    ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
+    a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned."""
+    if max_chars < 1:
+        fail("--max-chars must be a positive integer")
+    if expected_source_hash is not None:
+        validate_source_hash(expected_source_hash)
+    requested = canonical_locator(locator, root)
+    unresolved = _unresolved(connection, requested, expected_source_hash, root)
+    if unresolved is not None:
+        return unresolved
+    whole = _document_locators(connection, requested)
+    selected = get_section(connection, whole[0] if whole else requested, root)
+    if expected_source_hash is not None:
+        stale = stale_packet(connection, requested, requested if whole else selected["locator"],
+                             selected["path"], expected_source_hash, root=root)
+        if stale is not None:
+            return stale
+    docs, rendition_metadata = _documents(connection)
+    pieces = _collect(connection, config, whole or [requested], docs, rendition_metadata, root,
+                      max_chars=max_chars if fail_fast else None)
     required = sum(len(piece["text"]) for piece in pieces)
     links = _outbound_links(connection, pieces, docs, rendition_metadata)
     if required > max_chars:
