@@ -617,13 +617,15 @@ restated here.
   `code_commit` (a branch is refused), a catalog-registered `D…` receipt for `corpus_document` (which must
   differ from the contradicted receipt), one identifier otherwise; `observed_at` may not be in the future.
   A request is idempotent per `request_id`; a repeat of an active contradiction on `(locator,
-  claim_sha256, source.ref)` is not stored and the receipt names the existing one under `duplicates`;
+  claim_sha256, source.ref)` is not stored and the receipt names the existing one under `duplicates`
+  (the request is still recorded as an empty batch with its duplicate map, so a retry returns the same
+  outcome after the original is closed);
   one claim holds at most 10 active reports. A later `disposition` entry is `promoted` (names the durable
   `cor-…` correction), `routed` (names where it went; still active), `rejected` or `retracted`; promoted,
   rejected and retracted are terminal (`Dispositions`). `promote` locates the claim in the fresh index at
   the recorded `source_hash`, appends the correction (`kind` correct or dispute, source cited) and then the
   disposition, each idempotent per `request_id`, so repeating it repairs a failure between the two
-  (`Promotion`). Read time (`tools/context_index/contradictions.py`) places each active contradiction
+  even after the document changed; a different request cannot promote it again (`Promotion`). Read time (`tools/context_index/contradictions.py`) places each active contradiction
   with the correction drift rules and lists it as `contradictions` on `get`/`get_many` pieces (any format)
   and as identifiers on `search` hits; `status` counts them (`Surfacing`). They never change a confidence
   label, because unverified agent testimony must not move a document out of `low_confidence=exclude`; a

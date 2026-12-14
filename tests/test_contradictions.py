@@ -230,6 +230,20 @@ class Recording(Case):
         self.dispose(first, "rejected")
         self.assertEqual(len(self.propose()["entry_ids"]), 1)  # a closed report no longer blocks
 
+    def test_a_duplicate_only_request_is_recorded_so_its_retry_cannot_resurrect_a_closed_report(self):
+        first = self.propose()["entry_ids"][0]
+        repeat = self.propose("req-dup", source={**CODE, "observed_behavior": "Seen again."})
+        self.assertEqual((repeat["entry_ids"], repeat["revision"]), ([], 2))
+        self.dispose(first, "rejected")
+        again = self.propose("req-dup", source={**CODE, "observed_behavior": "Seen again."})
+        self.assertEqual((again["idempotent"], again["entry_ids"], list(again["duplicates"].values())),
+                         (True, [], [first]))
+        self.assertEqual(contradictions.read(self.root).state["contradictions"], 1)
+        with self.assertRaisesRegex(ReviewError, "different actor or payload"):
+            self.propose("req-dup", source={**CODE, "observed_behavior": "Changed."})
+        with self.assertRaisesRegex(ReviewError, "different actor or payload"):
+            self.propose("req-dup", actor="agent:other", source={**CODE, "observed_behavior": "Seen again."})
+
     def test_one_claim_cannot_be_buried_under_unbounded_reports(self):
         for number in range(contradictions.MAX_ACTIVE_PER_CLAIM):
             self.propose(source={**CODE, "ref": f"service-a@{COMMIT}:src/f{number}.py"})
@@ -446,6 +460,31 @@ class Promotion(Case):
         self.assertEqual((corrections.status(self.root)["records"], contradictions.read(self.root).disposition(other)),
                          (2, "promoted"))
         self.assertTrue(repaired["correction_idempotent"])
+
+    def test_another_request_cannot_promote_an_already_promoted_contradiction(self):
+        entry = self.propose()["entry_ids"][0]
+        first = self.promote(entry)
+        with self.assertRaisesRegex(ReviewError, "already promoted by another request"):
+            self.promote(entry, "req-p9")
+        self.assertEqual(corrections.status(self.root)["records"], 1)
+        self.assertEqual(self.promote(entry)["correction_id"], first["correction_id"])
+
+    def test_a_retry_finishes_the_disposition_even_after_the_document_changed(self):
+        entry = self.propose()["entry_ids"][0]
+        other = self.propose(source={**CODE, "ref": f"service-a@{COMMIT}:src/o.py"})["entry_ids"][0]
+        with patch.object(contradictions, "append", side_effect=ReviewError("disk full")), \
+                self.assertRaisesRegex(ReviewError, "disk full"):
+            self.promote(entry)
+        self.write(POLICY + "\nMore.\n")
+        self.build()
+        repaired = self.promote(entry)
+        self.assertTrue(repaired["correction_idempotent"])
+        self.assertEqual((corrections.status(self.root)["records"], contradictions.read(self.root).disposition(entry)),
+                         (1, "promoted"))
+        with self.assertRaisesRegex(ReviewError, "different actor or contradiction"):
+            contradictions.promote(self.root, other, {"kind": "dispute", "summary": "x", "source": ANSWER},
+                                   "operator-1", "req-p1", "Same request, other contradiction.")
+        self.assertEqual(corrections.status(self.root)["records"], 1)
 
     def test_a_closed_or_unknown_contradiction_cannot_be_promoted(self):
         entry = self.propose()["entry_ids"][0]

@@ -44,8 +44,8 @@ DDL = """
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE batches(
  revision INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL,
- committed_at TEXT NOT NULL, input_hash TEXT NOT NULL, record_count INTEGER NOT NULL CHECK(record_count>0),
- previous_hash TEXT NOT NULL, batch_hash TEXT NOT NULL);
+ committed_at TEXT NOT NULL, input_hash TEXT NOT NULL, record_count INTEGER NOT NULL CHECK(record_count>=0),
+ duplicates TEXT NOT NULL, previous_hash TEXT NOT NULL, batch_hash TEXT NOT NULL);
 CREATE TABLE entries(
  sequence INTEGER PRIMARY KEY, entry_id TEXT NOT NULL UNIQUE,
  revision INTEGER NOT NULL REFERENCES batches(revision), payload TEXT NOT NULL,
@@ -372,6 +372,12 @@ def inspect(connection):
         contract.timestamp(batch["committed_at"])
         recorded = members.get(revision, [])
         require(len(recorded) == batch["record_count"], "Batch record count mismatch")
+        duplicates = json.loads(batch["duplicates"], object_pairs_hook=contract.pairs)
+        require(isinstance(duplicates, dict) and batch["duplicates"] == canonical(duplicates)
+                and all(CONTRADICTION_ID.fullmatch(key) and isinstance(value, str)
+                        and CONTRADICTION_ID.fullmatch(value) for key, value in duplicates.items()),
+                "Invalid batch duplicate map")
+        require(recorded or duplicates, "An empty batch must record the duplicates it suppressed")
         require(all(record["actor"] == batch["actor"] for record in recorded),
                 "Entry actor differs from batch attribution")
         previous_batch = batch["batch_hash"]
@@ -505,7 +511,9 @@ def append(root, drafts, actor, request_id, expected_state=None):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none.
 
     A contradiction that repeats an active one (same locator, claim and contradicting source) is not
-    stored again: the receipt names the existing entry under ``duplicates``. ``expected_state`` is optional:
+    stored again: the receipt names the existing entry under ``duplicates``. The request is still recorded
+    (a batch with no entries and its duplicate map), so retrying it returns that same outcome even after the
+    existing entry is closed, and reusing its ID with other content is refused. ``expected_state`` is optional:
     a recording agent cannot follow the store's state, and request identity makes a retry idempotent.
     """
     validate_actor(actor)
@@ -527,7 +535,8 @@ def append(root, drafts, actor, request_id, expected_state=None):
             ids = [row[0] for row in connection.execute(
                 "SELECT entry_id FROM entries WHERE revision=? ORDER BY sequence", (prior["revision"],))]
             return {"command": "append", "idempotent": True, **state, "committed_revision": prior["revision"],
-                    "entry_ids": ids, "duplicates": {}, "backup": None, "retention": None}
+                    "entry_ids": ids, "duplicates": json.loads(prior["duplicates"]), "backup": None,
+                    "retention": None}
         require(expected_state is None or state["state_token"] == expected_state,
                 "Stale state token; re-read status before writing")
         require(state["entries"] + len(drafts) <= MAX_ENTRIES,
@@ -559,9 +568,6 @@ def append(root, drafts, actor, request_id, expected_state=None):
                 active[key] = record["contradiction_id"]
                 crowded[key[:2]] = crowded.get(key[:2], 0) + 1
             fresh.append(record)
-        if not fresh:
-            return {"command": "append", "idempotent": False, **state, "entry_ids": [],
-                    "duplicates": duplicates, "backup": None, "retention": None}
         replay(fresh, contradictions, history)
         taken, retention = snapshots.daily_snapshot(
             backups, store_id=state["store_id"], take=lambda: snapshot(connection, backups, "daily"),
@@ -575,9 +581,9 @@ def append(root, drafts, actor, request_id, expected_state=None):
             revision = state["revision"] + 1
             batch = {"revision": revision, "request_id": request_id, "actor": actor, "committed_at": store.now(),
                      "input_hash": input_hash, "record_count": len(fresh),
-                     "previous_hash": state["batch_head_hash"]}
+                     "duplicates": canonical(duplicates), "previous_hash": state["batch_head_hash"]}
             batch["batch_hash"] = fingerprint(batch)
-            connection.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?,?)", tuple(batch.values()))
+            connection.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?,?,?)", tuple(batch.values()))
             previous = state["head_hash"]
             for sequence, record in enumerate(fresh, state["entries"] + 1):
                 row = {"sequence": sequence, "entry_id": entry_id(record), "revision": revision,
@@ -718,10 +724,31 @@ def promote(root, contradiction_id, correction, actor, request_id, reason):
     record = current.by_id.get(contradiction_id)
     require(record is not None, "Unknown contradiction: " + str(contradiction_id))
     disposition = current.disposition(contradiction_id)
-    claimed = current.history[contradiction_id]
-    resumed = (claimed and claimed[-1]["disposition"] == "promoted")
-    require(disposition in ACTIVE or resumed, f"A {disposition} contradiction cannot be promoted")
+    corrected = corrections.read(root)
+    require(corrected is not None, "Claim-correction store is missing; run init first")
+    expected = "cor-" + hashlib.sha256(f"{corrected.state['store_id']}:{request_id}:0".encode()).hexdigest()[:20]
+    done = corrected.by_id.get(expected)
     target = record["target"]
+    if disposition == "promoted":
+        # Only a replay of the original promotion returns; another request must not make a second correction.
+        promoted = current.history[contradiction_id][-1]
+        require(promoted["correction_id"] == expected,
+                "This contradiction was already promoted by another request; nothing was written")
+        return {"command": "promote", "contradiction_id": contradiction_id, "correction_id": expected,
+                "correction_idempotent": True, "idempotent": True, "state_token": current.state["state_token"]}
+    require(disposition in ACTIVE, f"A {disposition} contradiction cannot be promoted")
+    if done is not None:
+        # The correction step of this very request committed earlier: finish the disposition without
+        # revalidating the document, which may have changed since.
+        require(done["actor"] == actor and done["target"]["locator"] == target["locator"]
+                and done["target"]["claim_sha256"] == target["claim_sha256"]
+                and f"agent contradiction {contradiction_id} " in done["summary"],
+                "Request ID reused with a different actor or contradiction")
+        outcome = append(root, [{"contradiction_id": contradiction_id, "disposition": "promoted",
+                                 "reason": reason, "correction_id": expected}], actor, request_id + "-promoted")
+        return {"command": "promote", "contradiction_id": contradiction_id, "correction_id": expected,
+                "correction_idempotent": True, "idempotent": outcome["idempotent"],
+                "state_token": outcome["state_token"]}
     located = _locate(root, target["locator"], target["claim"])
     require(located["source_hash"] == target["source_hash"],
             "The document changed since the agent read it; reject this contradiction and have it re-proposed")
