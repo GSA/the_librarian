@@ -191,8 +191,8 @@ def annotate_excerpts(excerpts, placements):
     section it was cut from (``path``, ``line_start``, ``line_end``, ``text``, and ``lines`` when its
     line numbers are physical). A claim is matched against the whole section, then shown on every
     excerpt whose lines the claim touches, so a claim cut by a page boundary marks both pages. A
-    claim whose lines cannot be placed (drifted away, or a record without physical lines) marks every
-    excerpt of the section."""
+    claim that drifted away from its section (its place is unknown), or one whose lines cannot be
+    placed (a record without physical lines), marks every excerpt of the section."""
     if not placements:
         return
     for piece, whole in excerpts:
@@ -201,7 +201,8 @@ def annotate_excerpts(excerpts, placements):
             if not _applies(placement, whole["path"], whole["line_start"], whole["line_end"], whole["text"]):
                 continue
             spans = None
-            if whole.get("lines") is not None and piece["line_start"] is not None:
+            if (placement["drift"] in (None, "source-changed") and whole.get("lines") is not None
+                    and piece["line_start"] is not None):
                 spans = claim_lines(placement["claim"], whole["lines"], whole["line_start"])
             if not spans or any(first <= piece["line_end"] and piece["line_start"] <= last
                                 for first, last in spans):

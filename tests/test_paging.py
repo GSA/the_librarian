@@ -262,3 +262,63 @@ class PagingCorrections(PagingCase):
     def selected(self, page):
         return "".join(p["text"] for p in page["pieces"] if "selected-section" in p["reasons"])
 
+
+
+class PagingReviewFixes(PagingCase):
+    def test_a_longer_excerpt_equal_to_required_context_fits_where_one_line_does_not(self):
+        # The title section's first four lines are also the document introduction: a page of them adds
+        # no context of its own (the same piece), so it fits a budget the one-line page does not.
+        intro = "# Dup\n\nShared opening line of the note.\n\n"
+        (self.root / "documents/dup.md").write_text(intro + "## Part\n\nBody line of the part.\n")
+        self.config["documents"].append({"path": "documents/dup.md", "role": "guide", "context": []})
+        self.build()
+        locator = "documents/dup.md#dup"
+        self.assertEqual(self.get(locator, 10 ** 6, offset=0)["page"]["complete"], True)
+        budget = len(intro)
+        with self.assertRaisesRegex(index.IndexError_, "Increase --max-chars"):
+            self.get(locator, budget - 1, offset=0)
+        page = self.get(locator, budget, offset=0)
+        self.assertEqual((page["characters"], page["page"]["next_offset"]), (budget, budget))
+        self.assertFalse(page["page"]["complete"])
+        self.assertEqual([p["reasons"] for p in page["pieces"]],
+                         [["selected-section", "document-introduction"]])
+
+    def test_outline_lists_a_heading_nested_under_an_anchored_entry(self):
+        (self.root / "documents/anchored.md").write_text(
+            "# Top\n\n<a id=\"note\"></a>\nAn anchored note.\n\n### Deep heading\n\nDeep text.\n")
+        self.config["documents"].append({"path": "documents/anchored.md", "role": "guide", "context": []})
+        self.build()
+        for locator in ("documents/anchored.md", "documents/anchored.md#top"):
+            titles = [item["title"] for item in self.outline(locator)["sections"]]
+            self.assertIn("Deep heading", titles, locator)
+        deep = next(item for item in self.outline("documents/anchored.md")["sections"]
+                    if item["title"] == "Deep heading")
+        self.get(deep["locator"])
+
+    def test_a_drifted_correction_marks_every_page_of_its_section(self):
+        events.initialize(self.root)
+        corrections.initialize(self.root)
+        self.build()
+        state = corrections.status(self.root)["state_token"]
+        claim = "Setup line 003 describes the setup routine in detail."
+        drafts = [{"kind": "dispute", "locator": PATH + "#setup", "claim": claim, "summary": "Disputed.",
+                   "source": {"type": "question", "question": "q", "answer": "a",
+                              "answered_by": "records-officer", "answered_on": "2024-05-01"}}]
+        corrections.append(self.root, drafts, "test-runner", "req-d", state)
+        # The claim leaves its subsection but survives, verbatim, in a later one.
+        text = (self.root / PATH).read_text().replace(claim, "Setup line 003 was reworded entirely.\n")
+        (self.root / PATH).write_text(text.replace("Teardown line 001", claim.rstrip(".") + ". Teardown line 001"))
+        self.build()
+        # Paging the whole document must not place the drifted correction at the unrelated copy only.
+        pages = self.pages(PATH, 1500)
+        self.assertGreater(len(pages), 2)
+        for page in pages:
+            self.assertTrue(any("corrections" in p for p in page["pieces"]), page["page"])
+
+    def test_a_compact_paged_full_request_repeats_the_offset(self):
+        first = self.get(PATH + "#setup", 1000, offset=0)
+        second = self.get(PATH + "#setup", 1000, offset=first["page"]["next_offset"])
+        request = packets.compact_packet(second)["navigation"]["full_request"]
+        self.assertEqual(request["offset"], second["page"]["offset"])
+        self.assertEqual(request["locator"], PATH + "#setup")
+        self.assertNotIn("offset", packets.compact_packet(self.get(PATH + "#teardown"))["navigation"]["full_request"])

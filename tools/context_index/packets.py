@@ -283,16 +283,25 @@ def outline(connection, locator, *, root=None):
             "SELECT * FROM sections WHERE path=? AND kind='rendition-heading' ORDER BY line_start,id",
             (path,)).fetchall()
         ranks = {item["id"]: 0 for item in rows}
+        owners = {}
     else:
         row = get_section(connection, requested, root)
         path, title = row["path"], row["title"]
-        rows = connection.execute(
-            "WITH RECURSIVE tree(id, depth) AS (SELECT id, 0 FROM sections WHERE id=? UNION ALL "
-            "SELECT s.id, tree.depth + 1 FROM sections s JOIN tree ON s.parent_id=tree.id "
-            "WHERE s.kind IN ('document','heading')) "
-            "SELECT s.*, tree.depth AS depth FROM tree JOIN sections s ON s.id=tree.id ORDER BY s.id",
-            (row["id"],)).fetchall()
-        ranks = {item["id"]: item["depth"] for item in rows}
+        # Walk every descendant (an anchored entry can sit between a heading and its subheadings), then
+        # keep documents and headings; depth and parent count only those.
+        found = {item["id"]: item for item in connection.execute(
+            "WITH RECURSIVE tree(id) AS (SELECT id FROM sections WHERE id=? UNION ALL "
+            "SELECT s.id FROM sections s JOIN tree ON s.parent_id=tree.id) "
+            "SELECT s.* FROM tree JOIN sections s ON s.id=tree.id ORDER BY s.id", (row["id"],))}
+        rows, ranks, owners = [], {}, {}
+        for item in found.values():
+            parent = found.get(item["parent_id"])
+            while parent is not None and parent["kind"] not in ("document", "heading"):
+                parent = found.get(parent["parent_id"])
+            if item["kind"] in ("document", "heading"):
+                rows.append(item)
+                ranks[item["id"]] = 0 if parent is None else ranks[parent["id"]] + 1
+                owners[item["id"]] = None if parent is None else parent["id"]
     locators = {item["id"]: item["locator"] for item in rows}
     label = json.loads(docs[path]["confidence"])
     return envelope(
@@ -302,7 +311,7 @@ def outline(connection, locator, *, root=None):
                "the section's own text, not the context get adds to it.",
         section_count=len(rows),
         sections=[{"locator": item["locator"], "title": item["title"], "kind": item["kind"],
-                   "depth": ranks[item["id"]], "parent_locator": locators.get(item["parent_id"]),
+                   "depth": ranks[item["id"]], "parent_locator": locators.get(owners.get(item["id"])),
                    "line_start": item["line_start"], "line_end": item["line_end"],
                    "characters": len(item["text"]), "own_characters": len(item["lead_text"])}
                   for item in rows],
@@ -365,21 +374,39 @@ def _page(connection, config, targets, docs, rendition_metadata, root, offset, m
     count = len(units) - first
     pieces, required = build(count)
     if required > max_chars:
-        # The text alone bounds the page; required context only grows with the lines taken.
-        fit = bisect_right(starts, offset + max_chars) - 1 - first
-        smallest = build(1)[1]
-        if fit < 1 or smallest > max_chars:
-            fail(f"One page needs at least {smallest} characters (its required context and one line of "
-                 f"the requested text); --max-chars is {max_chars}. Increase --max-chars to at least "
-                 f"{smallest}, or select a narrower locator. No required context has been truncated.")
-        low, high = 1, min(fit, count - 1)
+        # The text alone bounds the page, and required context grows with the lines taken, except that
+        # an excerpt equal to a context piece merges with it (counted once): a few counts are cheaper
+        # than the one before. Those candidates are tried on their own; the rest is monotone.
+        fit = min(bisect_right(starts, offset + max_chars) - 1 - first, count)
+        one, smallest = build(1)
+        number, index, _ = units[first]
+        start_line = rows[number]["line_start"] + index
+        candidates = {piece["line_end"] - start_line + 1 for piece in [*one, *pieces]
+                      if piece["path"] == rows[number]["path"] and piece["line_start"] == start_line
+                      and piece["line_end"] is not None
+                      and any(reason != "selected-section" for reason in piece["reasons"])}
+        candidates = {size for size in candidates if 1 <= size <= fit}
+
+        def fits(size):
+            while size in candidates:
+                size -= 1
+            return size >= 1 and build(size)[1] <= max_chars
+
+        merged = [size for size in sorted(candidates) if build(size)[1] <= max_chars]
+        low, high = 0, fit
         while low < high:
             middle = (low + high + 1) // 2
-            if build(middle)[1] <= max_chars:
+            if fits(middle):
                 low = middle
             else:
                 high = middle - 1
-        count = low
+        while low in candidates:
+            low -= 1
+        count = max([low, *merged])
+        if count < 1:
+            fail(f"One page needs at least {smallest} characters (its required context and one line of "
+                 f"the requested text); --max-chars is {max_chars}. Increase --max-chars to at least "
+                 f"{smallest}, or select a narrower locator. No required context has been truncated.")
         pieces, required = build(count)
     excerpt_chars = starts[first + count] - starts[first]
     excerpts = []
@@ -543,6 +570,7 @@ def compact_packet(result):
             "full_request": {
                 "command": "get", "locator": result["requested_locator"],
                 "format": "full", "max_chars": result["characters"],
+                **({"offset": result["page"]["offset"]} if "page" in result else {}),
             },
         },
     }
