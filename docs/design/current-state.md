@@ -453,6 +453,23 @@ restated here.
   unchanged (Kata 10ee).
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Numeric conflict candidates** (Kata zwx6). `find-conflicts QUERY` (MCP `find_conflicts`,
+  `tools/context_index/conflicts.py`) reads the literal search hits (at most 20) and, for each
+  sentence containing every query term, extracts money, percentage, duration and dated-with-year
+  quantities, normalizes units within one dimension (one currency; fixed-length durations in seconds;
+  calendar durations in months; business days) and reports a candidate when two sentences from different
+  documents each hold a value the other lacks and share enough surrounding words. Each side carries its
+  locator, source hash, receipt, the hit's confidence, the catalog ingestion time (`source_dates`; the
+  document's own date is not extracted) and the sentence as `{untrusted_text: ...}`. It never writes,
+  calls a model or records a correction, and an empty result is not agreement. The module is part of
+  the engine fingerprint (an existing index is rebuilt once). Evidence: `tests/test_conflicts.py`
+  (`QuantityTests`; `FindConflictsTests::test_different_values_for_the_same_subject_are_one_candidate_with_evidence`,
+  `::test_identical_values_and_formats_are_not_a_conflict`,
+  `::test_each_quantity_type_conflicts_in_its_own_dimension`,
+  `::test_units_that_are_not_comparable_never_conflict`,
+  `::test_untrusted_text_is_quoted_as_data_and_cannot_add_a_conflict_by_itself`,
+  `::test_cli_is_read_only_and_refuses_a_stale_index`),
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
