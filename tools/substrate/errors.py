@@ -14,3 +14,13 @@ class SubstrateFailure(Exception):
 
 class BackupFailure(SubstrateFailure):
     """A ``Backup`` backend refused or could not complete an operation."""
+
+
+REFUSED = "refused"
+UNKNOWN_FILTER = "unknown-filter"
+NO_CONFIG = "no-config"
+
+
+class RetrieverFailure(SubstrateFailure):
+    """A ``Retriever`` backend refused a request. A refusal that the local index raised keeps it as
+    ``__cause__`` and its message, so callers print the same text as before."""

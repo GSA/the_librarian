@@ -1294,8 +1294,9 @@ restated here.
   on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
-- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
-  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **`Backup` and `Retriever` are implemented.** `DocumentStore` and `Extractor` are declared with no
+  backend; Katas 54rw and haa0 implement them and may refine their signatures. `Retriever` is described in
+  [Retriever port and the local backend](#retriever-port-and-the-local-backend-kata-qmpw).
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1317,16 +1318,57 @@ restated here.
   nothing unless applied and honors `store`. A new backend subclasses it the same way.
   Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
   reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
-  value types are declared; only `backup` has a backend), and the existing `tests/test_backups.py`,
+  value types are declared; `backup` and `retriever` have backends), and the existing `tests/test_backups.py`,
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
+### Retriever port and the local backend (Kata qmpw)
+
+- **Port.** `Retriever` (`tools/substrate/ports.py`) has `lanes`, `search`, `absence`, `get` and `get_many`.
+  `search(query, limit=, filters=)` returns a `SearchResult` (`values.py`): section-level `SearchHit`s (locator,
+  `version_id` = the document's source SHA-256, raw `score`, the `lane` and `mode` actually used, excerpt and the
+  backend's full discovery `record`), the result's lane and mode, the confidence block, the count of passages
+  `exclude` left out and a `filtered` note when exclusion emptied the result. Scores are the lane's own raw
+  values and are never normalized across lanes: the local lane reports FTS5 `bm25` (lower ranks better).
+- **Filters apply before `LIMIT`.** `filters` accepts `path` (one selected document), `versions` (a list of
+  source SHA-256 hashes; only those versions' sections can rank) and `confidence` (`include`, `last`, `exclude`).
+  The SQL in `context_index.lexical_search` applies all three in the `WHERE`/`ORDER BY`, so a filtered-out
+  section never uses up a result slot. An unknown filter, a malformed version pin or an invalid mode raises
+  `RetrieverFailure` (code `unknown-filter` or `refused`).
+- **Absence is a separate, lexical-only operation.** `absence(query, filters=)` returns the existing
+  classification (`absent-corpus`, `absent-partial`, `present-uncombined`) with `lane: "lexical"`, over the same
+  `path`/`versions` scope as `search` (`scope` is `selection`, `path` or `versions`). Empty search results stay
+  empty and the `search` command attaches this report only when exclusion did not cause the emptiness; a
+  semantic or hybrid lane (Kata tk68) may add ranking lanes but must not answer `absence`. Absence reports what is
+  indexed, never that a fact does not exist.
+- **Local backend.** `tools/substrate/local_retriever.py` (`LocalRetriever`, name `local`, one `lexical` lane)
+  wraps the existing code without changing it: `search` calls `context_index.lexical_search` (the former body of
+  `search`, now returning hits with raw scores and source hashes), `absence` calls `classify_absence`, and `get` /
+  `get_many` call `packets.packet` / `packets.packet_many` (budgets, qualification context, confidence,
+  corrections, and the typed `stale` and `superseded` statuses are unchanged). It is bound to one read-only
+  index connection, the instance root and the selection config (`registry.retriever("local", connection=...,
+  root=..., config=...)`). The index's `IndexError_` becomes `RetrieverFailure` (code `refused`) with the same
+  message and the original as `__cause__`.
+- **Callers.** `python -m tools.context_index.context_index` `search`, `get` and `get-many` (and so the MCP server,
+  which runs it) reach the backend through the port. `context_index.search` keeps its signature and JSON result and
+  is itself built on the port, so `find-conflicts` and `tools.evals` see the same envelope. Arguments, output,
+  exit codes and error text are unchanged.
+- **Evidence.** Contract: `tests/substrate_contract.py::RetrieverContract`, run against the local backend by
+  `tests/test_substrate_local_retriever.py::LocalRetrieverContract` (lane/mode reported, rank order, limit,
+  path and version filters before the limit, malformed pins, low-confidence modes and `exclude` before the limit,
+  the `low-confidence-excluded` result, lexical-only absence and its scope, version-pinned `get`/`get_many`,
+  superseded receipts, coded refusals). No-behavior-change eval: `tests/test_retriever_eval.py` compares
+  `python -m tests.retriever_eval` (synthetic corpus, 14 searches including absence, exclusion and an open claim
+  correction, plus the `tools.evals` scorecard aggregates and per-case outcomes) with
+  `tests/retriever_eval_golden.json`, which was recorded on the commit before the port.
 
 ## 5. Catalog validation, writers and cost
 
 This section is the product of several performance passes. The current behavior
 is what matters; the chain of how it got here is in git history and the Katas
 (fg46, yxc2, 2c1h, wjf9, 2r8q, 3re5, 2vfn, 1mbc, 2rye).
+
 
 ### What a catalog write validates
 

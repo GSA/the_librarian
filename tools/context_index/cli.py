@@ -15,9 +15,10 @@ from tools.context_index.context_index import (
 )
 from tools.context_index import conflicts, corrections, flags as integrity_flags
 from tools.context_index.packets import (
-    compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
-    validate_source_hash,
+    render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
 )
+from tools.substrate import registry
+from tools.substrate.errors import RetrieverFailure
 
 
 def arguments(argv=None):
@@ -206,6 +207,7 @@ def main(argv=None):
                     print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
                                               database=str(db), **count_index(connection)), ensure_ascii=False))
                 fail("Index is stale; run build. " + "; ".join(reasons))
+            retriever = registry.retriever("local", connection=connection, root=root, config=config)
             if args.command == "status":
                 superseded_count = connection.execute(
                     "SELECT count(*) FROM superseded_receipts").fetchone()[0]
@@ -215,17 +217,15 @@ def main(argv=None):
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence)
+                                low_confidence=args.low_confidence)  # served by the Retriever port
             elif args.command == "find-conflicts":
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
-                result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash)
-                if args.format == "compact":
-                    result = compact_packet(result)
+                result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
+                                       expected_source_hash=args.expected_source_hash)
             elif args.command == "get-many":
-                result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root, expected_source_hashes=pins)
+                result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
+                                            expected_source_hashes=pins)
             # Refuse a result if the inputs changed while assembling it.
             reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
             if reasons:
@@ -236,7 +236,7 @@ def main(argv=None):
                               if args.command in ("get", "get-many", "find-conflicts") else None),
         ))
         return 0
-    except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
+    except (IndexError_, RetrieverFailure, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
     finally:

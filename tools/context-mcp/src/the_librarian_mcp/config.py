@@ -22,7 +22,7 @@ TOOLKIT_FILES = frozenset({
     "tools/__init__.py",
     "tools/policy.py", "tools/backups.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
     "tools/substrate/values.py", "tools/substrate/ports.py", "tools/substrate/registry.py",
-    "tools/substrate/local_backup.py", "tools/durable.py", "tools/file_identity.py",
+    "tools/substrate/local_backup.py", "tools/substrate/local_retriever.py", "tools/durable.py", "tools/file_identity.py",
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",
     "tools/context_index/cli.py", "tools/context_index/compact_records.py",
     "tools/context_index/conflicts.py",

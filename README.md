@@ -192,7 +192,7 @@ claim correction (`tools.review_events.corrections`).
 | `config/intake-exclusions.example.json` | Template for `config/intake-exclusions.local.json` path/extension rules |
 | `config/agent-origin.example.json` | Template for `config/*.local.json` agent-origin cohort declarations |
 
-Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
+Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). `search`, `get` and `get-many` run through the `Retriever` port's `local` backend ([design](docs/design/current-state.md#retriever-port-and-the-local-backend-kata-qmpw)). Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
 
 ## Interfaces
 
