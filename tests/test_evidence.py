@@ -82,6 +82,23 @@ class DocumentEvidence(EvidenceCase):
         self.assertIn("> Legal holds suspend deletion.", narrow)
         self.assertNotIn("Backups are kept", narrow)
 
+    def test_render_keeps_trailing_spaces_and_blank_quote_lines(self):
+        self.write("# Notes\n\nHard break  \nnext line\n")
+        self.build()
+        lines = self.render("documents/policy.md#notes").splitlines()
+        self.assertIn("> Hard break  ", lines)
+        self.assertIn(">", lines)
+
+    def test_render_carries_open_corrections_into_the_block(self):
+        self.assertNotIn("Qualification", self.render(LOCATOR))
+        corrections.append(self.root, [{
+            "kind": "dispute", "locator": LOCATOR, "claim": CLAIM, "summary": "The schedule says 90 days.",
+            "source": SOURCE}], "test-runner", "req-1", corrections.status(self.root)["state_token"])
+        block = self.render(LOCATOR)
+        self.assertIn("- Qualification `open-correction`:", block)
+        self.assertIn("The schedule says 90 days.", block)
+        self.assertIn("> Backups are kept for 30 days before deletion.", block)
+
     def test_a_current_pin_checks_current_and_each_change_has_its_own_state(self):
         block = self.render(LOCATOR, "documents/policy.md#exceptions")
         self.assertEqual(self.states(block), ["current", "current"])
@@ -187,6 +204,7 @@ class RenditionEvidence(EvidenceCase):
         self.assertEqual((pin["receipt_id"], pin["locator"]), ("D1", locator))
         self.assertIn("Receipt: `D1`", block)
         self.assertEqual(self.states(block), ["current"])
+        self.assertNotIn("Qualification", block)
         extraction = self.root / prepared["rendition"]
         extraction.write_bytes(extraction.read_bytes() + b" ")
         out, err = io.StringIO(), io.StringIO()
@@ -196,8 +214,23 @@ class RenditionEvidence(EvidenceCase):
         self.assertEqual(item["state"], "integrity-changed")
         self.assertEqual(item["receipt_id"], "D1")
         self.assertEqual(item["integrity"][0]["problem"], "hash-differs")
+        self.assertEqual(item["qualifications"], ["integrity-changed"])
+        self.assertIn("- Qualification `integrity-changed`:", self.render(locator))
         # The document stays readable: the pin is still bound to the same source hash.
         self.assertEqual(item["current_source_hash"], item["expected_source_hash"])
+
+    def test_a_docling_pin_cites_its_source_location_not_record_ordinals_as_lines(self):
+        prepared = self.selected_text()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE rendition_documents SET payload=json_set(payload,'$.format','docling')")
+            db.commit()
+        locator = prepared["rendition"] + "#line-1"
+        block = self.render(locator)
+        [pin] = [json.loads(match) for match in MARKER.findall(block)]
+        self.assertEqual((pin["line_start"], pin["line_end"]), (None, None))
+        self.assertIn("Location in the retained extraction (not source lines):", block)
+        self.assertNotIn("- Lines:", block)
+        self.assertEqual(self.states(block), ["current"])
 
     def test_a_receipt_replaced_through_correction_of_is_superseded_with_its_replacement(self):
         prepared = self.selected_text()
