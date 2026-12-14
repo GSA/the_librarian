@@ -13,7 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import corrections, flags as integrity_flags
+from tools.context_index import corrections, flags as integrity_flags, validity as document_validity
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -27,7 +27,10 @@ def arguments(argv=None):
     parser.add_argument("--db", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build")
-    commands.add_parser("status")
+    state = commands.add_parser("status")
+    state.add_argument("--as-of", metavar="YYYY-MM-DD",
+                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                            "expired and not-yet-effective text is marked low confidence, never hidden")
     find = commands.add_parser("search")
     find.add_argument("query")
     find.add_argument("--limit", type=int, default=5)
@@ -35,6 +38,9 @@ def arguments(argv=None):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    find.add_argument("--as-of", metavar="YYYY-MM-DD",
+                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                           "expired and not-yet-effective text is marked low confidence, never hidden")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -45,6 +51,9 @@ def arguments(argv=None):
     get.add_argument("--expected-source-hash",
                      help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
                           "status stale with the current hash and no text")
+    get.add_argument("--as-of", metavar="YYYY-MM-DD",
+                     help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                          "expired and not-yet-effective text is marked low confidence, never hidden")
     many = commands.add_parser("get-many", help="Retrieve 1..10 complete packets sharing exact source spans")
     many.add_argument("locators", nargs="*")
     many.add_argument("--max-chars", type=int, default=30000,
@@ -56,6 +65,9 @@ def arguments(argv=None):
     many.add_argument("--expected-source-hash", action="append", default=[], metavar="LOCATOR=HASH",
                       help="Pin a requested locator (as given) to a SHA-256 source hash; repeatable. "
                            "A mismatch returns that request as status stale with no text")
+    many.add_argument("--as-of", metavar="YYYY-MM-DD",
+                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                           "expired and not-yet-effective text is marked low confidence, never hidden")
     catalog = commands.add_parser("catalog", help="Query live metadata without requiring a document index")
     for option in ("kind", "receipt", "source", "path", "coverage", "audience", "after", "expected-state"):
         catalog.add_argument("--" + option)
@@ -203,18 +215,20 @@ def main(argv=None):
                 result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
                                   superseded_receipts=superseded_count,
                                   claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                  validity=document_validity.read(connection, root, args.as_of).summary(connection),
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence)
+                                low_confidence=args.low_confidence, as_of=args.as_of)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash)
+                                expected_source_hash=args.expected_source_hash, as_of=args.as_of)
                 if args.format == "compact":
                     result = compact_packet(result)
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root, expected_source_hashes=pins)
+                                     format_=args.format, root=root, expected_source_hashes=pins,
+                                     as_of=args.as_of)
             # Refuse a result if the inputs changed while assembling it.
             reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
             if reasons:

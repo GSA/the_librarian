@@ -352,6 +352,18 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(requests[1]["packet"]["pieces"])
                     res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "ABC"})
                     self.assertTrue(res.is_error)
+                    # Kata 252m: as_of is accepted by every read tool; no declaration means current.
+                    for tool, arguments in (("search", {"query": "override"}), ("get", {"locator": hit}),
+                                            ("get_many", {"locators": [hit]})):
+                        res = await session.call_tool(tool, {**arguments, "as_of": "2025-02-01"})
+                        self.assertFalse(res.is_error, tool)
+                        self.assertEqual(json.loads(res.content[0].text)["as_of"], "2025-02-01", tool)
+                    res = await session.call_tool("status", {"as_of": "2025-02-01"})
+                    self.assertEqual(json.loads(res.content[0].text)["validity"], {"store": "absent"})
+                    for tool, arguments in (("search", {"query": "override"}), ("get", {"locator": hit}),
+                                            ("get_many", {"locators": [hit]}), ("status", {})):
+                        res = await session.call_tool(tool, {**arguments, "as_of": "yesterday"})
+                        self.assertTrue(res.is_error, tool)
 
 
 class MCPSupersession(unittest.IsolatedAsyncioTestCase):

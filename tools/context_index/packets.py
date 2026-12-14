@@ -7,7 +7,9 @@ import posixpath
 import re
 from urllib.parse import unquote, urlsplit
 
-from tools.context_index import confidence, corrections, flags as integrity_flags, renditions
+from tools.context_index import (
+    confidence, corrections, flags as integrity_flags, renditions, validity as document_validity,
+)
 from tools.context_index.context_index import (
     REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
 )
@@ -135,8 +137,11 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
 
 
 def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
-           expected_source_hash=None):
+           expected_source_hash=None, as_of=None, validity=None):
     """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
+
+    ``as_of`` (YYYY-MM-DD, default today UTC) evaluates declared document validity windows; ``validity``
+    is the already evaluated ``context_index.validity.Validity`` a batch shares between its packets.
 
     ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
     a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned."""
@@ -164,7 +169,10 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         if stale is not None:
             return stale
     flagged = integrity_flags.load(connection)
-    docs = {row["path"]: {**row, "confidence": flagged.label_text(row["path"], row["confidence"])}
+    if validity is None:
+        validity = document_validity.read(connection, root, as_of)
+    docs = {row["path"]: {**row, "confidence": validity.label_text(
+                row["path"], flagged.label_text(row["path"], row["confidence"]))}
             for row in connection.execute(
                 "SELECT d.*,c.label AS confidence FROM documents d JOIN document_confidence c USING(path)")}
     rendition_metadata = dict(connection.execute("SELECT path,payload FROM rendition_documents"))
@@ -208,12 +216,16 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
     if claims is _LOAD:
         claims = corrections.load(root)
     corrections.annotate_pieces(connection, pieces, corrections.place(connection, claims))
+    if validity.shown():
+        for piece in pieces:
+            piece["validity"] = validity.view(piece["path"])
     result = envelope(
         root=root, command="get", requested_locator=requested, locator=requested if whole else selected["locator"],
         caveat="Exact source text with inherited/configured context, not a synthesized or verified answer.",
         characters=required, confidence=confidence.summary(piece["confidence"] for piece in pieces),
         pieces=pieces, outbound_links=links,
     )
+    validity.stamp(result)
     selected_renditions = {piece["path"] for piece in pieces} & rendition_metadata.keys()
     if selected_renditions:
         result["renditions"] = {path: json.loads(rendition_metadata[path])
@@ -317,12 +329,12 @@ def _outbound_links(connection, pieces, docs, rendition_metadata):
 
 
 # Per-document fields compact and get-many formats share once per document instead of per piece.
-DOCUMENT_KEYS = ("path", "role", "source_hash", "confidence")
+DOCUMENT_KEYS = ("path", "role", "source_hash", "confidence", "validity")
 
 
 def _shared(piece):
     """The per-document fields of ``piece``; its confidence without read-time (correction) reasons."""
-    return {**{key: piece[key] for key in DOCUMENT_KEYS},
+    return {**{key: piece[key] for key in DOCUMENT_KEYS if key in piece},
             "confidence": confidence.document_label(piece["confidence"])}
 
 
@@ -385,7 +397,7 @@ def validate_expected_hashes(locators, expected_source_hashes):
 
 
 def packet_many(connection, config, locators, max_chars=30000, *, format_="compact", root=None,
-                expected_source_hashes=None):
+                expected_source_hashes=None, as_of=None):
     """Pool exact spans without merging the per-request qualification relationships.
 
     ``expected_source_hashes`` maps a requested locator, as given, to the source hash it is pinned to."""
@@ -399,10 +411,11 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
     requests = []
     characters = 0
     claims = corrections.load(root)
+    validity = document_validity.read(connection, root, as_of)
     labels = []
     for locator in locators:
         original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims,
-                          expected_source_hash=expected_source_hashes.get(locator))
+                          expected_source_hash=expected_source_hashes.get(locator), validity=validity)
         projected = compact_packet(original) if format_ == "compact" else original
         if original.get("status") in ("superseded", "stale"):
             requests.append({
@@ -444,7 +457,7 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
             "input_locator": locator,
             "packet": {
                 **{key: value for key, value in projected.items()
-                   if key not in ("audience", "notice", "documents", "pieces", "confidence")},
+                   if key not in ("audience", "notice", "documents", "pieces", "confidence", "as_of")},
                 "pieces": pieces,
             },
         })
@@ -452,6 +465,7 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
         root=root, command="get-many", format=f"qualified-many-{format_}-v2",
         characters=characters, document_count=len(documents), span_count=len(spans),
         confidence=confidence.summary(labels),
+        **validity.stamp({}),
         documents=documents, spans=spans, requests=requests,
         reference_notice="All references are local to this response. Each request's ordered pieces "
                          "retain its qualification relationships; resolve span_ref through spans and "
