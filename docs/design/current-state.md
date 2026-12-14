@@ -453,6 +453,18 @@ restated here.
   unchanged (Kata 10ee).
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Kata evidence blocks.** `evidence-render LOCATOR...` (1..10 locators, `--max-chars`) prints a
+  markdown block for a Kata issue body or comment: per passage the locator, receipt (`none` for a
+  maintained document), source SHA-256, line range and the exact quote, plus one
+  `<!-- librarian-evidence/v1 {...} -->` pin line. `evidence-check [FILE]` (standard input by default,
+  at most 1 MiB and 50 pins) reads only whole-line pins, so quoted text elsewhere in an issue cannot
+  add one, and reports each as `superseded` (receipt replaced via `correction_of`, with the
+  replacement locator), `missing` (document no longer selected), `stale` (document hash changed, with
+  the replacement locator and no text), `integrity-changed` (the recorded audit flagged a retained
+  file), `corrected` (an open claim correction applies to the passage) or `current`, in that
+  precedence. `--strict` exits 3 unless every item is `current`. Both commands read a fresh index
+  and write nothing; no MCP tool writes to Kata (Kata r9bd).
+  Evidence: `tests/test_evidence.py::DocumentEvidence`, `::RenditionEvidence`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
