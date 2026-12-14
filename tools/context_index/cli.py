@@ -13,7 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import corrections, evidence, flags as integrity_flags
+from tools.context_index import conflicts, corrections, evidence, flags as integrity_flags
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -35,6 +35,15 @@ def arguments(argv=None):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    conflict = commands.add_parser(
+        "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
+                               "among the literal search hits for a query; read-only, no model")
+    conflict.add_argument("query")
+    conflict.add_argument("--limit", type=int, default=conflicts.MAX_HITS,
+                          help=f"Search hits examined, at most {conflicts.MAX_HITS} (default {conflicts.MAX_HITS})")
+    conflict.add_argument("--path")
+    conflict.add_argument("--max-output-chars", type=int,
+                          help="Limit the complete serialized response, including its final newline")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -227,6 +236,8 @@ def main(argv=None):
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
                                 low_confidence=args.low_confidence)
+            elif args.command == "find-conflicts":
+                result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
                                 expected_source_hash=args.expected_source_hash)
@@ -248,7 +259,8 @@ def main(argv=None):
             return 0
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
-            max_output_chars=args.max_output_chars if args.command in ("get", "get-many") else None,
+            max_output_chars=(args.max_output_chars
+                              if args.command in ("get", "get-many", "find-conflicts") else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT

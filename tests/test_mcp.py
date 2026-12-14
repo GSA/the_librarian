@@ -127,7 +127,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     await session.initialize()
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings"})
+                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings", "find_conflicts"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
@@ -352,6 +352,15 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(requests[1]["packet"]["pieces"])
                     res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "ABC"})
                     self.assertTrue(res.is_error)
+                    # Kata zwx6: candidate numeric conflicts are read-only and bounded.
+                    res = await session.call_tool("find_conflicts", {"query": "override"})
+                    self.assertFalse(res.is_error)
+                    found = json.loads(res.content[0].text)
+                    self.assertEqual((found["command"], found["conflicts"], found["hits_examined"]),
+                                     ("find-conflicts", [], 1))
+                    for arguments in ({"query": "override", "limit": 21}, {"query": "override", "limit": 0}):
+                        res = await session.call_tool("find_conflicts", arguments)
+                        self.assertTrue(res.is_error, arguments)
 
 
 class MCPSupersession(unittest.IsolatedAsyncioTestCase):

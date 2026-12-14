@@ -467,6 +467,23 @@ restated here.
   precedence, and lists the passage's current `qualifications`. `--strict` exits 3 unless every item is `current`. Both commands read a fresh index
   and write nothing; no MCP tool writes to Kata (Kata r9bd).
   Evidence: `tests/test_evidence.py::DocumentEvidence`, `::RenditionEvidence`.
+- **Numeric conflict candidates** (Kata zwx6). `find-conflicts QUERY` (MCP `find_conflicts`,
+  `tools/context_index/conflicts.py`) reads the literal search hits (at most 20) and, for each
+  sentence containing every query term, extracts money, percentage, duration and dated-with-year
+  quantities, normalizes units within one dimension (one currency; fixed-length durations in seconds;
+  calendar durations in months; business days) and reports a candidate when two sentences from different
+  documents each hold a value the other lacks and share enough surrounding words. Each side carries its
+  locator, source hash, receipt, the hit's confidence, the catalog ingestion time (`source_dates`; the
+  document's own date is not extracted) and the sentence as `{untrusted_text: ...}`. It never writes,
+  calls a model or records a correction, and an empty result is not agreement. The module is part of
+  the engine fingerprint (an existing index is rebuilt once). Evidence: `tests/test_conflicts.py`
+  (`QuantityTests`; `FindConflictsTests::test_different_values_for_the_same_subject_are_one_candidate_with_evidence`,
+  `::test_identical_values_and_formats_are_not_a_conflict`,
+  `::test_each_quantity_type_conflicts_in_its_own_dimension`,
+  `::test_units_that_are_not_comparable_never_conflict`,
+  `::test_untrusted_text_is_quoted_as_data_and_cannot_add_a_conflict_by_itself`,
+  `::test_cli_is_read_only_and_refuses_a_stale_index`),
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
@@ -1279,6 +1296,45 @@ restated here.
   `ReadinessTests`, `VerifyTests` for hostile entries, tampered hashes, forged flags and wrong snapshots, and
   `RoundTripTests::test_a_backup_restores_into_a_new_path_and_is_searchable`: extract into a fresh toolkit
   copy, `context_index build`, `initialize --relocate`, `store_audit`, `integrity audit`, `search`).
+
+### Substrate ports and the local Backup backend (Kata abte; umbrella 5zyd)
+
+- **Ports.** `tools/substrate/` declares the seams between The Librarian's own scope (qualification,
+  selection, confidence, corrections, ontology, the curated MCP contract) and the machinery it shares with
+  document-bank style stores. `ports.py` has four runtime-checkable `typing.Protocol`s: `DocumentStore`
+  (put, versions, read, supersede, verify integrity, change feed), `Extractor` (capabilities per format,
+  extract), `Retriever` (search, get, a separate lexical-only `absence`) and `Backup`. `values.py` has the
+  frozen value types they exchange (`Document`, `Version`, `Rendition`, `SearchHit`, `ChangePage`), modeled
+  on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
+  body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
+  unknown name raises `ValueError`).
+- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
+  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
+  code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
+  (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
+  `inventory` and `prune(store=..., apply=...)` call each initialized store's own `backup_inventory` and
+  `prune`, so `tools.backups` keeps per-store retention, verification and the optional-store rule
+  (claim corrections and agent learnings are skipped until initialized). An unknown `store` raises
+  `BackupFailure("unknown-store")`. The per-store snapshot mechanics (`daily_snapshot`, `prune`, receipts) stay
+  in `tools/backups.py` and the stores.
+- **Callers.** `python -m tools.backups` (`status`, `prune`) and `python -m tools.instance_backup`
+  (`create`, `verify`, `inspect`) reach the backend through `registry.backup("local")`. Their arguments, JSON output,
+  exit codes and error text are unchanged. Stores still call `tools.backups.daily_snapshot` directly on the write path;
+  that is internal to the local backend and is not part of the port.
+- **No storage change.** No schema, receipt or archive format changed; the schema snapshots are untouched.
+- **Contract tests.** `tests/substrate_contract.py` has `SubstrateContract` (temporary-workspace plumbing) and
+  `BackupContract`, mixins a backend's test module combines with `unittest.TestCase` and completes with
+  `make_backend`, `prepare_instance` and `corrupt`. They check: a created backup verifies and lists its stores;
+  `inspect` does not claim verification; a damaged backup raises `BackupFailure`; `create` never replaces a
+  backup and refuses an output inside the instance; `inventory` lists every initialized store; `prune` changes
+  nothing unless applied and honors `store`. A new backend subclasses it the same way.
+  Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
+  reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
+  value types are declared; only `backup` has a backend), and the existing `tests/test_backups.py`,
+  `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
+- **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
+  `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
 
 ## 5. Catalog validation, writers and cost
 
