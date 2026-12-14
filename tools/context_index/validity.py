@@ -12,7 +12,7 @@ and not-yet-effective text is never hidden: the document carries the low-confide
 --low-confidence last|exclude`` treats it as low like any other low-confidence document.
 """
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 import json
 
 from tools.context_index import confidence
