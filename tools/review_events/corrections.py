@@ -123,14 +123,8 @@ def check_source(source, kind, recorded=None):
                 "A document or transcript source has no question fields")
 
 
-def check_record(record):
-    """One stored record, on its own; ``replay`` checks it against the history."""
-    _exact(record, RECORD_FIELDS, "Correction record")
-    require(isinstance(record["correction_id"], str) and ID.fullmatch(record["correction_id"]) is not None,
-            "Invalid correction_id")
-    kind = record["kind"]
-    require(kind in KINDS, "kind must be one of " + ", ".join(KINDS))
-    target = record["target"]
+def check_target(target):
+    """One stored target: where the quoted claim sat, its indexed source hash and the claim hash."""
     _exact(target, TARGET_FIELDS, "target")
     _text(target["locator"], "locator")
     contract.relative(target["path"])
@@ -148,6 +142,17 @@ def check_record(record):
             and RECEIPT.fullmatch(target["receipt_id"]) is not None, "Invalid target receipt_id")
     _text(target["claim"], "claim")
     require(target["claim_sha256"] == claim_hash(target["claim"]), "claim_sha256 does not hash the claim")
+
+
+def check_record(record):
+    """One stored record, on its own; ``replay`` checks it against the history."""
+    _exact(record, RECORD_FIELDS, "Correction record")
+    require(isinstance(record["correction_id"], str) and ID.fullmatch(record["correction_id"]) is not None,
+            "Invalid correction_id")
+    kind = record["kind"]
+    require(kind in KINDS, "kind must be one of " + ", ".join(KINDS))
+    target = record["target"]
+    check_target(target)
     if kind == "correct":
         _text(record["statement"], "statement")
     else:
