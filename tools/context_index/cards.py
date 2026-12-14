@@ -158,14 +158,14 @@ def match(root, question, limit=MAX_LIMIT, manifest=None, db=None):
     except store.contract.ReviewError as error:
         fail(f"Answer-card store failed validation; no result returned: {error}")
     result = {"command": "match-cards", "notice": NOTICE, "matches": [], "stale": []}
-    if snapshot is None:
-        return envelope(root=root, status="no_match", store="absent", **result)
-    ranked = sorted(((score(asked, terms(card["question"])), snapshot.sequence[card["card_id"]], card)
-                     for card in snapshot.cards if snapshot.status(card["card_id"]) == "approved"),
-                    key=lambda item: (-item[0], -item[1]))
-    candidates = [(value, card) for value, _, card in ranked if value > 0][:limit]
-    if candidates:
-        with closing(_fresh(root, manifest, db)) as connection:
+    with closing(_fresh(root, manifest, db)) as connection:  # refused for every question, like search and get
+        if snapshot is None:
+            return envelope(root=root, status="no_match", store="absent", **result)
+        ranked = sorted(((score(asked, terms(card["question"])), snapshot.sequence[card["card_id"]], card)
+                         for card in snapshot.cards if snapshot.status(card["card_id"]) == "approved"),
+                        key=lambda item: (-item[0], -item[1]))
+        candidates = [(value, card) for value, _, card in ranked if value > 0][:limit]
+        if candidates:
             placements = corrections.place(connection, corrections.load(root))
             flagged = integrity_flags.load(connection)
             for value, card in candidates:

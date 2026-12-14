@@ -194,6 +194,19 @@ class Matching(CardCase):
         corrections.append(self.root, drafts, "operator-1", "req-c1", state)
         self.assertEqual(self.match()["status"], "matched")
 
+    def test_a_stale_index_is_refused_even_when_no_card_could_match(self):
+        self.write(POLICY.replace("Logs are", "Logs were"))  # changed, not rebuilt
+        with self.assertRaisesRegex(index.IndexError_, "stale"):
+            self.match("What is the escalation path?")  # empty store
+        self.write(POLICY)
+        self.approved()
+        self.write(POLICY.replace("Logs are", "Logs were"))
+        with self.assertRaisesRegex(index.IndexError_, "stale"):
+            self.match("What is the escalation path?")  # approved card, unrelated question
+        self.store_db.unlink()
+        with self.assertRaisesRegex(index.IndexError_, "stale"):
+            self.match()  # absent store
+
     def test_a_recorded_integrity_flag_makes_the_card_stale(self):
         self.approved()
         before = flags.identity(self.db)
