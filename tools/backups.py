@@ -16,6 +16,7 @@ import stat
 import sys
 
 from tools.durable import fsync_directory
+from tools.substrate.errors import BackupFailure
 
 DEFAULT_RETENTION_DAYS = 7
 RECEIPT_FIELDS = {"backup_version", "created_at", "reason", "database", "sha256", "bytes", "state"}
@@ -278,23 +279,16 @@ def main(argv=None):
     prune_command.add_argument("--apply", action="store_true", help="delete; the default is a dry run")
     args = parser.parse_args(argv)
     try:
-        from tools.catalog import catalog_store
-        from tools.review_events import corrections, event_store, learnings, validity
-        stores = {"catalog": catalog_store, "review-events": event_store, "claim-corrections": corrections,
-                  "agent-learnings": learnings, "document-validity": validity}
-        if args.command == "status" or args.store == "all":
-            for name in ("claim-corrections", "agent-learnings", "document-validity"):
-                if not stores[name].locations(args.root)[1].exists():
-                    del stores[name]  # an instance that never initialized the optional store
+        from tools.substrate import registry
+        backup = registry.backup("local")
         if args.command == "status":
-            result = {name: module.backup_inventory(args.root) for name, module in stores.items()}
+            result = backup.inventory(args.root)
         else:
-            chosen = stores if args.store == "all" else {args.store: stores[args.store]}
-            result = {name: module.prune(args.root, apply=args.apply) for name, module in chosen.items()}
+            result = backup.prune(args.root, store=args.store, apply=args.apply)
         sys.stdout.write(json.dumps({"command": args.command, **result}, sort_keys=True, separators=(",", ":")) + "\n")
         return 0
-    except (BackupError, OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
-        print("backups: " + (str(error) if isinstance(error, BackupError) else type(error).__name__), file=sys.stderr)
+    except (BackupError, BackupFailure, OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
+        print("backups: " + (str(error) if isinstance(error, (BackupError, BackupFailure)) else type(error).__name__), file=sys.stderr)
         return 1
 
 

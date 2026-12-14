@@ -87,6 +87,26 @@ returned, never hidden, but its confidence is low with the stable reason `expire
 text). Results echo `as_of` once a store exists or the caller passes it; `status` returns
 `validity.documents` counts by state. A malformed date or an invalid store refuses the read. An
 instance without the store reads exactly as before.
+## Numeric conflict candidates
+
+`find_conflicts(query, limit?, path?)` (CLI `find-conflicts QUERY [--limit N] [--path P]`) is a read-only,
+model-free precursor to contradiction-driven corrections. It runs the literal `search` (at most 20 hits,
+the default), splits each hit's indexed text into whole sentences, keeps the sentences that contain every
+query term (the section title counts) and extracts quantities that name their unit: money (`$5,000`,
+`2.5 million dollars`, `EUR 300`), percentages, durations (`30 days`, `two weeks`, `5 business days`) and
+dates with a year (ISO, `December 14, 2026`, `14 December 2026`, `12/14/2026` read month first). Units
+normalize within a dimension: one currency, fixed-length durations (compared in seconds), calendar
+durations (months) and business days; different dimensions never conflict (`90 days` is not compared with
+`3 months`). Two sentences from different documents conflict when each has a value the other lacks and
+their remaining words overlap (`context_similarity` at least 0.2); linked pairs form one candidate.
+`conflicts[]` gives `kind`, `dimension`, `unit`, `documents`, `match_confidence` (`level`
+`high`/`medium`/`low` from that overlap, lowered one step when a source is low confidence) and `values[]`,
+each with `evidence[]`: `locator`, `source_hash`, `receipt_id`, `matched`, the hit's `confidence`
+(and any `origin` or `corrections`), `source_dates.ingested_at` (the catalog commit time of the receipt;
+the document's own date is not extracted) and `quote`, the sentence wrapped as `{untrusted_text: ...}`.
+Candidates are not verdicts: read each locator with `get`, weigh what each source covers and its
+authority, and record a correction only when you confirm one. An empty result never shows that the
+sources agree; no hits returns the usual `absence` classification.
 
 ## Full-text audit log
 
