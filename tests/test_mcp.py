@@ -334,6 +334,24 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(many["format"], "qualified-many-full-v2")
                     self.assertEqual([d["confidence"]["level"] for d in many["documents"].values()], ["normal"])
                     self.assertEqual(many["confidence"]["level"], "normal")
+                    # Kata 10ee: version-pinned reads.
+                    hit = payload["hits"][0]["locator"]
+                    seen = next(iter(many["documents"].values()))["source_hash"]
+                    res = await session.call_tool("get", {"locator": hit, "expected_source_hash": seen})
+                    self.assertTrue(json.loads(res.content[0].text)["pieces"])
+                    res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "0" * 64})
+                    stale = json.loads(res.content[0].text)
+                    self.assertEqual((stale["status"], stale["current_source_hash"], stale["replacement_locator"]),
+                                     ("stale", seen, hit))
+                    self.assertNotIn("pieces", stale)
+                    res = await session.call_tool("get_many", {
+                        "locators": [hit, "documents/custom.md"],
+                        "expected_source_hashes": {hit: "0" * 64}})
+                    requests = json.loads(res.content[0].text)["requests"]
+                    self.assertEqual([r.get("status") for r in requests], ["stale", None])
+                    self.assertTrue(requests[1]["packet"]["pieces"])
+                    res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "ABC"})
+                    self.assertTrue(res.is_error)
 
 
 class MCPSupersession(unittest.IsolatedAsyncioTestCase):

@@ -56,6 +56,19 @@ no freshness check on `catalog`, and the same untrusted-text wrapping. `status` 
 `expose_catalog`, and every audit record carries it. Clients that listed unselected receipts through
 `catalog` must now ask the operator for this flag.
 
+## Version-pinned reads
+
+`get` takes an optional `expected_source_hash` (the 64-character SHA-256 `source_hash` an earlier read
+returned for the locator's document); `get_many` takes `expected_source_hashes`, a map from a requested
+locator, exactly as given, to its pinned hash. When the selected document holding that locator now has a
+different hash, the read (or that request in the batch) returns `status: "stale"` with
+`expected_source_hash`, `current_source_hash`, `path`, `receipt_id` (extracted renditions; `null` for
+`documents[]`) and `replacement_locator`, and no text. Reread the replacement locator and re-qualify what
+the earlier read supported. Only the requested document is pinned, not context drawn from other
+documents; a superseded receipt still returns `status: "superseded"`. Omitting the pin leaves reads
+unchanged. The CLI takes `get --expected-source-hash=HASH` and repeated
+`get-many --expected-source-hash=LOCATOR=HASH`.
+
 ## Full-text audit log
 
 `--audit-log [PATH] --agent-label LABEL` opts into a full-text audit of every

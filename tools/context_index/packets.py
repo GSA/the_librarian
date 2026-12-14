@@ -15,6 +15,7 @@ from tools.context_index.context_index import (
 
 INLINE_LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))")
 REFERENCE_LINK = re.compile(r"!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?")
+SOURCE_HASH = re.compile(r"[0-9a-f]{64}")
 
 
 def outbound_targets(text, definitions):
@@ -102,10 +103,47 @@ def superseded_packet(connection, requested, root=None):
     )
 
 
-def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD):
-    """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one)."""
+def validate_source_hash(value):
+    if not isinstance(value, str) or SOURCE_HASH.fullmatch(value) is None:
+        fail("Expected source hash must be 64 lowercase hexadecimal characters (SHA-256)")
+    return value
+
+
+def stale_packet(connection, requested, locator, path, expected_source_hash, root=None):
+    """Return a structured ``status: "stale"`` packet, without text, when the selected document
+    holding ``requested`` no longer has ``expected_source_hash``; ``None`` when it still does."""
+    current = connection.execute("SELECT hash FROM documents WHERE path=?", (path,)).fetchone()["hash"]
+    if current == expected_source_hash:
+        return None
+    rendition = connection.execute("SELECT payload FROM rendition_documents WHERE path=?", (path,)).fetchone()
+    return envelope(
+        root=root,
+        command="get",
+        status="stale",
+        requested_locator=requested,
+        path=path,
+        expected_source_hash=expected_source_hash,
+        current_source_hash=current,
+        receipt_id=None if rendition is None else json.loads(rendition[0]).get("receipt_id"),
+        replacement_locator=locator,
+        caveat=(
+            f"The selected document {path} no longer has the pinned source hash; its changed text is "
+            "not returned. Reread the replacement locator without a pin (or pinned to "
+            "current_source_hash) and re-qualify anything derived from the earlier read."
+        ),
+    )
+
+
+def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
+           expected_source_hash=None):
+    """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
+
+    ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
+    a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned."""
     if max_chars < 1:
         fail("--max-chars must be a positive integer")
+    if expected_source_hash is not None:
+        validate_source_hash(expected_source_hash)
     requested = canonical_locator(locator, root)
     if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is None:
         superseded = superseded_packet(connection, requested, root=root)
@@ -113,6 +151,11 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
             return superseded
     whole = _document_locators(connection, requested)
     selected = get_section(connection, whole[0] if whole else requested, root)
+    if expected_source_hash is not None:
+        stale = stale_packet(connection, requested, requested if whole else selected["locator"],
+                             selected["path"], expected_source_hash, root=root)
+        if stale is not None:
+            return stale
     flagged = integrity_flags.load(connection)
     docs = {row["path"]: {**row, "confidence": flagged.label_text(row["path"], row["confidence"])}
             for row in connection.execute(
@@ -285,7 +328,7 @@ def _own(piece, omit=DOCUMENT_KEYS):
 
 
 def compact_packet(result):
-    if result.get("status") == "superseded":
+    if result.get("status") in ("superseded", "stale"):
         return {**result, "format": "qualified-compact-v2"}
     documents = {}
     references = {}
@@ -326,9 +369,22 @@ def validate_many_limits(locators, max_chars, max_output_chars=None):
         fail("--max-output-chars must be a positive integer")
 
 
-def packet_many(connection, config, locators, max_chars=30000, *, format_="compact", root=None):
-    """Pool exact spans without merging the per-request qualification relationships."""
+def validate_expected_hashes(locators, expected_source_hashes):
+    """Each pin names one of the requested locators, as given, and a SHA-256 source hash."""
+    for locator, value in (expected_source_hashes or {}).items():
+        if locator not in locators:
+            fail(f"Expected source hash names a locator that is not requested: {locator}")
+        validate_source_hash(value)
+
+
+def packet_many(connection, config, locators, max_chars=30000, *, format_="compact", root=None,
+                expected_source_hashes=None):
+    """Pool exact spans without merging the per-request qualification relationships.
+
+    ``expected_source_hashes`` maps a requested locator, as given, to the source hash it is pinned to."""
     validate_many_limits(locators, max_chars)
+    expected_source_hashes = expected_source_hashes or {}
+    validate_expected_hashes(locators, expected_source_hashes)
     if format_ not in ("compact", "full"):
         fail("get-many format must be compact or full")
     documents, document_refs = {}, {}
@@ -338,13 +394,14 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
     claims = corrections.load(root)
     labels = []
     for locator in locators:
-        original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims)
+        original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims,
+                          expected_source_hash=expected_source_hashes.get(locator))
         projected = compact_packet(original) if format_ == "compact" else original
-        if original.get("status") == "superseded":
+        if original.get("status") in ("superseded", "stale"):
             requests.append({
                 "request_ref": f"r{len(requests) + 1}",
                 "input_locator": locator,
-                "status": "superseded",
+                "status": original["status"],
                 "packet": {
                     **{key: value for key, value in projected.items()
                        if key not in ("audience", "notice", "handling", "command")},

@@ -440,6 +440,18 @@ restated here.
   `::RecoverIdentityTests`, `::QualifyRepairedTests`,
   `::IngestTests::test_extractions_blocked_by_a_fixed_toolkit_are_restaged_for_the_next_ingest`,
   `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
+- **Version-pinned reads.** `get --expected-source-hash=HASH` and repeated
+  `get-many --expected-source-hash=LOCATOR=HASH` (MCP `get` `expected_source_hash`,
+  `get_many` `expected_source_hashes` keyed by the requested locator as given) pin the
+  SHA-256 `source_hash` of the selected document holding the requested locator. On a
+  mismatch the read, or that `get_many` request, returns `status: "stale"` with
+  `expected_source_hash`, `current_source_hash`, `path`, `receipt_id` (renditions only) and
+  `replacement_locator`, and no text; the rest of a batch reads as usual. Context pieces from
+  other documents are not pinned, superseded receipts keep `status: "superseded"`, a malformed
+  hash or a pin naming an unrequested locator is refused, and an omitted pin leaves output
+  unchanged (Kata 10ee).
+  Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
