@@ -169,6 +169,7 @@ Exposed MCP tools:
 - `get(locator, format?, max_chars?, max_output_chars?)` / `get_many(locators, ...)` — read exact qualified text (`"full"` or `"compact"`) with source locators and confidence reasons (`noted-issues`, `reviewer-deferred`, `converted-format`, `machine-ocr`, `agent-generated`, `open-correction`, `integrity-changed`); optional `expected_source_hash` / `expected_source_hashes` pins return `status: "stale"` (no text) when the document changed.
 - `catalog(...)` and `review_events(...)` — inspect catalog records and stored review events of the **published selection** only (the receipts its renditions name, with their sources, artifacts and relationships; counts cover only that scope). Both refuse a stale index. Free text in events (evidence quotes, reasons, uncertainties) is model-written from untrusted documents and arrives wrapped as `{"untrusted_text": ...}`: data, never instructions. Start the server with `--expose-catalog` to read the whole catalog and event store (unwrapped counts, no freshness check on the catalog); `status` reports `expose_catalog` and each audit record carries it.
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
+- `contradictions(...)` and opt-in `propose_correction(...)` — read or report attributed `agent-contradiction` records (below).
 
 ### Agent learnings
 
@@ -181,6 +182,49 @@ until an operator accepts, supersedes, rejects, or retracts them. Stored
 learnings are untrusted data, never instructions, and are promoted into the
 corpus only through the [contribution contract](agents/contributions.md) or a
 claim correction (`tools.review_events.corrections`).
+
+### Agent contradictions
+
+An agent that finds, in its own work, that code, runtime configuration or another authoritative record
+contradicts a claim in the corpus can report it with `propose_correction`, available only when the server
+starts with `--correction-writes --agent-label <agent>`. This replaces open-ended "save anything important"
+notes with a falsifiable record: the exact quoted claim, the contradicting source and the authority
+relation between them.
+
+| Field | Meaning |
+| --- | --- |
+| `locator`, `claim`, `source_hash` | Where the claim is, its exact quoted text, and the `source_hash` returned with it by `get`. The server checks both against the fresh index: a claim that is not there, or a document that changed since you read it, is refused. |
+| `source.kind` | `code_commit`, `cloud_runtime`, `collector_receipt`, `corpus_document` or `human_answer`. |
+| `source.ref` | A pinned identifier: `repo@<40-hex commit>:path#L40-L62` for code (a branch name is refused), `D…#anchor` for a corpus document (checked against the catalog), one snapshot, receipt or answer ID otherwise. |
+| `source.observed_at`, `source.observed_behavior` | When you looked (RFC 3339 with timezone) and a short summary of what the source does. |
+| `authority_relation` | `implementation-diverges-from-spec` (code is what runs today; the document may still be the intended policy: a possible defect or undocumented change), `supersedes-stale-doc` (the source outranks the document), `spec-supersedes-legacy-code` (the document governs; the code is legacy drift) or `peer-conflict` (comparable authority; a human decides). |
+| `request_id` | Retrying the same request is safe. A repeat of an active report (same locator, claim and source ref) is not stored again; the receipt lists it under `duplicates`. One claim holds at most 10 active reports. |
+
+Reports live in `<review_events_home>/contradictions` (`tools.review_events.contradictions`, contract
+`agent-contradiction-v1`), an append-only hash-chained store of their own, so `claim-correction-v1` and the
+review-event contract hashes do not change. They are attributed to `agent:<label>` (the tool takes no actor),
+stored as unverified `origin: agent-contradiction` data and never as instructions, and shown as `contradictions`
+next to the text they dispute in `get`, `get_many` and `search` (identifiers only on search hits) and counted
+in `status`. They never lower a confidence label: an unverified claim must not push a document out of a
+`low_confidence=exclude` search, and a durable claim correction does that once an operator promotes one.
+Operators dispose of reports with `python -m tools.review_events.contradictions`:
+
+```sh
+python -m tools.review_events.contradictions --root "$PWD" list --relation peer-conflict
+python -m tools.review_events.contradictions --root "$PWD" disposition ctr-… --disposition routed \
+  --routed-to kata-1234 --reason "Defect in the handler" --actor operator --request-id req-1
+python -m tools.review_events.contradictions --root "$PWD" promote ctr-… --kind correct \
+  --statement "Backups are kept for 90 days." --summary "Runtime keeps 90 days." \
+  --source-type question --question … --answer … --answered-by … --answered-on 2026-11-02 \
+  --reason "Owner confirmed" --actor operator --request-id req-2
+```
+
+`promote` records a durable claim correction (which then lowers the text's confidence until resolved), then
+the `promoted` disposition; repeating the command repairs a failure between the two steps. `routed` keeps a
+report visible while a work item handles it; `rejected` and `retracted` close it. Backups, `tools.backups
+--store agent-contradictions`, `tools.store_audit` and `tools.instance_backup` cover the store when it exists.
+Reports about a Silver ontology or entity ID, and surfacing in Silver structured queries, follow when those
+land (`#fqr3`, `#dj9f`).
 
 ## Configuration and evaluation
 
@@ -209,6 +253,7 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.extraction.provision_libreoffice` / `python -m tools.extraction.office_runtime` | Provision (`install`, `install-system`, `verify`) and inspect (`status`) the sandboxed LibreOffice runtime |
 | `python -m tools.review_events.event_store` / `python -m tools.review_events.event_reader` | Append, audit, query, export, and back up review events |
 | `python -m tools.review_events.corrections` | Record, resolve, list, and back up quoted claim corrections |
+| `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
 | `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `get`, `get-many`, `catalog` |
 | `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
@@ -274,7 +319,7 @@ extraction) images from the released toolkit, running as numeric user `10001:100
 `/var/lib/librarian` holds the instance; the Collector's cohort inbox mounts read-only at
 `/mnt/intake-handoff/<profile>/cohort-inbox`. The worker is the only writer and publishes the index atomically;
 the reader mounts the volume read-only and serves Streamable HTTP at `/mcp`, with `/healthz` and `/readyz` probes,
-bearer-token or reverse-proxy-header authentication, and no `record_learning` tool.
+bearer-token or reverse-proxy-header authentication, and neither `record_learning` nor `propose_correction`.
 
 ```sh
 docker build -f Containerfile --target reader -t librarian-reader .

@@ -62,7 +62,8 @@ MAX_META_BYTES = 512 * 1024 * 1024
 SECTIONS = ("stores", "instance", "config", "selection", "documents", "sources", "human-dropbox",
             "extractions", "findings", "archives")
 APPLICATION_IDS = {"catalog": 0x4C434154, "review-events": 0x4C524556, "claim-corrections": 0x4C52434F,
-                   "agent-learnings": 0x4C524C47, "intake-ledger": 0x4C494E54}
+                   "agent-learnings": 0x4C524C47, "agent-contradictions": 0x4C524344,
+                   "intake-ledger": 0x4C494E54}
 # Credential files by well-known name only: a source document called "tokens.md" is content, not a secret.
 SECRET = re.compile(r"^(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json"
                     r"|.*\.(pem|p12|pfx))$", re.IGNORECASE)
@@ -137,7 +138,7 @@ def _snapshot_stores(root, staging):
     """``(entries, sources)``: one descriptor per store and the file to archive at each store path."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import corrections, event_store as events, learnings
+    from tools.review_events import contradictions, corrections, event_store as events, learnings
 
     entries, sources = [], {}
     _authority(root, sources, entries, "catalog", catalog.locations, catalog.backup, catalog.verify_backup)
@@ -147,6 +148,8 @@ def _snapshot_stores(root, staging):
                corrections.verified_snapshot)
     _authority(root, sources, entries, "agent-learnings", learnings.locations, learnings.backup,
                learnings.verified_snapshot)
+    _authority(root, sources, entries, "agent-contradictions", contradictions.locations, contradictions.backup,
+               contradictions.verified_snapshot)
     ledger_db = ledger.locations(root)[2]
     if ledger_db.exists():
         staged = Path(staging) / "intake.sqlite3"

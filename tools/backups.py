@@ -274,16 +274,16 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
     prune_command = commands.add_parser("prune")
-    prune_command.add_argument("--store", choices=("catalog", "review-events", "claim-corrections", "agent-learnings", "all"), default="all")
+    prune_command.add_argument("--store", choices=("catalog", "review-events", "claim-corrections", "agent-learnings", "agent-contradictions", "all"), default="all")
     prune_command.add_argument("--apply", action="store_true", help="delete; the default is a dry run")
     args = parser.parse_args(argv)
     try:
         from tools.catalog import catalog_store
-        from tools.review_events import corrections, event_store, learnings
+        from tools.review_events import contradictions, corrections, event_store, learnings
         stores = {"catalog": catalog_store, "review-events": event_store, "claim-corrections": corrections,
-                  "agent-learnings": learnings}
+                  "agent-learnings": learnings, "agent-contradictions": contradictions}
         if args.command == "status" or args.store == "all":
-            for name in ("claim-corrections", "agent-learnings"):
+            for name in ("claim-corrections", "agent-learnings", "agent-contradictions"):
                 if not stores[name].locations(args.root)[1].exists():
                     del stores[name]  # an instance that never initialized the optional store
         if args.command == "status":
