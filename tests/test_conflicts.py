@@ -29,6 +29,23 @@ class QuantityTests(unittest.TestCase):
             with self.subTest(sentence=sentence):
                 self.assertEqual(found(sentence), expected)
 
+    def test_scaled_ranges_equal_their_expanded_form(self):
+        for sentence, expected in (
+            ("The fee is $5k-$6k.", "5000-6000"), ("The fee is $5,000-$6,000.", "5000-6000"),
+            ("The fee is $5k to $6k.", "5000-6000"), ("The fee is $2-3 million.", "2000000-3000000"),
+            ("The fee is 2-3 million dollars.", "2000000-3000000"), ("The fee is $5 million.", "5000000"),
+        ):
+            with self.subTest(sentence=sentence):
+                self.assertEqual(found(sentence), [("money:USD", expected)])
+
+    def test_signs_are_kept_but_range_separators_are_not_signs(self):
+        self.assertEqual(found("The growth rate is -2%."), [("percent", "-2")])
+        self.assertEqual(found("The growth rate is −2 percent."), [("percent", "-2")])
+        self.assertEqual(found("The balance is -$40."), [("money:USD", "-40")])
+        self.assertEqual(found("The balance is -40 dollars."), [("money:USD", "-40")])
+        self.assertEqual(found("The rate is 10-15%."), [("percent", "10-15")])
+        self.assertEqual(found("The rate is 2%."), [("percent", "2")])
+
     def test_currencies_are_separate_dimensions(self):
         self.assertNotEqual(found("It costs $100.")[0][0], found("It costs EUR 100.")[0][0])
 
@@ -119,6 +136,16 @@ class FindConflictsTests(WorkspaceCase):
         self.assertEqual(first["confidence"]["level"], "normal")
         self.assertIn("untrusted_text_notice", result)
         self.assertTrue(result["discovery_only"])
+
+    def test_opposite_signs_conflict_and_equivalent_scaled_ranges_do_not(self):
+        self.corpus(**{
+            "a.md": "# Growth\n\nThe annual growth rate is -2%. The filing fee is $5k-$6k.\n",
+            "b.md": "# Growth\n\nThe annual growth rate is 2%. The filing fee is $5,000-$6,000.\n",
+        })
+        result = self.find("annual growth rate")
+        self.assertEqual([item["dimension"] for item in result["conflicts"]], ["percent"])
+        self.assertEqual([item["value"] for item in result["conflicts"][0]["values"]], ["2", "-2"])
+        self.assertEqual(self.find("filing fee")["conflicts"], [])
 
     def test_identical_values_and_formats_are_not_a_conflict(self):
         self.corpus(**{

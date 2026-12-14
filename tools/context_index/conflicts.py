@@ -80,6 +80,7 @@ FIXED = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 360
 CALENDAR = {"month": 1, "year": 12, "yr": 12}
 UNITS = "|".join(sorted((*FIXED, *CALENDAR), key=len, reverse=True))
 UNIT = rf"(?P<unit>{UNITS})s?"
+SIGN = r"[-−](?=[$€£\d])"
 RANGE = r"\s*(?:-|–|—|to)\s*"
 
 PATTERNS = (
@@ -89,13 +90,15 @@ PATTERNS = (
                         re.I)),
     ("date", re.compile(r"\b(?P<m>\d{1,2})/(?P<d>\d{1,2})/(?P<y>\d{4})\b")),
     ("money", re.compile(
-        rf"(?<![\w$€£])(?P<cur>{PREFIX_CURRENCY})\s?(?P<low>{NUMBER})(?:{RANGE}(?:{PREFIX_CURRENCY}\s?)?(?P<high>{NUMBER}))?"
-        rf"(?:\s?(?P<scale>{SCALE})\b)?", re.I)),
+        rf"(?<![\w$€£.])(?P<sign>{SIGN})?(?P<cur>{PREFIX_CURRENCY})\s?(?P<sign2>{SIGN})?(?P<low>{NUMBER})"
+        rf"(?:\s?(?P<lscale>{SCALE})\b)?"
+        rf"(?:{RANGE}(?:{PREFIX_CURRENCY}\s?)?(?P<high>{NUMBER}))?(?:\s?(?P<scale>{SCALE})\b)?", re.I)),
     ("money", re.compile(
-        rf"\b(?P<low>{NUMBER})(?:{RANGE}(?P<high>{NUMBER}))?\s?(?:(?P<scale>{SCALE})\s)?(?P<cur>{SUFFIX_CURRENCY})\b",
-        re.I)),
+        rf"(?<![\w.])(?P<sign>{SIGN})?(?P<low>{NUMBER})(?:\s?(?P<lscale>{SCALE})\b)?"
+        rf"(?:{RANGE}(?P<high>{NUMBER}))?\s?(?:(?P<scale>{SCALE})\s)?(?P<cur>{SUFFIX_CURRENCY})\b", re.I)),
     ("percent", re.compile(
-        rf"(?<![\w.])(?P<low>{NUMBER})(?:{RANGE}(?P<high>{NUMBER}))?\s?(?:%|percent\b|per\s?cent\b)", re.I)),
+        rf"(?<![\w.])(?P<sign>{SIGN})?(?P<low>{NUMBER})(?:{RANGE}(?P<high>{NUMBER}))?\s?"
+        r"(?:%|percent\b|per\s?cent\b)", re.I)),
     ("duration", re.compile(
         rf"\b(?P<low>{NUMBER}|{WORD})(?:{RANGE}(?P<high>{NUMBER}|{WORD}))?[\s-]*"
         rf"(?:(?P<q>business|working)[\s-]+)?{UNIT}\b", re.I)),
@@ -132,12 +135,15 @@ def quantity(kind, match):
             month = MONTHS[found["mon"].rstrip(".").lower()] if found.get("mon") else int(found["m"])
             when = date(int(found["y"]), month, int(found["d"])).isoformat()
             return "date", "date", when, when
-        low = number(found["low"])
+        sign = -1 if found.get("sign") or found.get("sign2") else 1
+        low = sign * number(found["low"])
         high = number(found["high"]) if found.get("high") else low
         if kind == "money":
-            scale = SCALES[found["scale"].lower()] if found.get("scale") else 1
+            # A trailing scale is shared by a range ($2-3 million); a scale on the first amount is its own.
+            shared = SCALES[found["scale"].lower()] if found.get("scale") else 1
+            first = SCALES[found["lscale"].lower()] if found.get("lscale") else shared
             unit = CURRENCIES[found["cur"].lower()]
-            return f"money:{unit}", unit, plain(low * scale), plain(high * scale)
+            return f"money:{unit}", unit, plain(low * first), plain(high * (first if not found.get("high") else shared))
         if kind == "percent":
             return "percent", "percent", plain(low), plain(high)
         word = found["unit"].lower()
