@@ -16,7 +16,8 @@ from the_librarian_mcp.config import Config, parser
 from tools.review_events import learnings
 
 CORPUS = {"type": "corpus", "locator": "documents/guide.md#overview"}
-READ_TOOLS = {"status", "search", "get", "get_many", "catalog", "review_events", "learnings", "find_conflicts"}
+READ_TOOLS = {"status", "search", "get", "get_many", "catalog", "review_events", "learnings", "find_conflicts",
+              "contradictions"}
 
 
 class LearningConfig(unittest.TestCase):
