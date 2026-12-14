@@ -16,7 +16,7 @@ from collections import Counter
 import json
 import re
 
-from tools.context_index import confidence, corrections, flags as integrity_flags, packets
+from tools.context_index import corrections, flags as integrity_flags, packets
 from tools.context_index.context_index import canonical_locator, envelope, fail
 
 MARKER_NAME = "librarian-evidence/v1"
