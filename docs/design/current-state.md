@@ -399,6 +399,40 @@ restated here.
   `::HostileInputTests`, `::IsolatedWorkerTests::test_wall_clock_timeout_and_output_cap_kill_the_child`,
   `::IsolatedWorkerTests::test_converter_identity_changes_with_converter_code`,
   `::CohortConversionTests::test_converter_change_extracts_again_even_under_trust_stat`.
+- **Collector evidence batches are admitted through the same durable path (Kata 97fv).**
+  `python -m tools.intake.evidence ingest|qualify --root ROOT --batch DIR --profile P --audience A` reads
+  a `collector.batch/v1` directory (`batch.json` and digest-named blobs from `collector export
+  evidence-batch`) offline and writes nothing to it. `load` refuses the whole batch, before the ledger,
+  catalog or retained copies change, when the manifest is not strict closed JSON, its `batch_id` is not
+  the hash of its body, its profile or audience differs from the one named, an event is outside the
+  declared handling floor (source scope, markings, CUI unless `--allow-cui`), or a retained blob is
+  missing, symlinked, resized or fails its SHA-256 (`batch_blob_missing`, `batch_blob_unsafe`,
+  `batch_blob_changed`, `batch_handling_exceeded`, `cui_not_permitted`, `batch_profile_mismatch`,
+  `batch_audience_mismatch`, `batch_id_mismatch`, `invalid_batch`). Per event, `plan` ingests the
+  normalized ticket (a Jira ticket's repeated Markdown and raw artifact are left out), the
+  `structured-record` rendition of a ServiceNow record, a knowledge article's published Markdown, and for
+  an event with neither (for example a CMDB record) its JSON artifact; attachments are bound, not read, and
+  an unretained federated reference is counted `unretained`. Each file is submitted as strict UTF-8 `text`
+  with `expected_sha256` set to the manifest's hash through `upload.submit`, so it is a retained original
+  with a `submission.json` sidecar of version 3: `origin` is `declared-remote` with the record's system,
+  locator and upstream version, plus `origin.collector` (closed fields: profile, producer, seq, receipt,
+  `correction_of` receipt, upstream key and ID, role, classification, `observed_at` versus
+  `upstream_effective_at`, `scan_completeness`, handling and a binding (role, attachment ID, SHA-256,
+  length, retained) for every file of the event). The submission ID derives from profile, receipt, role and
+  attachment, never the batch or the clock, so replaying or overlapping a window registers nothing twice.
+  A receipt's `correction_of` becomes the upload `correction_of` of the same file role (a `version-of`
+  chain); `qualify` then reviews and selects like a cohort (`cohort.qualify_ingested`) and, before
+  publishing, deselects the older revisions of a record whose newer revision qualified (the existing
+  deselection with review-event evidence), so `get` of an older locator answers `superseded` with the
+  replacement. A newer revision that does not qualify leaves the older one selected. An event with
+  `scan_completeness: partial` gives its document the `partial-scan` `confidence-v1` reason, published
+  and marked rather than dropped. The report's `acknowledge` names the `collector changes ack` sequence
+  only when no file failed; the Collector cursor is never written here. No SQL changed, so schema
+  snapshots are unchanged; a version 1 or 2 sidecar is read as before. Evidence:
+  `tests/test_intake_evidence.py::IngestTests` (every class, replay and overlap, correction supersession,
+  non-qualifying revision, partial scan, CMDB, unretained), `::FailClosedTests` (each refusal writes
+  nothing), `::ContractTests` (closed `collector` declaration, version gating). The normalized
+  `work_items`/`cmdb_items` tables are `#fqr3`; this intake keeps the exact records they will project.
 - **Ingest follows correction-chain heads.** `ingest` and `qualify` report an
   extraction or registration through the head of its validated `correction_of`
   chain, never by request name: a repaired entry is `extracted` with the head's
@@ -525,6 +559,8 @@ restated here.
   source_commit}`; the hash-pinned `submission.json` sidecar is read at build and a missing,
   changed or malformed one fails the build) and `open-correction` (added at read time by
   `with_reason` for an open claim correction, below; never stored in the index) and
+  `partial-scan` (an upload whose version-3 sidecar declares `origin.collector.scan_completeness:
+  partial`, the Collector's own signal that its scan of the record was incomplete) and
   `integrity-changed` (read-time, document-level, from the recorded integrity audit; see the
   [integrity audit](#index-freshness-from-ingest-pins-and-the-integrity-audit-kata-xv0n-earlier-t5df-17b0)). Markdown documents are `normal`. `search` hits carry `{level, reasons:
   [codes]}` and `--low-confidence include|last|exclude` (default `include`, rank order) ranks

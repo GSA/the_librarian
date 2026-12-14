@@ -250,5 +250,8 @@
   "tests/test_retirement.py",
   "context/retirement.md",
   "tools/context-mcp/LICENSE.md",
-  "tests/test_license.py"
+  "tests/test_license.py",
+  "tests/test_intake_evidence.py",
+  "tests/evidence_fixtures.py",
+  "tools/intake/evidence.py"
 ]

@@ -91,6 +91,7 @@ path that matches your source:
 | --- | --- | --- |
 | **Read-only inbox folder** (recommended; pairs with `collector export cohort-inbox`) | `tools.intake.cohort qualify` | One resumable command ingests, extracts, model-reviews against your standing policy, selects, and publishes what qualifies |
 | **Marked drop folder** (pairs with `collector export librarian-drop`) | `tools.intake.cli drop-scan` / `drop-submit` | Registers files and provenance descriptors; follow with extraction, review, selection, and index refresh |
+| **Collector evidence batch** (pairs with `collector export evidence-batch`) | `tools.intake.evidence ingest` / `qualify` | Registers Jira, ServiceNow and CMDB records with exact hash and receipt bindings, then (with `qualify`) reviews, selects and publishes them; the newest revision replaces older ones |
 | **Single local file** | `tools.intake.cli submit-file` | Stages and registers one file in the catalog; follow with extraction, selection, and index refresh |
 | **Agent-generated Markdown tree** | `tools.intake.cohort qualify --agent-origin FILE` | Qualifies like an inbox cohort, but marks every published item low-confidence `agent-generated` |
 
