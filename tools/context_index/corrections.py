@@ -128,6 +128,15 @@ def _applies(placement, path, start, end, text):
     return drift == "claim-not-found" or placement["claim"] in _store().normalize(text)
 
 
+def open_ids(placements, path, start, end, quote):
+    """IDs of the open corrections that dispute ``quote`` (a claim inside it, or one containing it) in the
+    section at lines ``start``-``end`` of ``path``."""
+    normalized = _store().normalize(quote)
+    return [placement["entry"]["correction_id"] for placement in placements
+            if placement["open"] and _applies(
+                placement, path, start, end, placement["claim"] if normalized in placement["claim"] else quote)]
+
+
 def _detail(placement):
     entry = placement["entry"]
     detail = f"{entry['correction_id']} {entry['kind']}: {entry['summary']}"

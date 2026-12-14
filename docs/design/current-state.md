@@ -30,7 +30,7 @@ restated here.
 
   | Kind | Stores | Rule of thumb |
   |---|---|---|
-  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
+  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); operator-approved answer cards (`LRCD`, same pattern, vetted answers re-verified on read, never evidence) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
   | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
 
@@ -602,6 +602,36 @@ restated here.
   `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
   (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
   corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
+- **Operator-approved answer cards, re-verified against live sources on every read** (Kata a199).
+  `python -m tools.review_events.cards` keeps an append-only store at
+  `<review_events_home>/cards/cards.sqlite3` (contract `answer-card-v1`, schema `tools/schemas/cards.sql`,
+  application ID `LRCD`; the same hash-chained entries and batches, immutable triggers,
+  `synchronous=FULL`, writer lock, daily verified snapshot and `backup`/`verify-backup`/`restore` as the
+  agent learnings; it is separate for the same reasons, and recording changes no index, catalog or review
+  event, so no rebuild follows: `tests/test_cards.py::Recording`). A `card` entry holds a question, an
+  answer (bounded text) and 1 to 5 quoted claims, each located in the fresh index at proposal (locator,
+  path, source hash, optional receipt, exact quote and its whitespace-collapsed SHA-256), plus an optional
+  `learning_id`. Proposing needs a fresh index and quotes found in the indexed text; `--from-learning`
+  accepts only an `accepted` agent learning (`tests/test_cards.py::Recording`). A later `decision` entry
+  approves or retires a card (`proposed` to `approved` or `retired`, `approved` to `retired`; `retired` is
+  final); approval is refused when the card does not verify against the live index at that moment, and
+  the approver and time are the decision's actor and time. A card is never edited.
+  The MCP tool `match_cards(question, limit<=10)` (CLI `context_index match-cards`) is read-only and
+  refuses a stale index. It considers approved cards only, ranks by literal term overlap (stop words
+  removed; equal term sets score 1, otherwise at least two shared terms and Jaccard 0.5), newer card
+  first on ties, and re-verifies each candidate against the live index (`tools/context_index/cards.py`):
+  the document is still selected with the recorded source hash (`document-missing`, `source-changed`),
+  the locator is still indexed (`locator-missing`), it still contains the quote (`quote-not-found`),
+  no open claim correction disputes the quoted text (`open-correction`, with its IDs; a resolved one
+  does not) and no recorded integrity audit flags the document (`integrity-changed`). Only a card with
+  no reasons is `matched` and returned with its answer, approver and quoted locators and hashes; any
+  other is returned under `stale` with its reasons and without its answer; no candidate is
+  `no_match`, which is never evidence that nothing is known (`tests/test_cards.py::Matching`,
+  `tests/test_cards_mcp.py`). A card is a vetted summary, not evidence: readers read each quoted locator
+  with `get` and cite it. Card text is never indexed, so search, `get` and the FTS table cannot return it
+  (`test_card_text_is_never_indexed_searched_or_returned_by_get`). `tools.initialize` creates the empty
+  store; `tools.backups` (`--store answer-cards`), `tools.store_audit` and `tools.instance_backup` cover it
+  when it exists (`tests/test_cards.py::Backups`, `tests/test_instance_backup.py`).
 - **Inbox exclusion rules and `deselect`** (Kata bvvc). `cohort classify|ingest|qualify` read an
   optional private `config/intake-exclusions.local.json` (or `--exclusions FILE`;
   `tools/intake/exclusions.py`, version 1, `rules[{id, reason?, globs?, extensions?}]`, first match
@@ -2110,8 +2140,8 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  seven read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
-  `learnings`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
+  eight read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  `learnings`, `match_cards`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
   `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
   store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,
   review events or corrections, and a new write tool would be a change to these tests and a design discussion.

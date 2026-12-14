@@ -2,8 +2,8 @@
 """Scheduled full verification of the authority stores; reports every store that fails, changes nothing.
 
 Reads trust the persisted validation receipts and never replay the whole history (Kata 91h5), so
-this is the one routine that does: the catalog, the review events, the claim corrections and the agent
-learnings (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
+this is the one routine that does: the catalog, the review events, the claim corrections, the agent
+learnings and the answer cards (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
 backup of each store but the ledger is checked against its receipt. A refusal is reported, not raised, so one
 damaged store never hides another.
 The only writes are the receipts that record the new baseline after a store passes, and a store
@@ -54,7 +54,7 @@ def audit(root, *, backups=True):
     """The report for the instance at ``root``: one entry per store, ``ok`` only if all verified."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import corrections, event_store as events, learnings
+    from tools.review_events import cards, corrections, event_store as events, learnings
 
     def catalog_check():
         state = catalog.status(root, audit=True)
@@ -86,6 +86,14 @@ def audit(root, *, backups=True):
             result.update(_newest(learnings.locations(root)[2], learnings.verified_snapshot))
         return result
 
+    def cards_check():
+        # cards.read replays the whole store on every call; there is no receipt to bypass.
+        state = cards.status(root)
+        result = {"revision": state["revision"], "entries": state["entries"], "state_token": state["state_token"]}
+        if backups:
+            result.update(_newest(cards.locations(root)[2], cards.verified_snapshot))
+        return result
+
     def ledger_check():
         result = ledger.audit(root)
         return {"requests": result["requests"]}
@@ -103,6 +111,12 @@ def audit(root, *, backups=True):
         learned = True
     if learned:
         stores.append(_run("agent-learnings", learnings_check))
+    try:
+        carded = cards.locations(root)[1].exists()
+    except Exception:
+        carded = True
+    if carded:
+        stores.append(_run("answer-cards", cards_check))
     try:
         present = ledger.locations(root)[2].exists()
     except Exception:

@@ -13,7 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import corrections, flags as integrity_flags
+from tools.context_index import cards, corrections, flags as integrity_flags
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -56,6 +56,10 @@ def arguments(argv=None):
     many.add_argument("--expected-source-hash", action="append", default=[], metavar="LOCATOR=HASH",
                       help="Pin a requested locator (as given) to a SHA-256 source hash; repeatable. "
                            "A mismatch returns that request as status stale with no text")
+    cards_command = commands.add_parser(
+        "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
+    cards_command.add_argument("question")
+    cards_command.add_argument("--limit", type=int, default=cards.MAX_LIMIT)
     catalog = commands.add_parser("catalog", help="Query live metadata without requiring a document index")
     for option in ("kind", "receipt", "source", "path", "coverage", "audience", "after", "expected-state"):
         catalog.add_argument("--" + option)
@@ -155,6 +159,9 @@ def main(argv=None):
             fail(f"Corpus root is not a directory: {root}")
         if args.command == "review-events":
             sys.stdout.write(review_events(root, args))
+            return 0
+        if args.command == "match-cards":
+            sys.stdout.write(render_result(cards.match(root, args.question, args.limit, args.manifest, args.db)))
             return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()

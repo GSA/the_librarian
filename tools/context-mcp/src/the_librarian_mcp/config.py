@@ -29,6 +29,7 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/corrections.py", "tools/context_index/proof_cache.py",
     "tools/context_index/flags.py", "tools/context_index/forked.py",
     "tools/review_events/__init__.py", "tools/review_events/corrections.py", "tools/review_events/learnings.py",
+    "tools/review_events/cards.py", "tools/context_index/cards.py",
     "tools/review_events/event_history.py",
     "tools/review_events/event_reader.py",
     "tools/review_events/event_store.py", "tools/review_events/review_events.py",
@@ -41,7 +42,7 @@ TOOLKIT_FILES = frozenset({
     "tools/schemas/__init__.py", "tools/schemas/export_schemas.py",
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",
     "tools/schemas/review-events.sql", "tools/schemas/intake.sql", "tools/schemas/corrections.sql",
-    "tools/schemas/learnings.sql",
+    "tools/schemas/learnings.sql", "tools/schemas/cards.sql",
 })
 
 
