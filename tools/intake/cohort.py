@@ -23,7 +23,7 @@ from tools.review_events import event_reader
 from tools.catalog import catalog_store as catalog
 from tools.durable import fsync_directory
 from tools.context_index import context_index as index, renditions
-from . import (agent_copies, agent_origin, cli, cohort_archives, deselect as deselection, exclusions as exclusion_rules, cohort_rereview, cohort_review, docsync, model_review, runner,
+from . import (agent_copies, agent_origin, cli, cohort_archives, deselect as deselection, exclusions as exclusion_rules, cohort_rereview, cohort_review, docsync, model_review, omissions, runner,
                selection_manifest, standing, store, throttle, upload, usage_log)
 from . import cohort_runtime, contracts, parse_pool
 from .cohort_ingest import BATCH_SIZE, classify, ingest
@@ -495,6 +495,8 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
             "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}, concurrency)
     cohort_review.check_credentials(limiter)
     others = _reconcile_qualified(root, manifest, system, current, cohorts, extracted, keep)
+    with store.locked(root) as c, c:
+        omissions.record_qualification(c, system, extracted)
     pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
     others["orphaned"] = pruned["orphaned"]
     _qualification_counts(report, extracted, others, pub["status"] == "succeeded"
@@ -637,6 +639,16 @@ def _parser():
                        ("docs-status", "Count documents per state from the docs table")):
         command = commands.add_parser(name, allow_abbrev=False, help=text)
         command.add_argument("--root", required=True, type=Path)
+    command = commands.add_parser(
+        "omissions-status", allow_abbrev=False, help="Count recorded omissions per disposition (body-free)")
+    command.add_argument("--root", required=True, type=Path)
+    command = commands.add_parser(
+        "audit-omissions", allow_abbrev=False,
+        help="Compare the refusal and exclusion rows with a fresh classification of the inbox; writes nothing")
+    command.add_argument("--root", required=True, type=Path)
+    command.add_argument("--inbox", required=True, type=Path)
+    command.add_argument("--system", required=True)
+    command.add_argument("--exclusions", type=Path)
     command = commands.add_parser("publish", allow_abbrev=False, help=publish.__doc__.split("\n")[0])
     command.add_argument("--root", required=True, type=Path)
     command.add_argument("--policy", required=True, dest="policy_path")
@@ -893,6 +905,14 @@ def main(argv=None):
     try:
         if args.command in {"recover-identity", "recover-blocked-extractions", "recover-unresolved-evidence", "recover-deferred", "backfill-docs", "audit-docs", "docs-status"}:
             print(json.dumps(_maintenance(args), sort_keys=True))
+            return 0
+        if args.command == "omissions-status":
+            with omissions.Reader(args.root) as c:
+                print(json.dumps({"omissions": omissions.counts(c)}, sort_keys=True))
+            return 0
+        if args.command == "audit-omissions":
+            entries = classify(args.root, args.inbox, exclusions=exclusion_rules.resolve(args.root, args.exclusions, None))
+            print(json.dumps(omissions.audit(args.root, entries, args.system), sort_keys=True))
             return 0
         if args.command == "agent-copies":
             report = agent_copies.report(args.root, agent_systems=args.agent_systems,

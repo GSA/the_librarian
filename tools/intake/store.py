@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS claims (
  correlation_id TEXT NOT NULL, stage_id TEXT NOT NULL, cycle INTEGER NOT NULL, ordinal INTEGER NOT NULL,
  owner TEXT NOT NULL, lease_until REAL NOT NULL, PRIMARY KEY(correlation_id, stage_id),
  FOREIGN KEY(correlation_id,stage_id) REFERENCES stages(correlation_id,stage_id));
+-- Kata e3ja: body-free reason a path is not indexed (an observation of the inbox, not derived from the
+-- requests above: refused files never get one). Additive: a ledger without it gets it from the next writer.
+CREATE TABLE IF NOT EXISTS omissions (
+ system TEXT NOT NULL, path TEXT NOT NULL, disposition TEXT NOT NULL, reason TEXT, receipt_id TEXT,
+ seen INTEGER NOT NULL DEFAULT 1, last_run REAL NOT NULL,
+ PRIMARY KEY(system, path)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS omissions_receipt ON omissions(receipt_id) WHERE receipt_id IS NOT NULL;
 -- Derived (Kata e22r): one row per cohort document, recomputable from the requests above.
 CREATE TABLE docs (
  system TEXT NOT NULL, path TEXT NOT NULL, format TEXT NOT NULL,
@@ -70,6 +77,13 @@ DOCS_DDL = DDL[DDL.index("-- Derived (Kata e22r)"):]
 CORRECTION_INDEX = DDL[DDL.index("CREATE INDEX IF NOT EXISTS requests_correction"):].split(";")[0]
 # A ledger created before claims gets exactly this table (Kata 527a) from the next writer to open it.
 CLAIMS_TABLE = DDL[DDL.index("CREATE TABLE IF NOT EXISTS claims"):].split(";")[0]
+
+
+# A ledger created before omissions (Kata e3ja) gets exactly these statements from the next writer to open it.
+OMISSIONS_DDL = [statement.strip() for statement in
+                 DDL[DDL.index("CREATE TABLE IF NOT EXISTS omissions"):DDL.index("-- Derived (Kata e22r)")]
+                 .split(";") if statement.strip().startswith("CREATE")]
+OMISSIONS_OBJECTS = ("omissions", "omissions_receipt")
 
 
 def safe(path):
@@ -390,11 +404,14 @@ def locked(root, wait=None):
             c.execute("PRAGMA synchronous=FULL")
             _check_structure(c, db, root)
             present = {row[0] for row in c.execute(
-                "SELECT name FROM sqlite_master WHERE name IN ('requests_correction','claims')")}
-            if present != {"requests_correction", "claims"}:
+                "SELECT name FROM sqlite_master WHERE name IN ('requests_correction','claims',"
+                "'omissions','omissions_receipt')")}
+            if present != {"requests_correction", "claims", *OMISSIONS_OBJECTS}:
                 with c:
                     c.execute(CORRECTION_INDEX)
                     c.execute(CLAIMS_TABLE)
+                    for statement in OMISSIONS_DDL:
+                        c.execute(statement)
         except sqlite3.Error as error:
             raise (LedgerBusy() if _busy(error) else IntakeError("corrupt_store")) from error
         try:

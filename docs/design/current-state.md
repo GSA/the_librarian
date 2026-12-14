@@ -2127,23 +2127,30 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `expose_catalog` and each audit record carries it. The adapter wraps model-written event text in
   `{untrusted_text: ...}` and adds `untrusted_text_notice`; stored events are byte-identical.
   Evidence: `tests/test_mcp_selection_boundary.py`.
-- **An MCP client cannot learn why a file is not indexed (Kata d30y finding).** A miss is the same
-  for every cause: `search --path` fails `Search path is not in the selection`, `get` fails
-  `Locator not indexed`, and neither names a reason. Nothing else answers it. `catalog` filters on
-  retained-copy paths (`sources/intake/...`), never inbox paths, and `review_events` is keyed by
-  receipt and holds no rule or rejection reason. What each omission class leaves behind:
-  rule-excluded files get a receipt and a ledger `docs` row (`received`), but the rule name is only
-  in the ingest report; `deselect` leaves a `dispositioned` review event (rule or `duplicate-of`
-  basis) and a `deselections.jsonl` record; a standing `rejected` outcome is only a blocked review
-  stage and attempt code (`standing-rejected-*`) in the ledger, with no review event; and
-  `needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped and unsafe files are
-  classification refusals with no receipt and no ledger row, so they exist only in that run's report
-  (retirement manifests re-derive some by path, `context/retirement.md`). The data to answer a
-  lookup is therefore partial, and it lives in the intake ledger, which the MCP adapter does not read
-  (it reads only the index, catalog, review events, corrections and learnings). A lookup needs a
-  body-free per-path disposition record written at intake time (rule id, refusal code, rejected,
-  `duplicate-of:<receipt>`) plus a decision about whether a client may see unselected paths at all (`catalog` and
-  `review_events` now refuse them by default, `#azg7`). Evidence: `tests/test_omission_visibility.py`.
+- **`omission` answers why one inbox path or receipt is not indexed (Kata e3ja, from the d30y finding).**
+  Before it, a miss was the same for every cause (`search --path` failed `Search path is not in the
+  selection`, `get` failed `Locator not indexed`) and the reasons lived only in the intake ledger or a run's
+  report: the exclusion rule name, a standing `rejected` attempt code, and every classification refusal
+  (`needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped, unsafe), which had no receipt
+  and no ledger row. Intake now writes one body-free `omissions` row per `(system, path)` to the intake ledger
+  (`tools/intake/omissions.py`; additive, created by the next ledger writer like `claims`; columns `disposition`,
+  `reason` code, `receipt_id`, `seen`, `last_run`; no content, hash or size). `ingest` records refusals,
+  `excluded` (reason: rule id) and `failed`/`changed-since-intake`/`not-processed` outcomes for the whole inbox;
+  `qualify` records `pending-review`, `rejected`, `deferred` and `exception` (reason: review code);
+  `deselect --apply` records `deselected` (reason `rule:<id>`, `duplicate-of:<receipt>` or `receipt`). A
+  healthy path loses its row; replaying an unchanged inbox writes nothing; a path a later whole-inbox run no
+  longer finds keeps its row with `seen=0` and is answered `inbox_file: missing`. The table is an observation
+  of the inbox, not a function of the saved requests (a refused file has none), so it is not part of `docs`'
+  recompute: `cohort audit-omissions` recomputes the refusal and exclusion rows from a fresh `classify`, and
+  `cohort omissions-status` counts them. The MCP `omission` tool (`context_index omission`) opens the ledger
+  `mode=ro`, requires exactly one of `path` or `receipt`, refuses a stale index, and returns `indexed`,
+  `not-indexed` (disposition and reason) or `unknown`. `unknown` means nothing recorded the path; it is not
+  `not-indexed`. Scope follows `#azg7`: the caller names the item and nothing is listed; by default an answer
+  carries no system label, receipt ID, ledger state or `duplicate-of` target outside the published selection,
+  and `--expose-catalog` adds them (an exposed inbox path the caller did not supply is wrapped as
+  `{untrusted_text: ...}`). A file whose first run predates the table has no row until the next ingest run
+  (answered `unknown`). Evidence: `tests/test_omission_lookup.py` (a case per omission class, the scope,
+  moved/missing files, the old-ledger upgrade, audit) and `tests/test_omission_visibility.py`.
 - **Agent findings** persist through the contribution/disposition contract
   (`agents/contributions.md`), which ends in a review, not through a trace store.
   No trace endpoint exists. The reasoning (an agent's own unsourced recollection
