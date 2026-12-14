@@ -227,6 +227,28 @@ class LibreOfficeFixtureTests(unittest.TestCase):
                     self.assertIn(cell["state"], {"qualified", "not_applicable"}, cell)
 
 
+class InstancePolicyTests(unittest.TestCase):
+    def test_a_retention_fixture_refused_by_the_evaluated_instances_policy_is_unqualified(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            policy = json.loads((ROOT / "config/policy.json").read_text())
+            policy["excluded_name_patterns"] = [r"^sample\."]
+            (root / "config/policy.json").write_text(json.dumps(policy))
+            registry = [e for e in coverage.REGISTRY if e.extractor == "text-reader"]
+            report = coverage.evaluate(root, registry=registry)
+        cells = report["extractors"][0]["capabilities"]
+        self.assertEqual(cells["retain"]["state"], "unqualified")
+        self.assertEqual(cells["retain"]["code"], "fixture-failed")
+        self.assertIn("excluded_path", cells["retain"]["detail"])
+
+    def test_the_default_policy_still_qualifies_retention(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = [e for e in coverage.REGISTRY if e.extractor == "text-reader"]
+            report = coverage.evaluate(Path(directory), registry=registry)
+        self.assertEqual(report["extractors"][0]["capabilities"]["retain"]["state"], "qualified")
+
+
 class DocsAndCliTests(unittest.TestCase):
     def test_the_checked_in_table_is_the_generated_table(self):
         self.assertEqual(coverage.main(["docs", "--check"]), 0)
