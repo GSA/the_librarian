@@ -36,6 +36,7 @@ REFUSALS = ("needs-reader", "needs-runtime", "unreadable", "empty", "over-limit"
 RUN_OUTCOMES = ("failed", "changed-since-intake", "not-processed")
 QUALIFICATIONS = ("pending-review", "rejected", "deferred", "exception")
 EXCLUDED, DESELECTED, GONE = "excluded", "deselected", "missing-from-inbox"
+INGESTED = "ingested"  # path-to-receipt observation, kept only while the optional ``docs`` table is absent
 # Rows an ingest run rewrites from the inbox alone, and the subset ``audit`` can recompute without a run.
 CLASSIFIED = (*REFUSALS, EXCLUDED)
 HISTORY = (*QUALIFICATIONS, DESELECTED)
@@ -100,10 +101,14 @@ def record_run(c, system, entries, now=None, complete=True):
         return
     now = time.time() if now is None else now
     saved, walked = _saved(c, system), set()
+    no_docs = not docs.present(c)
     for entry in entries:
         path = entry["relative"]
         walked.add(path)
         row, found = saved.get(path), wanted(entry)
+        if found is None and no_docs and entry.get("receipt_id") and entry.get("outcome") in ("extracted", "received"):
+            # Without ``docs`` nothing else maps this healthy path to its receipt; keep that one fact.
+            found = (INGESTED, None, entry["receipt_id"])
         if found is None:
             if row is None:
                 continue
@@ -227,13 +232,14 @@ def _answer(key, omitted, ingested, selected, queried, expose):
     receipt = (ingested or {}).get("receipt_id") or (omitted or {}).get("receipt_id")
     if receipt in receipts or (ingested is not None and ingested.get("rendition") in paths):
         found = {"status": "indexed"}
-    elif omitted is not None and omitted["disposition"] != GONE:
+    elif omitted is not None and omitted["disposition"] not in (GONE, INGESTED):
         reason = omitted["reason"]
         if reason and reason.startswith(DUPLICATE) and not expose and reason[len(DUPLICATE):] not in receipts:
             reason = DUPLICATE.rstrip(":")  # the kept receipt is outside the selection: say only that it is a duplicate
         found = {"status": "not-indexed", "disposition": omitted["disposition"], "reason": reason}
-    elif ingested is not None:
-        found = {"status": "not-indexed", "disposition": "not-selected", "reason": "ledger-state:" + ingested["state"]}
+    elif ingested is not None or (omitted is not None and omitted["disposition"] == INGESTED):
+        # Ingested but not selected, with no recorded reason; the ledger state is shown only when exposed.
+        found = {"status": "not-indexed", "disposition": "not-selected", "reason": "ingested-not-selected"}
     else:
         found = {"status": "not-indexed", "disposition": GONE, "reason": None}
     if omitted is not None:

@@ -189,6 +189,28 @@ class LookupTests(OmissionCase):
         self.assertNotIn(received, json.dumps(self.ask(path="cache/x.pom")))
         self.assertNotIn("system", match)
 
+    def test_an_unselected_document_with_no_omission_row_hides_its_ledger_state_by_default(self):
+        with store.locked(self.root) as c, c:
+            c.execute("DELETE FROM omissions WHERE path='reject-me.md'")
+        match = self.one(path="reject-me.md")
+        self.assertEqual((match["disposition"], match["reason"]), ("not-selected", "ingested-not-selected"))
+        self.assertNotRegex(json.dumps(match), r"extracted|received|ledger")
+        wide = omissions.lookup(self.root, renditions=self.selected(), path="reject-me.md", expose=True)
+        self.assertEqual(wide["matches"][0]["ledger_state"], "extracted")
+
+    def test_without_the_docs_table_a_healthy_path_still_resolves_to_its_receipt(self):
+        with contextlib.closing(sqlite3.connect(store.locations(self.root)[2])) as c, c:
+            c.execute("DROP TABLE docs")
+        self.assertEqual(self.ask(path="a/notes.md")["status"], "unknown")  # before the next run
+        self.qualify()
+        self.assertEqual(self.one(path="a/notes.md")["status"], "indexed")
+        self.assertEqual(self.one(path="cache/x.pom")["disposition"], "excluded")
+        self.assertEqual(self.ask(path="never/seen.md")["status"], "unknown")
+        self.writable()
+        (self.inbox / "a/notes.md").unlink()
+        self.qualify()
+        self.assertEqual(self.one(path="a/notes.md")["inbox_file"], "missing")
+
     def test_invalid_queries_are_refused(self):
         for query in ({}, {"path": "a", "receipt": "D1"}, {"receipt": "x"}, {"path": ""},
                       {"path": "a", "system": ""}):
