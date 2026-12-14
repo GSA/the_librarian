@@ -63,7 +63,8 @@ returned for the locator's document); `get_many` takes `expected_source_hashes`,
 locator, exactly as given, to its pinned hash. When the selected document holding that locator now has a
 different hash, the read (or that request in the batch) returns `status: "stale"` with
 `expected_source_hash`, `current_source_hash`, `path`, `receipt_id` (extracted renditions; `null` for
-`documents[]`) and `replacement_locator`, and no text. Reread the replacement locator and re-qualify what
+`documents[]`) and `replacement_locator` (the bare document path when the pinned anchor is gone), and no
+text. Reread the replacement locator and re-qualify what
 the earlier read supported. Only the requested document is pinned, not context drawn from other
 documents; a superseded receipt still returns `status: "superseded"`. Omitting the pin leaves reads
 unchanged. The CLI takes `get --expected-source-hash=HASH` and repeated

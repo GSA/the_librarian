@@ -446,7 +446,8 @@ restated here.
   SHA-256 `source_hash` of the selected document holding the requested locator. On a
   mismatch the read, or that `get_many` request, returns `status: "stale"` with
   `expected_source_hash`, `current_source_hash`, `path`, `receipt_id` (renditions only) and
-  `replacement_locator`, and no text; the rest of a batch reads as usual. Context pieces from
+  `replacement_locator` (the bare document path when the pinned anchor is gone), and no text;
+  the rest of a batch reads as usual. Context pieces from
   other documents are not pinned, superseded receipts keep `status: "superseded"`, a malformed
   hash or a pin naming an unrequested locator is refused, and an omitted pin leaves output
   unchanged (Kata 10ee).

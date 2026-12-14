@@ -149,6 +149,13 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         superseded = superseded_packet(connection, requested, root=root)
         if superseded is not None:
             return superseded
+        path = requested.partition("#")[0]
+        if expected_source_hash is not None and connection.execute(
+                "SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is not None:
+            # A pinned anchor the changed document no longer has: point at the whole document.
+            stale = stale_packet(connection, requested, path, path, expected_source_hash, root=root)
+            if stale is not None:
+                return stale
     whole = _document_locators(connection, requested)
     selected = get_section(connection, whole[0] if whole else requested, root)
     if expected_source_hash is not None:

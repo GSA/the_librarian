@@ -156,6 +156,24 @@ class WorkspaceTests(WorkspaceCase):
         self.assertNotIn("status", second)
         self.assertTrue(second["packet"]["pieces"])
         self.assertNotIn(current, {d["source_hash"] for d in many["documents"].values()})
+        # A pinned anchor the edit removed is stale too, pointing at the whole document.
+        removed = "documents/README.md#gone-after-edit"
+        heading = readme.read_text()
+        readme.write_text(heading + "\n## Gone after edit\n\nSoon removed.\n")
+        self.build()
+        before = hashlib.sha256(readme.read_bytes()).hexdigest()
+        readme.write_text(heading)
+        self.build()
+        code, out, err = self.cli("get-many", removed, "documents/AGENTS.md",
+                                  f"--expected-source-hash={removed}={before}")
+        self.assertEqual(code, 0, err)
+        first, second = json.loads(out)["requests"]
+        self.assertEqual((first["status"], first["packet"]["replacement_locator"]),
+                         ("stale", "documents/README.md"))
+        self.assertTrue(second["packet"]["pieces"])
+        code, _, err = self.cli("get", removed, f"--expected-source-hash={current}")
+        self.assertEqual(code, 1)
+        self.assertIn("Locator not indexed", err)
         for operation, message in (
             (["get", locator, "--expected-source-hash=abc"], "64 lowercase hexadecimal"),
             (["get-many", locator, f"--expected-source-hash=documents/other.md={seen}"], "not requested"),
