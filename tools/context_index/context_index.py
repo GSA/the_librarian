@@ -811,6 +811,8 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     # Sections carrying an open claim correction are low confidence at read time, like low documents.
     from tools.context_index import corrections
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))
+    from tools.context_index import contradictions
+    disputed = contradictions.sections(connection, contradictions.place(connection, contradictions.load(root)))
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)
@@ -832,6 +834,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
         }
         label = flagged.apply(row["path"], json.loads(row["confidence"]))
         labels.append(corrections.flag_hit(hit, label, placed.get(row["id"])))
+        contradictions.flag_hit(hit, disputed.get(row["id"]))
         origin = confidence.origin_label(label)
         if origin is not None:
             hit["origin"] = origin
