@@ -418,6 +418,11 @@ class RetrieverContract(SubstrateContract):
     - ``superseded``: ``(requested_locator, replacement_document)`` for a receipt a selected one replaced.
     """
 
+    def score_direction(self, lane):
+        """``"lower"`` when a smaller raw score ranks better in ``lane`` (FTS5 bm25), ``"higher"`` when a
+        larger one does. Scores are never normalized across lanes, so each backend declares its own."""
+        raise NotImplementedError
+
     def scenario(self):
         raise NotImplementedError
 
@@ -438,8 +443,11 @@ class RetrieverContract(SubstrateContract):
             self.assertTrue(hit.locator and hit.version_id and hit.excerpt)
 
     def test_hits_are_returned_in_the_lanes_own_rank_order(self):
-        scores = [hit.score for hit in self.backend.search(self.case["common_query"], limit=10).hits]
-        self.assertEqual(scores, sorted(scores))  # lexical bm25: lower ranks better, never normalized
+        found = self.backend.search(self.case["common_query"], limit=10)
+        scores = [hit.score for hit in found.hits]
+        direction = self.score_direction(found.lane)
+        self.assertIn(direction, ("lower", "higher"))
+        self.assertEqual(scores, sorted(scores, reverse=direction == "higher"))
 
     def test_the_limit_bounds_the_result(self):
         self.assertEqual(len(self.backend.search(self.case["common_query"], limit=1).hits), 1)
@@ -516,11 +524,25 @@ class RetrieverContract(SubstrateContract):
                 with self.assertRaises(RetrieverFailure):
                     self.backend.absence(self.case["common_query"], filters=filters)
 
-    def test_outline_lists_the_headings_under_a_locator_and_a_get_pages_with_an_offset(self):
+    def test_outline_lists_the_headings_under_a_locator(self):
         outline = self.backend.outline(self.case["locator"])
         self.assertEqual(outline["command"], "outline")
-        page = self.backend.get(self.case["locator"], max_chars=30000, offset=0)
+
+    def test_get_with_an_offset_returns_one_page_and_a_bad_offset_is_refused(self):
+        whole = self.backend.get(self.case["locator"])
+        page = self.backend.get(self.case["locator"], offset=0)
         self.assertTrue(page["pieces"])
+        self.assertEqual(page["page"]["offset"], 0)
+        self.assertNotIn("page", whole)
+        with self.assertRaises(RetrieverFailure):
+            self.backend.get(self.case["locator"], offset=10 ** 9)
+
+    def test_get_and_get_many_refuse_an_unknown_format(self):
+        for call in (lambda: self.backend.get(self.case["locator"], format="verbose"),
+                     lambda: self.backend.get_many([self.case["locator"]], format="verbose")):
+            with self.assertRaises(RetrieverFailure) as raised:
+                call()
+            self.assertTrue(raised.exception.code)
 
     def test_get_returns_exact_pieces_and_a_pinned_read_of_a_changed_version_is_stale(self):
         packet = self.backend.get(self.case["locator"])

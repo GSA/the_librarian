@@ -68,6 +68,9 @@ class LocalRetrieverContract(RetrieverContract, unittest.TestCase):
         return registry.retriever("local", connection=self.fixture.connection, root=self.fixture.root,
                                   config=self.fixture.selection)
 
+    def score_direction(self, lane):
+        return "lower"  # FTS5 bm25
+
     def scenario(self):
         return {
             "common_query": "rotation", "path": "documents/garden.md",

@@ -22,6 +22,8 @@ from tools.context_index.packets import (
 from tools.substrate import registry
 from tools.substrate.errors import RetrieverFailure
 
+RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
+
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -264,8 +266,9 @@ def main(argv=None):
                     print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
                                               database=str(db), **count_index(connection)), ensure_ascii=False))
                 fail("Index is stale; run build. " + "; ".join(reasons))
-            retriever = registry.retriever("local", connection=connection, root=root, config=config,
-                                           as_of=getattr(args, "as_of", None))
+            retriever = (registry.retriever("local", connection=connection, root=root, config=config,
+                                            as_of=getattr(args, "as_of", None))
+                         if args.command in RETRIEVER_COMMANDS else None)
             if args.command == "status":
                 superseded_count = connection.execute(
                     "SELECT count(*) FROM superseded_receipts").fetchone()[0]
@@ -277,7 +280,7 @@ def main(argv=None):
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence, as_of=args.as_of)  # via the Retriever port
+                                low_confidence=args.low_confidence, as_of=args.as_of, retriever=retriever)
             elif args.command == "find-conflicts":
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":

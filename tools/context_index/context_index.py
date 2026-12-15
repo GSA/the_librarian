@@ -918,15 +918,18 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     return result
 
 
-def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None):
+def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None, retriever=None):
     """The ``search`` command's JSON result, served by the ``Retriever`` port's local backend (Kata qmpw).
 
     ``low_confidence`` keeps low-confidence hits in rank order (``include``), ranks them after every
     normal hit (``last``) or leaves them out and counts them (``exclude``). An invalid request raises
-    ``IndexError_``. An empty result that exclusion did not cause carries the lexical absence report."""
+    ``IndexError_``. An empty result that exclusion did not cause carries the lexical absence report.
+    ``retriever`` is the backend to use (the command adapter passes the one it built); by default the registry's
+    ``local`` backend over ``connection``."""
+    from tools.substrate import registry
     from tools.substrate.errors import RetrieverFailure
-    from tools.substrate.local_retriever import LocalRetriever
-    retriever = LocalRetriever(connection, root=root, as_of=as_of)
+    if retriever is None:
+        retriever = registry.retriever("local", connection=connection, root=root, as_of=as_of)
     filters = {"path": path, "confidence": low_confidence}
     try:
         found = retriever.search(query, limit=limit, filters=filters)

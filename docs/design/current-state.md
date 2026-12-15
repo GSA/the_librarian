@@ -1547,7 +1547,7 @@ restated here.
 
 - **Port.** `Retriever` (`tools/substrate/ports.py`) has `lanes`, `search`, `absence`, `get` and `get_many`.
   `search(query, limit=, filters=)` returns a `SearchResult` (`values.py`): section-level `SearchHit`s (locator,
-  `version_id` = the document's source SHA-256, raw `score`, the `lane` and `mode` actually used, excerpt and the
+  `version_id` = the document's source SHA-256, raw `score`, the `lane` and `mode` actually used (each lane declares its own score direction; the contract takes a `score_direction` hook, and local bm25 is `lower`), excerpt and the
   backend's full discovery `record`), the result's lane and mode, the confidence block, the count of passages
   `exclude` left out and a `filtered` note when exclusion emptied the result. Scores are the lane's own raw
   values and are never normalized across lanes: the local lane reports FTS5 `bm25` (lower ranks better).
@@ -1565,7 +1565,7 @@ restated here.
 - **Local backend.** `tools/substrate/local_retriever.py` (`LocalRetriever`, name `local`, one `lexical` lane)
   wraps the existing code without changing it: `search` calls `context_index.lexical_search` (the former body of
   `search`, now returning hits with raw scores and source hashes), `absence` calls `classify_absence`, and `get` /
-  `get_many` call `packets.packet` / `packets.packet_many` (`get` also takes the rv07 `offset` page, and `outline` calls `packets.outline`) (budgets, qualification context, confidence,
+  `get_many` call `packets.packet` / `packets.packet_many` (`get` also takes the rv07 `offset` page, and `outline` calls `packets.outline`; `get` and `get_many` refuse an unknown `format` with `RetrieverFailure`) (budgets, qualification context, confidence,
   corrections, and the typed `stale` and `superseded` statuses are unchanged). It is bound to one read-only
   index connection, the instance root and the selection config (`registry.retriever("local", connection=...,
   root=..., config=...)`). The index's `IndexError_` becomes `RetrieverFailure` (code `refused`) with the same

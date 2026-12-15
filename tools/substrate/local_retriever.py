@@ -55,6 +55,8 @@ class LocalRetriever:
 
     def get(self, locator, *, max_chars=30000, format="full", expected_source_hash=None, offset=None):
         packets = _packets()
+        if format not in ("compact", "full"):
+            raise RetrieverFailure(REFUSED, "get format must be compact or full")
 
         def read():
             packet = packets.packet(self.connection, self._selection(), locator, max_chars, root=self.root,
