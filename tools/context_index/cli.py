@@ -17,7 +17,7 @@ from tools.context_index import (
     cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
-    compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
+    compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
 )
 
@@ -59,9 +59,17 @@ def arguments(argv=None):
                      help="Compact shares document metadata and omits only the navigation inventory")
     get.add_argument("--max-output-chars", type=int,
                      help="Limit the complete serialized get response, including its final newline")
+    get.add_argument("--offset", type=int,
+                     help="Read one page of the requested text, starting at this character offset (0 for the "
+                          "first page; then each page's page.next_offset). --max-chars bounds each page "
+                          "including its required context; page.complete says when the text is finished")
     get.add_argument("--expected-source-hash",
                      help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
                           "status stale with the current hash and no text")
+    heads = commands.add_parser("outline", help="List the headings under a document or section with locators and sizes")
+    heads.add_argument("locator")
+    heads.add_argument("--max-output-chars", type=int,
+                       help="Limit the complete serialized outline, including its final newline")
     get.add_argument("--as-of", metavar="YYYY-MM-DD",
                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
                           "expired and not-yet-effective text is marked low confidence, never hidden")
@@ -278,9 +286,12 @@ def main(argv=None):
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash, as_of=args.as_of)
+                                expected_source_hash=args.expected_source_hash, offset=args.offset,
+                                as_of=args.as_of)
                 if args.format == "compact":
                     result = compact_packet(result)
+            elif args.command == "outline":
+                result = outline(connection, args.locator, root=root)
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
                                      format_=args.format, root=root, expected_source_hashes=pins,
@@ -299,7 +310,7 @@ def main(argv=None):
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
             max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "find-conflicts") else None),
+                              if args.command in ("get", "get-many", "outline", "find-conflicts") else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT

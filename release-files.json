@@ -42,6 +42,7 @@
   "tests/test_conflicts.py",
   "tests/test_corrections.py",
   "tests/test_evidence.py",
+  "tests/test_paging.py",
   "tests/test_corrections_backups.py",
   "tests/test_validity.py",
   "tests/test_learnings.py",

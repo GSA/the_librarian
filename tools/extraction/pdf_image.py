@@ -707,22 +707,27 @@ def _payload(root, value, format_name, paths=None, limits=None):
     return {**value, "payload": payload}
 
 
-def prepare(root, receipt, format_name, prepared=None, paths=None, limits=None):
-    """Convert (unless published) and publish one rendition; returns the extract-style result."""
+def prepare(root, receipt, format_name, prepared=None, paths=None, limits=None, module=None):
+    """Convert (unless published) and publish one rendition; returns the extract-style result.
+
+    ``module`` is the rendition flavor (default this module; ``pdf_pages`` for page renditions): it
+    supplies ``bundle``, ``_payload`` and ``unchanged``, so every flavor shares this path.
+    """
+    module = module or sys.modules[__name__]
     root = catalog.safe_path(root)
-    state, original, path, value = prepared or bundle(root, receipt, format_name)
+    state, original, path, value = prepared or module.bundle(root, receipt, format_name)
     require(value["source"]["receipt_id"] == receipt and path.is_relative_to(root),
             "Prepared bundle is for a different receipt or root")
     if value["payload"] is None:
-        value = _payload(root, value, format_name, paths, limits)
+        value = module._payload(root, value, format_name, paths, limits)
     data = extract.encoded(value)
     require(len(data) <= MAX_RESULT, "Complete rendition exceeds output limit")
     with catalog.writer_lock(root / HOME):
         catalog.private_directory(path.parent.parent)
         catalog.private_directory(path.parent)
-        unchanged(root, value)
+        module.unchanged(root, value)
         created = extract.publish(path, data)
-        unchanged(root, value)
+        module.unchanged(root, value)
     return {"command": "prepare", "receipt_id": receipt, "run_id": value["run_id"],
             "rendition": path.relative_to(root).as_posix(), "created": created,
             "source_sha256": value["source"]["sha256"], "rendition_sha256": digest(data),
@@ -775,10 +780,14 @@ def forget_failures():
     _FAILED.clear()
 
 
+RENDITION_WHAT = {"pdf-text": "embedded PDF text layer",
+                  "pdf-pages": "PDF text layer and machine OCR, page by page"}
+
+
 def registration_records(root, original, path, value):
     relative = path.relative_to(root).as_posix()
     ref = extract.reference(relative, digest(extract.encoded(value)))
-    what = ("embedded PDF text layer" if value["payload"]["format"] == "pdf-text" else "machine OCR/layout text")
+    what = RENDITION_WHAT.get(value["payload"]["format"], "machine OCR/layout text")
     parent = deepcopy(original)
     data = parent["data"]
     data.update(sha256=value["source"]["sha256"], hash_basis="observed", bytes=value["source"]["bytes"],
@@ -831,7 +840,7 @@ def _recipe(root, original, path, value, state, actor, marker):
     return saved
 
 
-def _finish(root, path, value, recipe, outcome):
+def _finish(root, path, value, recipe, outcome, unchanged):
     try:
         completion = path.parent / "completion.json"
         if not completion.exists():
@@ -851,12 +860,14 @@ REGISTER_ERRORS = (extract.ExtractionError, bridge.BridgeError, catalog.CatalogE
                    sqlite3.Error, ValueError)
 
 
-def register_batch(root, items, *, rebase=True):
-    """``extract.register_batch`` for PDF/image renditions: one catalog revision for the batch.
+def register_batch(root, items, *, rebase=True, module=None):
+    """``extract.register_batch`` for PDF/image and PDF page renditions: one catalog revision for the batch.
 
     Each item needs its published rendition (``prepared`` from ``bundle``); the source and extractor
-    are re-checked under the extraction lock before and after its saved registration is read.
+    are re-checked (``module.unchanged``) under the extraction lock before and after its saved
+    registration is read. ``module`` is the rendition flavor (default this module).
     """
+    unchanged = (module or sys.modules[__name__]).unchanged
     root = catalog.safe_path(root)
     outcomes = [None] * len(items)
     with catalog.writer_lock(root / HOME):
@@ -907,7 +918,7 @@ def register_batch(root, items, *, rebase=True):
                            "request_id": recipe["request_id"], "committed_revision": member["committed_revision"],
                            "committed_state": member["committed_state"], "backup": None, "retention": None}
                 try:
-                    _finish(root, path, value, recipe, outcome)
+                    _finish(root, path, value, recipe, outcome, unchanged)
                 except REGISTER_ERRORS as error:
                     outcomes[index] = error
                     continue
@@ -917,16 +928,19 @@ def register_batch(root, items, *, rebase=True):
     return outcomes
 
 
-def run(root, command, receipt, format_name, actor=None, expected_state=None, rebase=False, prepared=None):
-    """``extract.run`` for PDF/image renditions: ``prepare`` converts and publishes, ``register`` commits."""
+def run(root, command, receipt, format_name, actor=None, expected_state=None, rebase=False, prepared=None,
+        module=None):
+    """``extract.run`` for PDF/image and PDF page renditions: ``prepare`` converts and publishes,
+    ``register`` commits."""
+    module = module or sys.modules[__name__]
     root = catalog.safe_path(root)
     if command == "prepare":
-        return prepare(root, receipt, format_name, prepared)
-    require(command == "register", "Unsupported PDF/image extraction command")
-    prepared = prepared or bundle(root, receipt, format_name)
-    outcome = register_batch(root, [{"receipt": receipt, "format_name": format_name, "actor": actor,
-                                     "expected_state": expected_state, "prepared": prepared}],
-                             rebase=rebase)[0]
+        return module.prepare(root, receipt, format_name, prepared)
+    require(command == "register", "Unsupported extraction command")
+    prepared = prepared or module.bundle(root, receipt, format_name)
+    outcome = module.register_batch(root, [{"receipt": receipt, "format_name": format_name, "actor": actor,
+                                            "expected_state": expected_state, "prepared": prepared}],
+                                    rebase=rebase)[0]
     if isinstance(outcome, Exception):
         raise outcome
     return outcome
