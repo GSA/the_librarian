@@ -39,3 +39,13 @@ class ExtractionFailure(SubstrateFailure):
 class DocumentStoreFailure(SubstrateFailure):
     """A ``DocumentStore`` backend refused an operation. A refusal that came from intake keeps the
     intake code (for example ``submission_conflict`` or ``unsupported_type``)."""
+
+
+REFUSED = "refused"
+UNKNOWN_FILTER = "unknown-filter"
+NO_CONFIG = "no-config"
+
+
+class RetrieverFailure(SubstrateFailure):
+    """A ``Retriever`` backend refused a request. A refusal that the local index raised keeps it as
+    ``__cause__`` and its message, so callers print the same text as before."""

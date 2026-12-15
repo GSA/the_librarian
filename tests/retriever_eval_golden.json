@@ -1,0 +1,376 @@
+{
+  "scorecard": {
+    "aggregates": {
+      "absence_accuracy": 1.0,
+      "absence_cases": 5,
+      "cases": 14,
+      "confidence_cases": 0,
+      "confidence_match_rate": null,
+      "errors": 0,
+      "expected_hit_confidence": {
+        "low": 1,
+        "normal": 8
+      },
+      "failed": 0,
+      "hit_at_1": 1.0,
+      "hit_at_k": 1.0,
+      "known_item_cases": 9,
+      "mrr": 1.0,
+      "must_not_cases": 0,
+      "must_not_violations": 0,
+      "pass_rate": 1.0,
+      "passed": 14,
+      "recall_at_k": 1.0,
+      "returned_confidence": {
+        "low": 2,
+        "normal": 11
+      }
+    },
+    "cases": [
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "known-single",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 4,
+        "found": 4,
+        "hits": 4,
+        "id": "known-many",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 4
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "two-terms",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "limit-one",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "path-scoped",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "nested-section",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "corrected-include",
+        "observed_confidence": "low",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "low": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 2,
+        "id": "corrected-last",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "low": 1,
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "expected": 1,
+        "found": 1,
+        "hits": 1,
+        "id": "corrected-exclude",
+        "observed_confidence": "normal",
+        "origin": "authored",
+        "rank": 1,
+        "reasons": [],
+        "returned_confidence": {
+          "normal": 1
+        },
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "absence": "low-confidence-excluded",
+        "hits": 0,
+        "id": "all-excluded",
+        "origin": "authored",
+        "reasons": [],
+        "returned_confidence": {},
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "absence": "absent-corpus",
+        "hits": 0,
+        "id": "absent-corpus",
+        "origin": "authored",
+        "reasons": [],
+        "returned_confidence": {},
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "absence": "absent-partial",
+        "hits": 0,
+        "id": "absent-partial",
+        "origin": "authored",
+        "reasons": [],
+        "returned_confidence": {},
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "absence": "present-uncombined",
+        "hits": 0,
+        "id": "present-uncombined",
+        "origin": "authored",
+        "reasons": [],
+        "returned_confidence": {},
+        "status": "pass",
+        "tags": []
+      },
+      {
+        "absence": "absent-corpus",
+        "hits": 0,
+        "id": "absent-in-path",
+        "origin": "authored",
+        "reasons": [],
+        "returned_confidence": {},
+        "status": "pass",
+        "tags": []
+      }
+    ]
+  },
+  "searches": {
+    "absent-corpus": {
+      "absence": "absent-corpus",
+      "envelope_sha256": "ebe518604e2ca575da6f49d931d7ef1e8395f73425deefa5301f950e3af1306a",
+      "excluded": null,
+      "filtered": null,
+      "levels": [],
+      "locators": []
+    },
+    "absent-in-path": {
+      "absence": "absent-corpus",
+      "envelope_sha256": "c9b812caaf987c4b312a52d130570d6fbde2763f1be3c936334d532a8de40384",
+      "excluded": null,
+      "filtered": null,
+      "levels": [],
+      "locators": []
+    },
+    "absent-partial": {
+      "absence": "absent-partial",
+      "envelope_sha256": "8660e8a42b6bdad07aa69f636d460c7ad160674cabbab28f826cf9e5a95a8634",
+      "excluded": null,
+      "filtered": null,
+      "levels": [],
+      "locators": []
+    },
+    "all-excluded": {
+      "absence": null,
+      "envelope_sha256": "d0137ec063e080e19259b1d809c34c92e75e4a9efbfd74b8a2f1c5117fed52ff",
+      "excluded": 1,
+      "filtered": "low-confidence-excluded",
+      "levels": [],
+      "locators": []
+    },
+    "corrected-exclude": {
+      "absence": null,
+      "envelope_sha256": "0217947ad1a0e46ccec0308cb361d8b0810f522d2446f7c2c474b8ce07ce91e9",
+      "excluded": 1,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/policy.md#exceptions"
+      ]
+    },
+    "corrected-include": {
+      "absence": null,
+      "envelope_sha256": "1287f138c6003012735d4b54401ece304502e9e60f78d03c1bbbacf0af05b8a8",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "low"
+      ],
+      "locators": [
+        "documents/policy.md#retention-policy"
+      ]
+    },
+    "corrected-last": {
+      "absence": null,
+      "envelope_sha256": "59bbb2e83c18d7cdf102c1e22c96912c0b524326c260b919817fc3df02e4608a",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal",
+        "low"
+      ],
+      "locators": [
+        "documents/policy.md#exceptions",
+        "documents/policy.md#retention-policy"
+      ]
+    },
+    "known-many": {
+      "absence": null,
+      "envelope_sha256": "62aeca9cf22e4ccea466c67845521c9fd5bba8f3b76d29514464c98f82f04638",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal",
+        "normal",
+        "normal",
+        "normal"
+      ],
+      "locators": [
+        "documents/shared.md#shared-rotation",
+        "documents/garden.md#garden-planning",
+        "documents/kitchen.md#kitchen-inventory",
+        "documents/orbit.md#transfer-windows"
+      ]
+    },
+    "known-single": {
+      "absence": null,
+      "envelope_sha256": "4d7edf6e4a064632402165fc2f225d4b607c34a3357e169a0a62295948a7ade9",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/kitchen.md#kitchen-inventory"
+      ]
+    },
+    "limit-one": {
+      "absence": null,
+      "envelope_sha256": "7085d2bda211d76cfff59985bd420ffaf41861020f0c9170fc48347eab5e2c24",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/shared.md#shared-rotation"
+      ]
+    },
+    "nested-section": {
+      "absence": null,
+      "envelope_sha256": "a6965182ea6b609cc4b202402db4eff90fdb3ad83b6acb0dc0d176379b4c8857",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/orbit.md#transfer-windows"
+      ]
+    },
+    "path-scoped": {
+      "absence": null,
+      "envelope_sha256": "fc1b36f7879665a7c8a2ab5e21f7e82d17c9a6d8ec174c72fdec9a2d6a589c7d",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/garden.md#garden-planning"
+      ]
+    },
+    "present-uncombined": {
+      "absence": "present-uncombined",
+      "envelope_sha256": "5d3c4afbc09780440bbe5750942d8ad3911d328f318f5e2b8adf65a236925004",
+      "excluded": null,
+      "filtered": null,
+      "levels": [],
+      "locators": []
+    },
+    "two-terms": {
+      "absence": null,
+      "envelope_sha256": "0153a973fea79db40846b4bf3b6026f32000778edb4663297726f18f4ca48ca4",
+      "excluded": null,
+      "filtered": null,
+      "levels": [
+        "normal"
+      ],
+      "locators": [
+        "documents/orbit.md#transfer-windows"
+      ]
+    }
+  }
+}

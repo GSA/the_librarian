@@ -49,12 +49,34 @@ class Rendition:
 
 @dataclass(frozen=True)
 class SearchHit:
-    """A section-level result: where it is, the raw score and the lane that produced it."""
+    """A section-level result: where it is, the raw score and the lane and mode that produced it.
+
+    ``score`` is the lane's own raw value, never normalized across lanes (the local lexical lane reports
+    SQLite FTS5 ``bm25``, where lower ranks better). ``version_id`` is the source SHA-256 of the document the
+    section came from. ``record`` is the backend's complete discovery record for the hit."""
     locator: str
     version_id: str
     score: float
     lane: str
     excerpt: str = ""
+    mode: str = ""
+    record: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """The ranked hits of one search and what the backend actually did to produce them.
+
+    ``lane`` and ``mode`` name the lane and the low-confidence handling used. ``excluded`` counts matching
+    passages the ``exclude`` mode left out (``None`` in the other modes). ``filtered`` explains an empty
+    result that exclusion caused. ``as_of`` is the validity date the read used, when reads carry validity. ``confidence`` is the confidence block of the returned hits."""
+    hits: tuple[SearchHit, ...]
+    lane: str
+    mode: str
+    confidence: Mapping[str, Any]
+    excluded: int | None = None
+    filtered: Mapping[str, Any] | None = None
+    as_of: str | None = None
 
 
 @dataclass(frozen=True)
