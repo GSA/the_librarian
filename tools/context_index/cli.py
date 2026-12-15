@@ -207,9 +207,9 @@ def main(argv=None):
             sys.stdout.write(review_events(root, args))
             return 0
         if args.command == "omission":
-            from tools.intake import omissions
+            from tools import omission_lookup
             selection = Selection(root, args)
-            result = omissions.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
+            result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
                                       receipt=args.receipt, system=args.system, expose=args.expose)
             selection.recheck()
             sys.stdout.write(render_result(result))

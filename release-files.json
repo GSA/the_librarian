@@ -117,6 +117,7 @@
   "tools/policy.py",
   "tools/file_identity.py",
   "tools/initialize.py",
+  "tools/omission_lookup.py",
   "tools/package.py",
   "tools/container.py",
   "tools/catalog/__init__.py",
