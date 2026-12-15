@@ -17,9 +17,12 @@ from tools.context_index import (
     cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
-    compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
-    validate_source_hash,
+    render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
 )
+from tools.substrate import registry
+from tools.substrate.errors import RetrieverFailure
+
+RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
 
 
 def arguments(argv=None):
@@ -266,6 +269,9 @@ def main(argv=None):
                         print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
                                                   database=str(db), **count_index(connection)), ensure_ascii=False))
                     fail("Index is stale; run build. " + "; ".join(reasons))
+                retriever = (registry.retriever("local", connection=connection, root=root, config=config,
+                                                as_of=getattr(args, "as_of", None))
+                             if args.command in RETRIEVER_COMMANDS else None)
                 if args.command == "status":
                     superseded_count = connection.execute(
                         "SELECT count(*) FROM superseded_receipts").fetchone()[0]
@@ -277,21 +283,18 @@ def main(argv=None):
                                       integrity=integrity_flags.load(connection).summary())
                 elif args.command == "search":
                     result = search(connection, args.query, args.limit, args.path, root=root,
-                                    low_confidence=args.low_confidence, as_of=args.as_of)
+                                    low_confidence=args.low_confidence, as_of=args.as_of,
+                                    retriever=retriever)
                 elif args.command == "find-conflicts":
                     result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
                 elif args.command == "get":
-                    result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                    expected_source_hash=args.expected_source_hash, offset=args.offset,
-                                    as_of=args.as_of)
-                    if args.format == "compact":
-                        result = compact_packet(result)
+                    result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
+                                           expected_source_hash=args.expected_source_hash, offset=args.offset)
                 elif args.command == "outline":
-                    result = outline(connection, args.locator, root=root)
+                    result = retriever.outline(args.locator)
                 elif args.command == "get-many":
-                    result = packet_many(connection, config, args.locators, args.max_chars,
-                                         format_=args.format, root=root, expected_source_hashes=pins,
-                                         as_of=args.as_of)
+                    result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
+                                                expected_source_hashes=pins)
                 elif args.command == "evidence-render":
                     result = evidence.render(connection, args.locators, args.max_chars, root=root)
                 elif args.command == "evidence-check":
@@ -311,7 +314,7 @@ def main(argv=None):
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT
         return 0
-    except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
+    except (IndexError_, RetrieverFailure, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
 
