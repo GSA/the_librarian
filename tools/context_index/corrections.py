@@ -11,22 +11,19 @@ correction therefore stays visible until it is confirmed or retracted; only a do
 index (``document-missing``) shows it in status alone.
 """
 
-from contextlib import closing
 import json
 
 from tools import policy
 from tools.context_index import confidence
 from tools.context_index.context_index import (
-    fail, freshness, get_section, load_manifest, readonly, validate_db_path,
+    fail, get_section, load_manifest, open_index, overlay_store, read_overlay, validate_db_path,
 )
+
+LABEL = "Claim-correction"
 
 
 def _store():
-    try:
-        from tools.review_events import corrections
-    except ImportError as error:
-        fail(f"Claim-correction store unavailable; install ./tools/context-mcp: {error}")
-    return corrections
+    return overlay_store("corrections", LABEL)
 
 
 def target(root, locator, claim):
@@ -35,8 +32,8 @@ def target(root, locator, claim):
     manifest = policy.selection_path(root)
     config, manifest_hash = load_manifest(manifest, root)
     db = validate_db_path(root, root / policy.validate_instance_roots(root)["context_index_db"])
-    with closing(readonly(db)) as connection:
-        reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
+    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+        reasons = stale()
         if reasons:
             fail("Index is stale; run build before recording a correction. " + "; ".join(reasons))
         section = get_section(connection, locator, root)
@@ -53,11 +50,7 @@ def target(root, locator, claim):
 
 def load(root):
     """The validated correction snapshot, or None without a store; an invalid store refuses the read."""
-    store = _store()
-    try:
-        return store.read(root if root is not None else store.contract.ROOT)
-    except store.contract.ReviewError as error:
-        fail(f"Claim-correction store failed validation; no result returned: {error}")
+    return read_overlay("corrections", LABEL, root)
 
 
 def _cite(source):
@@ -131,6 +124,15 @@ def applies_to(placement, path, start, end, text):
     if section is not None and (start > section["line_end"] or end < section["line_start"]):
         return False
     return drift == "claim-not-found" or placement["claim"] in _store().normalize(text)
+
+
+def open_ids(placements, path, start, end, quote):
+    """IDs of the open corrections that dispute ``quote`` (a claim inside it, or one containing it) in the
+    section at lines ``start``-``end`` of ``path``."""
+    normalized = _store().normalize(quote)
+    return [placement["entry"]["correction_id"] for placement in placements
+            if placement["open"] and applies_to(
+                placement, path, start, end, placement["claim"] if normalized in placement["claim"] else quote)]
 
 
 def _detail(placement):

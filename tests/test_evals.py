@@ -258,7 +258,7 @@ class RunTests(EvalWorkspace):
         self.assertFalse((self.root / "tools/evals").exists())
 
     def test_index_going_stale_during_the_run_is_refused(self):
-        with patch.object(runner, "freshness", side_effect=[[], ["source changed: x"]]) as check, \
+        with patch.object(index, "freshness", side_effect=[[], ["source changed: x"]]) as check, \
                 self.assertRaisesRegex(EvalError, "became stale"):
             self.scorecard([case(id="hit", query="saffron", expect_paths=["documents/kitchen.md"])])
         self.assertEqual(check.call_count, 2)
@@ -286,7 +286,7 @@ class RunTests(EvalWorkspace):
 
     def test_freshness_is_checked_once_before_and_once_after_the_batch(self):
         cases = [case(id=f"c{n}", query="saffron", expect_paths=["documents/kitchen.md"]) for n in range(5)]
-        with patch.object(runner, "freshness", wraps=runner.freshness) as check:
+        with patch.object(index, "freshness", wraps=index.freshness) as check:
             self.scorecard(cases)
         self.assertEqual(check.call_count, 2)
 

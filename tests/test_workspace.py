@@ -52,11 +52,6 @@ class DiscoveryTests(unittest.TestCase):
         workspace = {name.rsplit(".", 1)[-1] for name in ids if ".WorkspaceTests." in name}
         absence = {name.rsplit(".", 1)[-1] for name in ids if ".AbsenceClassificationTests." in name}
         self.assertFalse(workspace & absence)
-        worker_modules = {
-            name.rsplit(".", 2)[0] for name in ids
-            if "docling_worker_contract_tests." in name
-        }
-        self.assertEqual(worker_modules, {"docling_worker_contract_tests"})
 
 
 class StoreIdentity(unittest.TestCase):

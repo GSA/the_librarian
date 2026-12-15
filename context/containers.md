@@ -18,7 +18,7 @@ checks pass.
 
 | Path | Mode | Written by | Holds |
 |---|---|---|---|
-| `/var/lib/librarian` (`LIBRARIAN_INSTANCE_ROOT`) | `0700` | worker; the reader mounts it **read-only** | the instance: a copy of the toolkit, `config/*.local.json` (`0600`), `.local/` (catalog, review events, claim corrections, learnings, intake ledger, `instance.json`), and the published index `.local/context_index/index.sqlite3` |
+| `/var/lib/librarian` (`LIBRARIAN_INSTANCE_ROOT`) | `0700` | worker; the reader mounts it **read-only** | the instance: a copy of the toolkit, `config/*.local.json` (`0600`), `.local/` (catalog, review events, claim corrections, learnings, answer cards, intake ledger, `instance.json`), and the published index `.local/context_index/index.sqlite3` |
 | `/mnt/intake-handoff/<profile>/cohort-inbox` | read-only | the Collector (`collector export cohort-inbox --material-only`) | the cohort the worker qualifies |
 | `/etc/librarian` (`LIBRARIAN_CONFIG_DIR`) | read-only | operator (ConfigMap, Secret, EFS access point) | `*.local.json` files copied into the instance at `0600` by `bootstrap` |
 | `/run/secrets/...` or env | read-only | orchestrator | credentials: the worker's `models.json` may name its key by reference (`"apiKey": "$USAI_API_KEY"`) so the orchestrator injects the value; the reader's MCP bearer token |
@@ -30,7 +30,7 @@ use SQLite rollback journals and `flock`.
 ## Commands (`python -m tools.container`, the image entrypoint)
 
 - `bootstrap`: creates the root at `0700`, copies the toolkit and `*.local.json`, initializes empty stores (catalog,
-  review events, learnings, intake ledger, empty index) and writes `policy.local.json` pointing the index at
+  review events, learnings, answer cards, intake ledger, empty index) and writes `policy.local.json` pointing the index at
   `.local/context_index/` on a **new** volume only. Idempotent. Run it from the image you deploy, with readers stopped,
   to upgrade the volume's toolkit, then `intake` or `audit` rebuilds what the new code needs.
 - `verify-toolkit`: exit 3 when the volume's toolkit differs from the image's. `mcp`, `intake` and `audit` check this first,

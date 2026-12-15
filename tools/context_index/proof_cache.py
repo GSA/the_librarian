@@ -21,9 +21,8 @@ import stat
 import sys
 import time
 import unicodedata
-import uuid
 
-from tools import policy
+from tools import policy, signed_json
 
 
 FORMAT = 2
@@ -106,47 +105,11 @@ def _signature(path):
     return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _checksum(record):
-    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
-def _read(path):
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(descriptor)
-        # Only a private regular file this user wrote is ever trusted.
-        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid()
-                or info.st_size > LIMIT):
-            return None
-        raw = stream.read(LIMIT + 1)
-    record = json.loads(raw.decode("utf-8"))
-    if not isinstance(record, dict) or record.get("format") != FORMAT:
-        return None
-    signed = {key: value for key, value in record.items() if key != "checksum"}
-    return signed if record.get("checksum") == _checksum(signed) else None
-
-
-def _write(path, record):
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            json.dump({**record, "checksum": _checksum(record)}, stream, sort_keys=True, separators=(",", ":"))
-        os.replace(temporary, path)
-    finally:
-        if os.path.lexists(temporary):
-            os.unlink(temporary)
-
-
 def lookup(root, config, db):
     """The remembered identity when both stores are exactly as it was computed from, else None."""
     root = str(root)
     try:
-        saved = _read(location(db))
+        saved = signed_json.read(location(db), FORMAT, LIMIT)
         if saved is None or saved.get("key") != _key(root, config) or not isinstance(saved.get("identity"), str):
             return None
         stores = _stores(root, config)
@@ -185,7 +148,7 @@ class Computation:
             if (now != self.stores or any(signature[5] >= self.started - RACY_NS for signature in now.values())
                     or not _sidecar_free(stores) or _key(self.root, self.config) != self.key):
                 return False
-            _write(location(db), {"format": FORMAT, "key": self.key, "identity": identity, "stores": now})
+            signed_json.write(location(db), {"format": FORMAT, "key": self.key, "identity": identity, "stores": now})
             return True
         except _MISSES:
             return False

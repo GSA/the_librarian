@@ -5,7 +5,7 @@
 and pass the audits without the original host:
 
 * **Stores.** Verified snapshots of the initialized authority stores (catalog, review events, claim
-  corrections, agent learnings, document validity) taken through each store's own ``backup`` and verification, and an online SQLite backup
+  corrections, agent learnings, document validity, answer cards) taken through each store's own ``backup`` and verification, and an online SQLite backup
   (``Connection.backup`` under the ledger writer lock, then ``PRAGMA integrity_check``) of the intake
   ledger. Live database, journal and lock files are never copied. The stores are captured before the
   files, so every file a catalog snapshot pins was already written when it was taken. The stores are

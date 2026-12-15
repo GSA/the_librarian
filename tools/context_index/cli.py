@@ -9,12 +9,12 @@ import sys
 
 from tools import policy
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail, freshness,
-    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
+    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail,
+    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
     search, validate_db_path,
 )
 from tools.context_index import (
-    answer_check, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
     compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
@@ -52,19 +52,7 @@ def arguments(argv=None):
     conflict.add_argument("--path")
     conflict.add_argument("--max-output-chars", type=int,
                           help="Limit the complete serialized response, including its final newline")
-    answer = commands.add_parser(
-        "check-answer", help="Check a drafted answer's quotes and figures against the cited locators; "
-                             "read-only, no model")
-    text = answer.add_mutually_exclusive_group(required=True)
-    text.add_argument("--answer", help="The drafted answer text")
-    text.add_argument("--answer-file", type=Path, help="File holding the answer; '-' reads standard input")
-    answer.add_argument("--citation", action="append", default=[], metavar="LOCATOR[=SOURCE_HASH]",
-                        help=f"A cited locator, optionally pinned to the source hash the author read; "
-                             f"repeatable, at most {answer_check.MAX_CITATIONS}")
-    answer.add_argument("--as-of", metavar="YYYY-MM-DD",
-                        help="Evaluate declared document validity windows on this date (default: today, UTC)")
-    answer.add_argument("--max-output-chars", type=int,
-                        help="Limit the complete serialized response, including its final newline")
+    answer_check.add_parser(commands)
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -100,6 +88,10 @@ def arguments(argv=None):
     many.add_argument("--as-of", metavar="YYYY-MM-DD",
                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
                            "expired and not-yet-effective text is marked low confidence, never hidden")
+    cards_command = commands.add_parser(
+        "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
+    cards_command.add_argument("question")
+    cards_command.add_argument("--limit", type=int, default=cards.MAX_LIMIT)
     render = commands.add_parser(
         "evidence-render", help="Print a cited, version-bound evidence block for a Kata issue or comment")
     render.add_argument("locators", nargs="*")
@@ -156,12 +148,9 @@ class Selection:
         self._check("Index is stale; run build. ")
 
     def _check(self, prefix):
-        connection = readonly(self.db)
-        try:
-            reasons = freshness(connection, self.root, self.manifest, self.db, self.config,
-                                self.manifest_hash, reuse=True)
-        finally:
-            connection.close()
+        with open_index(self.root, self.manifest, self.db, self.config, self.manifest_hash,
+                        reuse=True) as (_, stale):
+            reasons = stale()
         if reasons:
             fail(prefix + "; ".join(reasons))
 
@@ -210,16 +199,7 @@ def read_evidence_input(path):
     return text
 
 
-def read_answer(args):
-    if args.answer is not None:
-        return args.answer
-    with (sys.stdin if str(args.answer_file) == "-" else open(args.answer_file, encoding="utf-8")) as stream:
-        text = stream.read(answer_check.MAX_ANSWER + 1)
-    return text
-
-
 def main(argv=None):
-    connection = None
     try:
         args = arguments(argv)
         if args.command == "get-many":
@@ -230,13 +210,15 @@ def main(argv=None):
         elif args.command == "evidence-check":
             evidence_text = read_evidence_input(args.file)
         elif args.command == "check-answer":
-            answer_text = read_answer(args)
-            citations = [answer_check.parse_citation(item) for item in args.citation]
+            answer_text, citations = answer_check.read_inputs(args)
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
         if args.command == "review-events":
             sys.stdout.write(review_events(root, args))
+            return 0
+        if args.command == "match-cards":
+            sys.stdout.write(render_result(cards.match(root, args.question, args.limit, args.manifest, args.db)))
             return 0
         if args.command == "omission":
             from tools import omission_lookup
@@ -280,49 +262,49 @@ def main(argv=None):
             with publication_lock(db):
                 result = build(root, manifest, db, config, manifest_hash)
         else:
-            connection = readonly(db)
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
+            with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+                reasons = stale()
+                if reasons:
+                    if args.command == "status":
+                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
+                                                  database=str(db), **count_index(connection)), ensure_ascii=False))
+                    fail("Index is stale; run build. " + "; ".join(reasons))
                 if args.command == "status":
-                    print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
-                                              database=str(db), **count_index(connection)), ensure_ascii=False))
-                fail("Index is stale; run build. " + "; ".join(reasons))
-            if args.command == "status":
-                superseded_count = connection.execute(
-                    "SELECT count(*) FROM superseded_receipts").fetchone()[0]
-                result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
-                                  superseded_receipts=superseded_count,
-                                  claim_corrections=corrections.summary(connection, corrections.load(root)),
-                                  validity=document_validity.read(connection, root, args.as_of).summary(connection),
-                                  agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                  integrity=integrity_flags.load(connection).summary())
-            elif args.command == "search":
-                result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence, as_of=args.as_of)
-            elif args.command == "find-conflicts":
-                result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
-            elif args.command == "check-answer":
-                result = answer_check.check(connection, answer_text, citations, root=root, as_of=args.as_of)
-            elif args.command == "get":
-                result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash, offset=args.offset,
-                                as_of=args.as_of)
-                if args.format == "compact":
-                    result = compact_packet(result)
-            elif args.command == "outline":
-                result = outline(connection, args.locator, root=root)
-            elif args.command == "get-many":
-                result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root, expected_source_hashes=pins,
-                                     as_of=args.as_of)
-            elif args.command == "evidence-render":
-                result = evidence.render(connection, args.locators, args.max_chars, root=root)
-            elif args.command == "evidence-check":
-                result = evidence.check(connection, evidence_text, root=root)
-            # Refuse a result if the inputs changed while assembling it.
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
-                fail("Index became stale during read; run build. " + "; ".join(reasons))
+                    superseded_count = connection.execute(
+                        "SELECT count(*) FROM superseded_receipts").fetchone()[0]
+                    result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+                                      superseded_receipts=superseded_count,
+                                      claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                      validity=document_validity.read(connection, root, args.as_of).summary(connection),
+                                      agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
+                                      integrity=integrity_flags.load(connection).summary())
+                elif args.command == "search":
+                    result = search(connection, args.query, args.limit, args.path, root=root,
+                                    low_confidence=args.low_confidence, as_of=args.as_of)
+                elif args.command == "find-conflicts":
+                    result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
+                elif args.command == "check-answer":
+                    result = answer_check.check(connection, answer_text, citations, root=root, as_of=args.as_of)
+                elif args.command == "get":
+                    result = packet(connection, config, args.locator, args.max_chars, root=root,
+                                    expected_source_hash=args.expected_source_hash, offset=args.offset,
+                                    as_of=args.as_of)
+                    if args.format == "compact":
+                        result = compact_packet(result)
+                elif args.command == "outline":
+                    result = outline(connection, args.locator, root=root)
+                elif args.command == "get-many":
+                    result = packet_many(connection, config, args.locators, args.max_chars,
+                                         format_=args.format, root=root, expected_source_hashes=pins,
+                                         as_of=args.as_of)
+                elif args.command == "evidence-render":
+                    result = evidence.render(connection, args.locators, args.max_chars, root=root)
+                elif args.command == "evidence-check":
+                    result = evidence.check(connection, evidence_text, root=root)
+                # Refuse a result if the inputs changed while assembling it.
+                reasons = stale()
+                if reasons:
+                    fail("Index became stale during read; run build. " + "; ".join(reasons))
         if args.command == "evidence-render":
             sys.stdout.write(result)
             return 0
@@ -338,9 +320,6 @@ def main(argv=None):
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 

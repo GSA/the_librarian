@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[1] / "tools/extraction"
 SPEC = importlib.util.spec_from_file_location("docling_worker", HERE / "docling_worker.py")
 worker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(worker)

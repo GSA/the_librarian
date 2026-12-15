@@ -22,7 +22,7 @@ TOOLKIT_FILES = frozenset({
     "tools/__init__.py",
     "tools/policy.py", "tools/backups.py", "tools/stores.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
     "tools/substrate/values.py", "tools/substrate/ports.py", "tools/substrate/registry.py",
-    "tools/substrate/local_backup.py", "tools/durable.py", "tools/file_identity.py",
+    "tools/substrate/local_backup.py", "tools/durable.py", "tools/signed_json.py", "tools/file_identity.py",
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",
     "tools/context_index/cli.py", "tools/context_index/compact_records.py",
     "tools/context_index/conflicts.py",
@@ -32,8 +32,10 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/corrections.py", "tools/context_index/contradictions.py",
     "tools/context_index/proof_cache.py",
     "tools/context_index/validity.py", "tools/review_events/validity.py",
-    "tools/context_index/flags.py", "tools/context_index/forked.py",
+    "tools/context_index/flags.py", "tools/context_index/forked.py", "tools/context_index/evidence.py",
+    "tools/instance_backup.py",
     "tools/review_events/__init__.py", "tools/review_events/corrections.py", "tools/review_events/learnings.py",
+    "tools/review_events/cards.py", "tools/context_index/cards.py",
     "tools/review_events/contradictions.py",
     "tools/review_events/event_history.py",
     "tools/review_events/event_reader.py",
@@ -50,6 +52,7 @@ TOOLKIT_FILES = frozenset({
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",
     "tools/schemas/review-events.sql", "tools/schemas/intake.sql", "tools/schemas/corrections.sql",
     "tools/schemas/learnings.sql", "tools/schemas/contradictions.sql", "tools/schemas/validity.sql",
+    "tools/schemas/cards.sql",
 })
 
 

@@ -22,16 +22,18 @@ class DescriptorTableTests(unittest.TestCase):
             snapshot = (ROOT / "tools/schemas" / store.schema_file).read_text()
             self.assertIn(f"PRAGMA application_id={store.application_id()};", snapshot, store.name)
 
-    def test_only_the_catalog_review_events_learnings_and_contradictions_are_created_by_default(self):
+    def test_only_the_catalog_review_events_learnings_cards_and_contradictions_are_created_by_default(self):
         self.assertEqual({s.name for s in stores.AUTHORITY if s.init_by_default},
-                         {"catalog", "review-events", "agent-learnings", "agent-contradictions"})
+                         {"catalog", "review-events", "agent-learnings", "answer-cards", "agent-contradictions"})
         self.assertEqual({s.name for s in stores.AUTHORITY if s.optional},
-                         {"claim-corrections", "agent-learnings", "document-validity", "agent-contradictions"})
+                         {"claim-corrections", "agent-learnings", "document-validity", "answer-cards",
+                          "agent-contradictions"})
 
     def test_initialization_order_follows_the_table(self):
         self.assertEqual([s.module for s in stores.AUTHORITY if s.init_by_default],
                          ["tools.catalog.catalog_store", "tools.review_events.event_store",
-                          "tools.review_events.learnings", "tools.review_events.contradictions"])
+                          "tools.review_events.learnings", "tools.review_events.cards",
+                          "tools.review_events.contradictions"])
 
 
 class AuditLocationTests(unittest.TestCase):

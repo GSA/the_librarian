@@ -188,11 +188,6 @@ def _set_manifest_renditions(root, manifest, renditions_):
 ATTRIBUTION_RECORDS = 1000
 
 
-def _submission_system(root, receipt):
-    """The cohort label a receipt was submitted under (see ``_submission_origin``)."""
-    return (_submission_origin(root, receipt) or (None, None))[0]
-
-
 def _submission_origin(root, receipt):
     """``(cohort label, inbox locator)`` a receipt was submitted under, from validated catalog evidence.
 
@@ -459,9 +454,28 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
     report = ingest(root, inbox, system=system, actor=actor, trust_stat=trust_stat,
                     extract_concurrency=extract_concurrency, origin=origin, parse_workers=parse_workers,
                     exclusions=exclusions)
+    return qualify_ingested(
+        root, report, system=system, policy_path=policy_path, manifest=manifest, model=model,
+        transport=transport, context=context, index_path=index_path, concurrency=concurrency,
+        adaptive=adaptive, initial_concurrency=initial_concurrency, inspected_form=inspected_form,
+        deferred=deferred, exclusions=exclusions, receipts=receipts, max_parts=max_parts)
+
+
+def qualify_ingested(root, report, *, system, policy_path, manifest, model, transport, context,
+                     index_path=DEFAULT_INDEX, concurrency=1, adaptive=True, initial_concurrency=None,
+                     inspected_form="list", deferred="hold", exclusions=None, receipts=None,
+                     max_parts=None, before_publish=None):
+    """Review, select and publish the extracted entries of an ``ingest`` ``report`` (see ``qualify``).
+
+    An entry the caller marked ``qualification: "superseded"`` is never reviewed or selected (a newer
+    revision replaces it). ``before_publish(root)``, when given, runs after selection and before the
+    index is published, so a caller can retire selections a newer revision replaced in the same publication.
+    """
+    root = Path(root).resolve()
     standing_policy, policy_sha = _ensure_standing_inputs(
         root, policy_path, manifest, model, context)
-    extracted = [e for e in report["entries"] if e.get("outcome") == "extracted"]
+    extracted = [e for e in report["entries"]
+                 if e.get("outcome") == "extracted" and e.get("qualification") != "superseded"]
     # Only this cohort's selections are pruned and reconciled: those of renditions it extracted
     # and those whose receipt was submitted under ``system``. Every other entry is kept as it is.
     # Dropping the cohort's selections for renditions it no longer has comes before selecting
@@ -495,6 +509,8 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
             "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}, concurrency)
     cohort_review.check_credentials(limiter)
     others = _reconcile_qualified(root, manifest, system, current, cohorts, extracted, keep)
+    if before_publish is not None:
+        before_publish(root)
     with store.locked(root) as c, c:
         omissions.record_qualification(c, system, extracted)
     pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)

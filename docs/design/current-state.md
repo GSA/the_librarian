@@ -417,6 +417,40 @@ restated here.
   `::HostileInputTests`, `::IsolatedWorkerTests::test_wall_clock_timeout_and_output_cap_kill_the_child`,
   `::IsolatedWorkerTests::test_converter_identity_changes_with_converter_code`,
   `::CohortConversionTests::test_converter_change_extracts_again_even_under_trust_stat`.
+- **Collector evidence batches are admitted through the same durable path (Kata 97fv).**
+  `python -m tools.intake.evidence ingest|qualify --root ROOT --batch DIR --profile P --audience A` reads
+  a `collector.batch/v1` directory (`batch.json` and digest-named blobs from `collector export
+  evidence-batch`) offline and writes nothing to it. `load` refuses the whole batch, before the ledger,
+  catalog or retained copies change, when the manifest is not strict closed JSON, its `batch_id` is not
+  the hash of its body, its profile or audience differs from the one named, an event is outside the
+  declared handling floor (source scope, markings, CUI unless `--allow-cui`), or a retained blob is
+  missing, symlinked, resized or fails its SHA-256 (`batch_blob_missing`, `batch_blob_unsafe`,
+  `batch_blob_changed`, `batch_handling_exceeded`, `cui_not_permitted`, `batch_profile_mismatch`,
+  `batch_audience_mismatch`, `batch_id_mismatch`, `invalid_batch`). Per event, `plan` ingests the
+  normalized ticket (a Jira ticket's repeated Markdown and raw artifact are left out), the
+  `structured-record` rendition of a ServiceNow record, a knowledge article's published Markdown, and for
+  an event with neither (for example a CMDB record) its JSON artifact; attachments are bound, not read, and
+  an unretained federated reference is counted `unretained`. Each file is submitted as strict UTF-8 `text`
+  with `expected_sha256` set to the manifest's hash through `upload.submit`, so it is a retained original
+  with a `submission.json` sidecar of version 3: `origin` is `declared-remote` with the record's system,
+  locator and upstream version, plus `origin.collector` (closed fields: profile, producer, seq, receipt,
+  `correction_of` receipt, upstream key and ID, role, classification, `observed_at` versus
+  `upstream_effective_at`, `scan_completeness`, handling and a binding (role, attachment ID, SHA-256,
+  length, retained) for every file of the event). The submission ID derives from profile, receipt, role and
+  attachment, never the batch or the clock, so replaying or overlapping a window registers nothing twice.
+  A receipt's `correction_of` becomes the upload `correction_of` of the same file role (a `version-of`
+  chain); `qualify` then reviews and selects like a cohort (`cohort.qualify_ingested`) and, before
+  publishing, deselects the older revisions of a record whose newer revision qualified (the existing
+  deselection with review-event evidence), so `get` of an older locator answers `superseded` with the
+  replacement. A newer revision that does not qualify leaves the older one selected. An event with
+  `scan_completeness: partial` gives its document the `partial-scan` `confidence-v1` reason, published
+  and marked rather than dropped. The report's `acknowledge` names the `collector changes ack` sequence
+  only when no file failed; the Collector cursor is never written here. No SQL changed, so schema
+  snapshots are unchanged; a version 1 or 2 sidecar is read as before. Evidence:
+  `tests/test_intake_evidence.py::IngestTests` (every class, replay and overlap, correction supersession,
+  non-qualifying revision, partial scan, CMDB, unretained), `::FailClosedTests` (each refusal writes
+  nothing), `::ContractTests` (closed `collector` declaration, version gating). The normalized
+  `work_items`/`cmdb_items` tables are `#fqr3`; this intake keeps the exact records they will project.
 - **Ingest follows correction-chain heads.** `ingest` and `qualify` report an
   extraction or registration through the head of its validated `correction_of`
   chain, never by request name: a repaired entry is `extracted` with the head's
@@ -520,19 +554,6 @@ restated here.
   `::test_untrusted_text_is_quoted_as_data_and_cannot_add_a_conflict_by_itself`,
   `::test_cli_is_read_only_and_refuses_a_stale_index`),
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
-- **Answer check** (Kata p0m0). `check-answer` (MCP `check_answer`, `tools/context_index/answer_check.py`)
-  reads a drafted answer and up to 10 cited locators (optionally pinned to a source hash) and looks for each
-  double-quoted span and each unit-bearing figure (the `find-conflicts` quantity extraction, so `$5k` equals
-  `5,000 dollars`) in the cited indexed text only. Each citation's state comes from the `evidence-check`
-  logic (`current`, `corrected`, `stale`, `superseded`, `missing`, `integrity-changed`) plus declared
-  validity (`expired-document`, `not-yet-effective` on `as_of`); only `current` and `corrected` citations
-  support a claim. A claim is `supported`, `unsupported` (with the cited value when a different one is there),
-  `ambiguous` (value under different words, or cited sources disagree) or `stale` (a cited source changed
-  or is not in force). It never writes, calls a model or judges truth, and quoted sentences are
-  `{untrusted_text: ...}`. It runs at read time and changes no
-  index content, so it is not part of the engine fingerprint.
-  Evidence: `tests/test_answer_check.py` (`Figures`, `Quotes`, `Citations`, `Renditions`, `Cli`),
-  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
@@ -588,6 +609,8 @@ restated here.
   source_commit}`; the hash-pinned `submission.json` sidecar is read at build and a missing,
   changed or malformed one fails the build) and `open-correction` (added at read time by
   `with_reason` for an open claim correction, below; never stored in the index) and
+  `partial-scan` (an upload whose version-3 sidecar declares `origin.collector.scan_completeness:
+  partial`, the Collector's own signal that its scan of the record was incomplete) and
   `integrity-changed` (read-time, document-level, from the recorded integrity audit; see the
   [integrity audit](#index-freshness-from-ingest-pins-and-the-integrity-audit-kata-xv0n-earlier-t5df-17b0)). Markdown documents are `normal`. `search` hits carry `{level, reasons:
   [codes]}` and `--low-confidence include|last|exclude` (default `include`, rank order) ranks
@@ -655,6 +678,11 @@ restated here.
   whole document) and `document-missing` (shown only in status).
   `status` reports `claim_corrections` counts including open drifted ones. No store means reads
   are unchanged; an invalid store refuses the read. Evidence: `tests/test_corrections.py`.
+  Claim corrections,
+  agent contradictions and document validity load through one helper (`context_index.read_overlay`,
+  `overlay_store`), so their refusal wording is the same. Every reader opens the index through
+  `context_index.open_index`, which yields the connection and a `stale()` check (read, eval and publication
+  paths use it before and after their work). Evidence: `tests/test_overlay_helpers.py`.
 - **Agent learnings: attributed, low-confidence notes an agent leaves for later agents** (Kata rmkd).
   `python -m tools.review_events.learnings` keeps an append-only store at
   `<review_events_home>/learnings/learnings.sqlite3` (contract `agent-learning-v1`, schema
@@ -682,6 +710,36 @@ restated here.
   `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
   (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
   corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
+- **Operator-approved answer cards, re-verified against live sources on every read** (Kata a199).
+  `python -m tools.review_events.cards` keeps an append-only store at
+  `<review_events_home>/cards/cards.sqlite3` (contract `answer-card-v1`, schema `tools/schemas/cards.sql`,
+  application ID `LRAC`; the same hash-chained entries and batches, immutable triggers,
+  `synchronous=FULL`, writer lock, daily verified snapshot and `backup`/`verify-backup`/`restore` as the
+  agent learnings; it is separate for the same reasons, and recording changes no index, catalog or review
+  event, so no rebuild follows: `tests/test_cards.py::Recording`). A `card` entry holds a question, an
+  answer (bounded text) and 1 to 5 quoted claims, each located in the fresh index at proposal (locator,
+  path, source hash, optional receipt, exact quote and its whitespace-collapsed SHA-256), plus an optional
+  `learning_id`. Proposing needs a fresh index and quotes found in the indexed text; `--from-learning`
+  accepts only an `accepted` agent learning (`tests/test_cards.py::Recording`). A later `decision` entry
+  approves or retires a card (`proposed` to `approved` or `retired`, `approved` to `retired`; `retired` is
+  final); approval is refused when the card does not verify against the live index at that moment, and
+  the approver and time are the decision's actor and time. A card is never edited.
+  The MCP tool `match_cards(question, limit<=10)` (CLI `context_index match-cards`) is read-only and
+  refuses a stale index. It considers approved cards only, ranks by literal term overlap (stop words
+  removed; equal term sets score 1, otherwise at least two shared terms and Jaccard 0.5), newer card
+  first on ties, and re-verifies each candidate against the live index (`tools/context_index/cards.py`):
+  the document is still selected with the recorded source hash (`document-missing`, `source-changed`),
+  the locator is still indexed (`locator-missing`), it still contains the quote (`quote-not-found`),
+  no open claim correction disputes the quoted text (`open-correction`, with its IDs; a resolved one
+  does not) and no recorded integrity audit flags the document (`integrity-changed`). Only a card with
+  no reasons is `matched` and returned with its answer, approver and quoted locators and hashes; any
+  other is returned under `stale` with its reasons and without its answer; no candidate is
+  `no_match`, which is never evidence that nothing is known (`tests/test_cards.py::Matching`,
+  `tests/test_cards_mcp.py`). A card is a vetted summary, not evidence: readers read each quoted locator
+  with `get` and cite it. Card text is never indexed, so search, `get` and the FTS table cannot return it
+  (`test_card_text_is_never_indexed_searched_or_returned_by_get`). `tools.initialize` creates the empty
+  store; `tools.backups` (`--store answer-cards`), `tools.store_audit` and `tools.instance_backup` cover it
+  when it exists (`tests/test_cards.py::Backups`, `tests/test_instance_backup.py`).
 - **Agent contradictions: attributed reports that a pinned source contradicts a quoted claim** (Kata a420).
   `python -m tools.review_events.contradictions` keeps an append-only store at
   `<review_events_home>/contradictions/contradictions.sqlite3` (contract `agent-contradiction-v1`, schema
@@ -2037,7 +2095,8 @@ flags an unexpected change; it does not defend against one in real time, on ever
 - **Document updates.** Not built. The reference is the catalog's *current* record for a path, so an
   ingestion that re-pins a path through the catalog changes what freshness, the audit and verified reads
   expect without a code change (`tests/test_integrity.py::test_the_audit_follows_the_catalog_when_a_path_is_re_pinned`).
-- **Memo** (`tools/context_index/proof_cache.py`, simplified). It remembers only the identity, in the
+- **Memo** (`tools/context_index/proof_cache.py`, simplified; its private checksummed file is read and
+  written by `tools/signed_json.py`, shared with `flags.py`). It remembers only the identity, in the
   ignored file `<index>.sqlite3.freshness.json`, so the pin reads are skipped while the catalog (and the
   review-event store, when selections need it) keep their exact file identity. The key is a SHA-256 of
   the memo format, instance root, `renditions` configuration, `policy.fingerprint`, validated roots, the
@@ -2400,8 +2459,8 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  eleven read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
-  `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  twelve read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
+  `learnings`, `contradictions`, `match_cards`); `tests/test_mcp.py` asserts that set and that `record_learning` and
   `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
   to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
   adds `propose_correction`, which appends to the agent-contradiction store only

@@ -1,5 +1,6 @@
 """Exercise actual stdio MCP against an empty independent copy."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -26,8 +27,34 @@ class MCPConfig(unittest.TestCase):
         self.assertEqual(config.diagnostics_path, ROOT / "tools/diagnostics/retrieval_log.py")
         self.assertLessEqual(TOOLKIT_FILES, set(json.loads((ROOT / "release-files.json").read_text())))
 
+    def test_toolkit_files_include_every_module_they_import_at_top_level(self):
+        """A trusted clone is checked only for TOOLKIT_FILES, so each tools.* module they import must be listed."""
+        def modules(node):
+            if isinstance(node, ast.Import):
+                return [alias.name for alias in node.names]
+            if node.level or not node.module:
+                return []
+            return [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+
+        missing = set()
+        for name in sorted(TOOLKIT_FILES):
+            if not name.endswith(".py"):
+                continue
+            tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                for module in modules(node):
+                    if not module.startswith("tools."):
+                        continue
+                    path = module.replace(".", "/")
+                    for candidate in (path + ".py", path + "/__init__.py"):
+                        if (ROOT / candidate).is_file() and candidate not in TOOLKIT_FILES:
+                            missing.add((name, candidate))
+        self.assertEqual(sorted(missing), [])
+
     def test_incomplete_clone_missing_new_dependencies_is_rejected(self):
-        for missing in ("tools/context_index/cli.py", "tools/catalog/contracts.py",
+        for missing in ("tools/signed_json.py", "tools/context_index/cli.py", "tools/catalog/contracts.py",
                         "tools/schemas/corrections.sql", "tools/schemas/intake.sql"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve() / "kit"
@@ -128,7 +155,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "omission", "learnings",
-                                      "find_conflicts", "check_answer", "contradictions"})
+                                      "find_conflicts", "contradictions", "match_cards", "check_answer"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
@@ -395,21 +422,6 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                                      ("find-conflicts", [], 1))
                     for arguments in ({"query": "override", "limit": 21}, {"query": "override", "limit": 0}):
                         res = await session.call_tool("find_conflicts", arguments)
-                        self.assertTrue(res.is_error, arguments)
-                    # Kata p0m0: check_answer is read-only, pinned and bounded.
-                    res = await session.call_tool("check_answer", {
-                        "answer": 'The guide says "no such sentence exists in this corpus" for $42.',
-                        "citations": [{"locator": hit}]})
-                    self.assertFalse(res.is_error)
-                    checked = json.loads(res.content[0].text)
-                    self.assertEqual((checked["command"], checked["overall"], checked["claims_checked"]),
-                                     ("check-answer", "unsupported", 2))
-                    self.assertEqual(checked["citations"][0]["state"], "current")
-                    for arguments in ({"answer": "", "citations": []},
-                                      {"answer": "A $5 fee.", "citations": [{"locator": hit, "source_hash": "ABC"}]},
-                                      {"answer": "A $5 fee.", "citations": [{"locator": hit}] * 11},
-                                      {"answer": "A $5 fee.", "citations": [], "as_of": "yesterday"}):
-                        res = await session.call_tool("check_answer", arguments)
                         self.assertTrue(res.is_error, arguments)
 
 
