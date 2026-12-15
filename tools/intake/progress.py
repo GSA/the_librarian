@@ -712,8 +712,8 @@ def read_index(root):
         if db.is_file() and (db.stat().st_mode & 0o777 != 0o600
                              or db.parent.stat().st_mode & 0o777 != 0o700):
             return {"available": False, "error": "not_private", "fresh": False}
-        with closing(index.readonly(db)) as connection:
-            reasons = index.freshness(connection, root, manifest, db, config, checksum, reuse=True)
+        with index.open_index(root, manifest, db, config, checksum, reuse=True) as (connection, stale):
+            reasons = stale()
             counts = index.count_index(connection)
             integrity = index.integrity_flags.load(connection).summary()
     except (index.IndexError_, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:

@@ -9,8 +9,8 @@ import sys
 
 from tools import policy
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail, freshness,
-    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
+    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail,
+    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
     search, validate_db_path,
 )
 from tools.context_index import (
@@ -150,12 +150,9 @@ class Selection:
         self._check("Index is stale; run build. ")
 
     def _check(self, prefix):
-        connection = readonly(self.db)
-        try:
-            reasons = freshness(connection, self.root, self.manifest, self.db, self.config,
-                                self.manifest_hash, reuse=True)
-        finally:
-            connection.close()
+        with open_index(self.root, self.manifest, self.db, self.config, self.manifest_hash,
+                        reuse=True) as (_, stale):
+            reasons = stale()
         if reasons:
             fail(prefix + "; ".join(reasons))
 
@@ -205,7 +202,6 @@ def read_evidence_input(path):
 
 
 def main(argv=None):
-    connection = None
     try:
         args = arguments(argv)
         if args.command == "get-many":
@@ -266,46 +262,47 @@ def main(argv=None):
             with publication_lock(db):
                 result = build(root, manifest, db, config, manifest_hash)
         else:
-            connection = readonly(db)
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
+            with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+                reasons = stale()
+                if reasons:
+                    if args.command == "status":
+                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
+                                                  database=str(db), **count_index(connection)), ensure_ascii=False))
+                    fail("Index is stale; run build. " + "; ".join(reasons))
+                retriever = (registry.retriever("local", connection=connection, root=root, config=config,
+                                                as_of=getattr(args, "as_of", None))
+                             if args.command in RETRIEVER_COMMANDS else None)
                 if args.command == "status":
-                    print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
-                                              database=str(db), **count_index(connection)), ensure_ascii=False))
-                fail("Index is stale; run build. " + "; ".join(reasons))
-            retriever = (registry.retriever("local", connection=connection, root=root, config=config,
-                                            as_of=getattr(args, "as_of", None))
-                         if args.command in RETRIEVER_COMMANDS else None)
-            if args.command == "status":
-                superseded_count = connection.execute(
-                    "SELECT count(*) FROM superseded_receipts").fetchone()[0]
-                result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
-                                  superseded_receipts=superseded_count,
-                                  claim_corrections=corrections.summary(connection, corrections.load(root)),
-                                  validity=document_validity.read(connection, root, args.as_of).summary(connection),
-                                  agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                  integrity=integrity_flags.load(connection).summary())
-            elif args.command == "search":
-                result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence, as_of=args.as_of, retriever=retriever)
-            elif args.command == "find-conflicts":
-                result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
-            elif args.command == "get":
-                result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
-                                       expected_source_hash=args.expected_source_hash, offset=args.offset)
-            elif args.command == "outline":
-                result = retriever.outline(args.locator)
-            elif args.command == "get-many":
-                result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
-                                            expected_source_hashes=pins)
-            elif args.command == "evidence-render":
-                result = evidence.render(connection, args.locators, args.max_chars, root=root)
-            elif args.command == "evidence-check":
-                result = evidence.check(connection, evidence_text, root=root)
-            # Refuse a result if the inputs changed while assembling it.
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
-                fail("Index became stale during read; run build. " + "; ".join(reasons))
+                    superseded_count = connection.execute(
+                        "SELECT count(*) FROM superseded_receipts").fetchone()[0]
+                    result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+                                      superseded_receipts=superseded_count,
+                                      claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                      validity=document_validity.read(connection, root, args.as_of).summary(connection),
+                                      agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
+                                      integrity=integrity_flags.load(connection).summary())
+                elif args.command == "search":
+                    result = search(connection, args.query, args.limit, args.path, root=root,
+                                    low_confidence=args.low_confidence, as_of=args.as_of,
+                                    retriever=retriever)
+                elif args.command == "find-conflicts":
+                    result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
+                elif args.command == "get":
+                    result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
+                                           expected_source_hash=args.expected_source_hash, offset=args.offset)
+                elif args.command == "outline":
+                    result = retriever.outline(args.locator)
+                elif args.command == "get-many":
+                    result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
+                                                expected_source_hashes=pins)
+                elif args.command == "evidence-render":
+                    result = evidence.render(connection, args.locators, args.max_chars, root=root)
+                elif args.command == "evidence-check":
+                    result = evidence.check(connection, evidence_text, root=root)
+                # Refuse a result if the inputs changed while assembling it.
+                reasons = stale()
+                if reasons:
+                    fail("Index became stale during read; run build. " + "; ".join(reasons))
         if args.command == "evidence-render":
             sys.stdout.write(result)
             return 0
@@ -320,9 +317,6 @@ def main(argv=None):
     except (IndexError_, RetrieverFailure, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 
