@@ -1057,7 +1057,7 @@ def _process_all(root, inbox, todo, system, actor, batch_size, stats, concurrenc
     chunks = [todo[i:i + batch_size] for i in range(0, len(todo), batch_size)]
     pool = pool or parse_pool.Workers(1)
     ahead = None  # last job of the chunk queued ahead
-    # Room for this chunk's parses and the next chunk's (still bounded by ``extract._KEEP_BYTES`` of source).
+    # Room for this chunk's parses and the next chunk's (still bounded by ``parse_memo.KEEP_BYTES`` of source).
     with extract.keeping_parsed(2 * batch_size), validation_scope.scoped():
         if pool.parallel and chunks:
             ahead = _parse_ahead(root, inbox, chunks[0], pool, failed)

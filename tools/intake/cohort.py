@@ -188,11 +188,6 @@ def _set_manifest_renditions(root, manifest, renditions_):
 ATTRIBUTION_RECORDS = 1000
 
 
-def _submission_system(root, receipt):
-    """The cohort label a receipt was submitted under (see ``_submission_origin``)."""
-    return (_submission_origin(root, receipt) or (None, None))[0]
-
-
 def _submission_origin(root, receipt):
     """``(cohort label, inbox locator)`` a receipt was submitted under, from validated catalog evidence.
 
