@@ -958,6 +958,15 @@ dropped and rebuilt. For an existing ledger:
     python -m tools.intake.cohort audit-docs --root ROOT              # recompute from requests; report differences
     python -m tools.intake.cohort docs-status --root ROOT             # documents per state, one indexed query
 
+Omissions (Kata e3ja): `ingest` and `qualify` also write one body-free `omissions` row per path they
+leave out of the selection (refusals, rule exclusions, failed or unprocessed files, review outcomes
+other than qualified), and `deselect --apply` one per removed selection. The MCP `omission` tool and
+`python -m tools.context_index.cli omission --path P | --receipt D1` read them (`unknown` is not
+`not-indexed`). The table needs no backfill: the next ledger writer creates it, and the next ingest run fills it.
+
+    python -m tools.intake.cohort omissions-status --root ROOT                          # rows per disposition
+    python -m tools.intake.cohort audit-omissions --root ROOT --inbox INBOX --system S  # refusal/exclusion rows vs a fresh classify
+
 `audit-docs` reports body-free `missing`, `extra` and `differing` row counts (and each path under
 `differences`) and never writes; a nonzero count means rebuild (drop `docs`, `backfill-docs --apply`)
 or investigate. `ingest` and `qualify` never create the table by themselves. By default every

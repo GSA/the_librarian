@@ -24,8 +24,9 @@ class DeclaredPorts(unittest.TestCase):
             with self.subTest(port=name):
                 self.assertFalse(isinstance(object(), getattr(ports, name)))
 
-    def test_only_the_backup_and_document_store_ports_have_registered_backends(self):
-        self.assertEqual(registry.BACKENDS, {"backup": {"local"}, "document_store": {"local"}})
+    def test_only_the_backup_document_store_and_extractor_ports_have_registered_backends(self):
+        self.assertEqual(registry.BACKENDS,
+                         {"backup": {"local"}, "document_store": {"local"}, "extractor": {"local"}})
 
 
 class ValueTypes(unittest.TestCase):

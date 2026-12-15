@@ -252,7 +252,9 @@ def _lineage(root, correlation):
 
 
 def _register(root, directory, manifest, event, file, actor, heads):
-    entry = {"seq": event["seq"], "collector_receipt": event["receipt_id"], "role": file["role"],
+    # ``relative`` names the record in the omissions lookup (``record_qualification`` keys rows by it).
+    entry = {"relative": event["origin"]["upstream_id"] + "/" + file["filename"],
+             "seq": event["seq"], "collector_receipt": event["receipt_id"], "role": file["role"],
              "upstream_key": event["upstream_key"], "format": FORMAT, "sha256": file["sha256"],
              "bytes": file["byte_length"], "scan_completeness": event["scan_completeness"]}
     for _ in range(LEDGER_ATTEMPTS):
