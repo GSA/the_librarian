@@ -257,7 +257,7 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.review_events.corrections` | Record, resolve, list, and back up quoted claim corrections |
 | `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
-| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `catalog` |
+| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `catalog`, `evidence-render`, `evidence-check` |
 | `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
 | `python -m tools.store_audit` | Replay and verify all authority stores, the intake ledger, and newest backups |
 | `python -m tools.backups` / `python -m tools.instance_backup` | Inspect/prune daily store snapshots, or `create`/`verify`/`inspect` a portable whole-instance archive |
