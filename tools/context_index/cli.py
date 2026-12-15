@@ -257,7 +257,7 @@ def main(argv=None):
                                               database=str(db), **count_index(connection)), ensure_ascii=False))
                 fail("Index is stale; run build. " + "; ".join(reasons))
             retriever = registry.retriever("local", connection=connection, root=root, config=config,
-                                           as_of=args.as_of)
+                                           as_of=getattr(args, "as_of", None))
             if args.command == "status":
                 superseded_count = connection.execute(
                     "SELECT count(*) FROM superseded_receipts").fetchone()[0]
