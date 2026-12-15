@@ -35,12 +35,11 @@ MAX_ANSWER = 20000
 MAX_CITATIONS = 10
 MAX_CLAIMS = 100
 MIN_QUOTE = 8
-MAX_QUOTE = 1000
 MIN_CONTAINMENT = 0.65
 MAX_EVIDENCE = 5
 USABLE = {"current", "corrected"}
 STATUSES = ("supported", "unsupported", "ambiguous", "stale")
-QUOTE = re.compile(r'"([^"]{1,%d})"|“([^”]{1,%d})”' % (MAX_QUOTE, MAX_QUOTE))
+QUOTE = re.compile(r'"([^"]+)"|“([^”]+)”')
 ELLIPSIS = re.compile(r"…|\.{3}")
 FOLD = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'", "‐": "-", "‑": "-", "‒": "-",
                       "–": "-", "—": "-", "−": "-"})
@@ -75,9 +74,8 @@ def claims_of(answer):
     for match in QUOTE.finditer(answer):
         text = match.group(1) or match.group(2)
         masked = masked[:match.start()] + " " * (match.end() - match.start()) + masked[match.end():]
-        segments = [fold(part) for part in ELLIPSIS.split(text)]
-        segments = [part for part in segments if len(part) >= MIN_QUOTE]
-        if not segments:
+        segments = [part for part in (fold(part) for part in ELLIPSIS.split(text)) if part]
+        if len(fold(text)) < MIN_QUOTE or not segments:
             skipped += 1
             continue
         quotes.append({"kind": "quote", "claim": fold(text), "segments": segments})
@@ -116,6 +114,15 @@ def resolve(connection, citations, root, as_of):
         checked = sections[0]["locator"] if records and sections else locator
         state = evidence.pin_state(connection, {"locator": checked, "path": path, "receipt_id": None,
                                                 "source_hash": source_hash}, claims, flagged, root)
+        if records and state["state"] in USABLE and corrections.place(connection, claims):
+            # Corrections attach to records: report those of every record the bare path stands for.
+            for section in sections[1:]:
+                other = evidence.pin_state(connection, {"locator": section["locator"], "path": path,
+                                                        "receipt_id": None, "source_hash": source_hash},
+                                           claims, flagged, root)
+                if other.get("corrections"):
+                    state["corrections"] = [*state.get("corrections", []), *other["corrections"]]
+                    state["state"] = "corrected" if other["state"] == "corrected" else state["state"]
         state.update(locator=locator, pinned=pin is not None)
         reason = validity.reason_for(path) if state["state"] in USABLE else None
         if reason is not None:

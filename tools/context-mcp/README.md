@@ -134,9 +134,10 @@ is at most 20,000 characters. A bare rendition path stands for all its records. 
 
 Two kinds of claim are checked:
 
-- **Quotes**: double-quoted spans (straight or curly, at least 8 characters). A quote is supported when its words
-  appear in one cited section after whitespace, typographic quote/dash and NFKC folding; `...` or `…` between
-  segments requires each segment, in order, in one section. A figure inside a quote belongs to the quote.
+- **Quotes**: double-quoted spans (straight or curly) of at least 8 characters in all; shorter ones are counted in
+  `quotes_skipped_too_short`. A quote is supported when its words appear in one cited section after whitespace,
+  typographic quote/dash and NFKC folding; `...` or `…` between segments requires every segment, short ones
+  included, in order, in one section. A figure inside a quote belongs to the quote.
 - **Figures**: the quantities `find_conflicts` extracts (money, percentages, durations, dates with a year),
   normalized the same way (`$5k` equals `5,000 dollars`; `90 days` and `3 months` are different dimensions). Bare
   numbers and other statements are not checked.

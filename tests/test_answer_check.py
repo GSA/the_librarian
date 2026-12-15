@@ -32,6 +32,8 @@ The travel reimbursement limit is $750 per trip.
 """
 LOCATOR = "documents/fees.md#fees"
 LODGING = "documents/fees.md#lodging"
+QUESTION = {"type": "question", "question": "What is the limit?", "answer": "Six hundred dollars.",
+            "answered_by": "records-officer", "answered_on": "2024-05-01", "receipt_id": None, "locator": None}
 SOURCE = {"type": "document", "receipt_id": "D1", "locator": "sources/README.txt#fees"}
 
 
@@ -146,6 +148,18 @@ class Quotes(AnswerCase):
         self.assertEqual(self.check(ok, LOCATOR)["claims"][0]["status"], "supported")
         reversed_ = 'It says "per trip. ... The travel reimbursement limit"'
         self.assertEqual(self.check(reversed_, LOCATOR)["claims"][0]["status"], "unsupported")
+
+    def test_a_short_segment_between_ellipses_must_match_too(self):
+        altered = 'It says "The travel reimbursement limit is ... $700"'
+        self.assertEqual(self.check(altered, LOCATOR)["claims"][0]["status"], "unsupported")
+        self.assertEqual(self.check('It says "The travel reimbursement limit is ... $500 per trip"',
+                                    LOCATOR)["claims"][0]["status"], "supported")
+
+    def test_a_long_quote_is_checked_not_skipped(self):
+        long = "The travel reimbursement limit is $500 per trip. " + "Invented policy text. " * 80
+        result = self.check(f'It says "{long.strip()}" and "Receipts are due within 30 days of travel."', LOCATOR)
+        self.assertEqual([claim["status"] for claim in result["claims"]], ["unsupported", "supported"])
+        self.assertEqual(result["overall"], "unsupported")
 
     def test_figures_inside_a_quote_belong_to_the_quote(self):
         result = self.check('It says "The travel reimbursement limit is $500 per trip."', LOCATOR)
@@ -274,6 +288,22 @@ class Renditions(Helpers):
                 self.assertEqual(result["overall"], "supported")
         self.assertEqual(self.check("Receipts are due within 9 days.", prepared["rendition"] + "#line-1")["overall"],
                          "unsupported")
+
+    def test_a_correction_on_a_later_record_of_a_bare_rendition_is_reported(self):
+        prepared = self.selected_text(b"First record here.\nThe reimbursement limit is $500 per trip.\n")
+        events.initialize(self.root)
+        corrections.initialize(self.root)
+        self.build()
+        corrections.append(self.root, [{
+            "kind": "dispute", "locator": prepared["rendition"] + "#line-2",
+            "claim": "The reimbursement limit is $500", "summary": "The schedule says $600.",
+            "source": QUESTION}],
+            "test-runner", "req-1", corrections.status(self.root)["state_token"])
+        for citation in (prepared["rendition"], prepared["rendition"] + "#line-1"):
+            result = self.check(self.ANSWER, citation)
+            [cited] = result["citations"]
+            self.assertEqual(bool(cited.get("corrections")), citation == prepared["rendition"], citation)
+        self.assertEqual(self.check(self.ANSWER, prepared["rendition"])["citations"][0]["state"], "corrected")
 
     def test_an_integrity_changed_source_makes_the_claim_stale(self):
         prepared = self.selected_text(self.RAW)
