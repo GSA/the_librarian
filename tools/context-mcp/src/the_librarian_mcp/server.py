@@ -562,6 +562,7 @@ def create_server(config: Config) -> MCPServer:
         """
         return await reader.read("match-cards", [f"--limit={limit}", "--", question], config.max_output_chars)
 
+    @server.tool(annotations=READ_ONLY, structured_output=False)
     async def omission(
         path: Text | None = None, receipt: Text | None = None, system: Text | None = None,
     ) -> TextContent:
