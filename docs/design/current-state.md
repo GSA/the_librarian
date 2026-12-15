@@ -426,7 +426,8 @@ restated here.
   declared handling floor (source scope, markings, CUI unless `--allow-cui`), or a retained blob is
   missing, symlinked, resized or fails its SHA-256 (`batch_blob_missing`, `batch_blob_unsafe`,
   `batch_blob_changed`, `batch_handling_exceeded`, `cui_not_permitted`, `batch_profile_mismatch`,
-  `batch_audience_mismatch`, `batch_id_mismatch`, `invalid_batch`). Per event, `plan` ingests the
+  `batch_audience_mismatch`, `batch_id_mismatch`, `invalid_batch`, `batch_origin_unsupported`) or a planned
+  upload descriptor or file the upload path would refuse (see `context/evidence-batch-settlement.md`). Per event, `plan` ingests the
   normalized ticket (a Jira ticket's repeated Markdown and raw artifact are left out), the
   `structured-record` rendition of a ServiceNow record, a knowledge article's published Markdown, and for
   an event with neither (for example a CMDB record) its JSON artifact; attachments are bound, not read, and
@@ -445,7 +446,8 @@ restated here.
   replacement. A newer revision that does not qualify leaves the older one selected. An event with
   `scan_completeness: partial` gives its document the `partial-scan` `confidence-v1` reason, published
   and marked rather than dropped. The report's `acknowledge` names the `collector changes ack` sequence
-  only when no file failed; the Collector cursor is never written here. No SQL changed, so schema
+  only when no file failed and, for `qualify`, the run is settled (see `context/evidence-batch-settlement.md`);
+  the Collector cursor is never written here. No SQL changed, so schema
   snapshots are unchanged; a version 1 or 2 sidecar is read as before. Evidence:
   `tests/test_intake_evidence.py::IngestTests` (every class, replay and overlap, correction supersession,
   non-qualifying revision, partial scan, CMDB, unretained), `::FailClosedTests` (each refusal writes

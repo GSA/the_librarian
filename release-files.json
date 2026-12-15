@@ -285,5 +285,8 @@
   "tests/test_license.py",
   "tests/test_intake_evidence.py",
   "tests/evidence_fixtures.py",
-  "tools/intake/evidence.py"
+  "tools/intake/evidence.py",
+  "tests/test_intake_evidence_followup.py",
+  "tools/diagnostics/evidence_batch_eval.py",
+  "context/evidence-batch-settlement.md"
 ]

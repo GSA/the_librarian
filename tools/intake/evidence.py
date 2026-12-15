@@ -9,23 +9,31 @@ because the Collector staged it.
 
 * **Fail closed, before any write.** The manifest must be strict JSON with closed fields, name the expected
   profile and audience, hash to its ``batch_id``, keep every event inside the declared handling floor
-  (CUI only with ``allow_cui``) and list only blobs that exist, have the stated length and SHA-256. Any
-  refusal raises before the ledger, catalog or retained copies change.
+  (CUI only with ``allow_cui``) and list only blobs that exist, have the stated length and SHA-256. Every
+  planned upload descriptor is built and validated, and every planned file is checked as strict UTF-8 text,
+  in ``load``. Any refusal raises before the ledger, catalog or retained copies change.
 * **Exact bindings.** Each ingested file is submitted with the manifest's SHA-256 as ``expected_sha256``.
   The version 3 sidecar (``origin.collector``) records the Collector receipt, its ``correction_of`` receipt,
   upstream effective time versus ``observed_at``, scan completeness, handling and every file binding
   (role, attachment ID, SHA-256, length, retained) of the event, including attachments and files this
   module does not extract.
 * **Revisions.** A receipt's ``correction_of`` becomes the upload ``correction_of`` of the same file role, a
-  ``version-of`` chain. When a newer revision qualifies, the older selected ones are deselected (with
-  evidence) before publication, so retrieval serves the latest and reports the older as superseded.
+  ``version-of`` chain; an intermediate revision with no registered file (an unretained reference) is
+  followed through the batch's own events to the newest registered ancestor. When a newer revision
+  qualifies, the older selected ones are deselected (with evidence) before publication, so retrieval serves
+  the latest and reports the older as superseded (``superseded`` in ``counts.qualification``).
+* **Declared remote origins only.** The sidecar says ``declared-remote``, which names a remote system and
+  locator, so an event whose origin kind is ``local-path`` or ``operator-supplied`` refuses the whole batch
+  (``batch_origin_unsupported``) rather than being relabelled. Locators are recorded unchanged.
 * **Partial scans are low confidence.** An event with ``scan_completeness`` ``partial`` gives its documents the
   ``partial-scan`` confidence reason; nothing is dropped. A selection manifest at capacity holds a
   replacement pending, keeps the older revision selected and counts it in
   ``replacements_held_for_capacity``; free room with ``cohort deselect`` and rerun.
 * **Replay.** Identities derive from the receipt, never from the batch or the clock, so replaying a batch (or
   an overlapping one) changes nothing. The report names the sequence to acknowledge
-  (``collector changes ack``) only when every event is durably registered; the Collector keeps its cursor.
+  (``collector changes ack``) only when every event is durably registered and, for ``qualify``, settled: a
+  transport error, a manifest at capacity or a ``--receipts``/``--max-parts`` narrowing withholds it
+  (``counts.unsettled`` names why) and ``main`` exits 1.
 """
 import argparse
 import hashlib
@@ -33,7 +41,6 @@ import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import quote
 
 from tools.durable import sha256_file
 from . import cohort, cohort_ingest, deselect, runner, standing, store, upload
@@ -49,7 +56,6 @@ STRUCTURED = ("rendition:normalized-ticket", "rendition:structured-record")
 PROSE = "rendition:markdown"
 TICKET = "rendition:normalized-ticket"
 ARTIFACT = "artifact"
-TEXT_MIMES = ("application/json", "text/markdown", "text/plain")
 TOP = {"schema", "batch_id", "producer", "profile", "audience", "consumer", "handling_floor", "window",
        "scan_completeness", "events"}
 EVENT = {"seq", "observed_at", "upstream_effective_at", "upstream_key", "origin", "upstream_version",
@@ -59,6 +65,8 @@ ORIGIN = {"connector", "kind", "system", "instance", "upstream_id", "locator"}
 HANDLING = {"cui", "markings", "detected_banner", "source_scope"}
 FILE = {"role", "filename", "mime", "sha256", "byte_length", "retained", "path"}
 LEDGER_ATTEMPTS = runner.BUSY_RETRIES
+PREFLIGHT_ACTOR = "batch-preflight"
+TEXT_LIMIT = upload.FORMATS[FORMAT][1]
 
 
 def batch_id(manifest):
@@ -70,6 +78,10 @@ def batch_id(manifest):
 
 def _invalid(condition, code="invalid_batch"):
     require(condition, code)
+
+
+def _word(value):
+    return isinstance(value, str) and bool(value)
 
 
 def _handling(value, floor=False):
@@ -85,7 +97,7 @@ def _file(item):
              and isinstance(item["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", item["sha256"])
              and type(item["byte_length"]) is int and item["byte_length"] >= 0
              and type(item["retained"]) is bool and (item["path"] is None) == (not item["retained"])
-             and isinstance(item.get("attachment_id", ""), str))
+             and ("attachment_id" not in item or _word(item["attachment_id"])))
     if item["retained"]:
         _invalid(item["path"] == "blobs/sha256/%s/%s" % (item["sha256"][:2], item["sha256"]))
 
@@ -96,7 +108,8 @@ def _event(item, window):
     _invalid(isinstance(item["origin"], dict) and set(item["origin"]) == ORIGIN
              and item["origin"]["kind"] in ("declared-remote", "local-path", "operator-supplied")
              and all(isinstance(item["origin"][k], str) and item["origin"][k]
-                     for k in ("connector", "system", "upstream_id", "locator")))
+                     for k in ("connector", "system", "upstream_id", "locator"))
+             and (item["origin"]["instance"] is None or _word(item["origin"]["instance"])))
     _invalid(re.fullmatch(upload.RECEIPT_ID.pattern, item["receipt_id"] or "") is not None)
     _invalid(item["correction_of"] is None or re.fullmatch(upload.RECEIPT_ID.pattern, str(item["correction_of"])))
     _invalid(re.fullmatch(upload.UPSTREAM_KEY.pattern, str(item["upstream_key"])) is not None)
@@ -105,11 +118,15 @@ def _event(item, window):
     _invalid(re.fullmatch(upload.TIMESTAMP.pattern, str(item["observed_at"])) is not None
              and (item["upstream_effective_at"] is None
                   or re.fullmatch(upload.TIMESTAMP.pattern, str(item["upstream_effective_at"]))))
-    _invalid(item["upstream_version"] is None or isinstance(item["upstream_version"], str))
+    _invalid(item["upstream_version"] is None or _word(item["upstream_version"]))
+    _invalid(all(isinstance(item[k], list) and all(_word(v) for v in item[k])
+                 for k in ("changed_fields", "changed_sections")))
     _handling(item["handling"])
     _invalid(isinstance(item["files"], list) and item["files"])
     for file in item["files"]:
         _file(file)
+    # A Collector sidecar is a declared remote identity; a local path or operator-supplied name is not one.
+    require(item["origin"]["kind"] == "declared-remote", "batch_origin_unsupported")
 
 
 def _check(manifest, profile, audience, allow_cui):
@@ -117,7 +134,7 @@ def _check(manifest, profile, audience, allow_cui):
     _invalid(isinstance(manifest, dict) and set(manifest) == TOP and manifest["schema"] == SCHEMA)
     _invalid(isinstance(manifest["batch_id"], str) and manifest["batch_id"] == batch_id(manifest), "batch_id_mismatch")
     _invalid(isinstance(manifest["producer"], dict) and set(manifest["producer"]) == {"product", "collector_id"}
-             and re.fullmatch(upload.COLLECTOR_ID.pattern, str(manifest["producer"]["collector_id"])))
+             and _word(manifest["producer"]["product"]) and re.fullmatch(upload.COLLECTOR_ID.pattern, str(manifest["producer"]["collector_id"])))
     _invalid(all(isinstance(manifest[k], str) and manifest[k] for k in ("profile", "audience", "consumer")))
     require(manifest["profile"] == profile, "batch_profile_mismatch")
     require(manifest["audience"] == audience, "batch_audience_mismatch")
@@ -158,7 +175,21 @@ def _blob(directory, file):
     return path
 
 
-def load(directory, *, profile, audience, allow_cui=False):
+def _preflight(directory, manifest, actor):
+    """Refuse, before any write, a planned file ``register`` could not submit.
+
+    Builds the exact upload descriptor of every file ``plan`` chooses (the same validation ``upload`` applies:
+    ASCII printable text fields within their limits, a valid upload name, a non-empty upstream version or
+    attachment ID) and checks the retained bytes are strict UTF-8 text within the upload limit. A refusal
+    keeps the upload code (``invalid_origin``, ``invalid_name``, ``type_mismatch``, ``input_budget``).
+    """
+    for event in manifest["events"]:
+        for file in plan(event)[0]:
+            value = _descriptor(manifest, event, file, actor, None)
+            upload.check_type(upload.read_file(Path(directory) / file["path"], TEXT_LIMIT), FORMAT, value["name"])
+
+
+def load(directory, *, profile, audience, allow_cui=False, actor=PREFLIGHT_ACTOR):
     """The validated manifest of the batch in ``directory``. Reads every retained blob; writes nothing."""
     directory = Path(directory).absolute()
     try:
@@ -170,6 +201,7 @@ def load(directory, *, profile, audience, allow_cui=False):
         for file in item["files"]:
             if file["retained"]:
                 _blob(directory, file)
+    _preflight(directory, manifest, actor)
     return manifest
 
 
@@ -222,20 +254,31 @@ def _declaration(manifest, event, file_id):
                       "byte_length": f["byte_length"], "retained": f["retained"]} for f in event["files"]]}
 
 
-def _descriptor(root, manifest, event, file, actor):
+def _descriptor(manifest, event, file, actor, parent):
     origin = event["origin"]
-    parent = None
-    if event["correction_of"] is not None:
-        candidate = submission_id(manifest["profile"], event["correction_of"], file)
-        if upload.ledger_request(root, upload.correlation(candidate)) is not None:
-            parent = candidate
     name = cohort_ingest.submission(file["filename"], manifest["profile"], FORMAT)["name"]
     return upload.descriptor(
         submission_id=submission_id(manifest["profile"], event["receipt_id"], file), format_name=FORMAT,
         name=name, actor=actor, reason=REASON, correction_of=parent, origin_kind="declared-remote",
-        origin_system=origin["system"], origin_locator=quote(origin["locator"], safe="/:?=&@%+"),
+        origin_system=origin["system"], origin_locator=origin["locator"],
         origin_version=event["upstream_version"], expected_sha256=file["sha256"],
         collector=_declaration(manifest, event, file["role"]))
+
+
+def _ancestor(root, by_receipt, profile, event, file):
+    """The submission ID of the newest registered earlier revision of ``file``'s role, or None.
+
+    Follows ``correction_of`` from the event through the batch's own events, so a revision with no
+    registered file of that role (an unretained reference) does not break the chain to the older one.
+    """
+    receipt, seen = event["correction_of"], set()
+    while receipt is not None and receipt not in seen:
+        seen.add(receipt)
+        candidate = submission_id(profile, receipt, file)
+        if upload.ledger_request(root, upload.correlation(candidate)) is not None:
+            return candidate
+        receipt = by_receipt.get(receipt, {}).get("correction_of")
+    return None
 
 
 def _lineage(root, correlation):
@@ -251,7 +294,7 @@ def _lineage(root, correlation):
     return found
 
 
-def _register(root, directory, manifest, event, file, actor, heads):
+def _register(root, directory, manifest, event, file, actor, heads, by_receipt):
     # ``relative`` names the record in the omissions lookup (``record_qualification`` keys rows by it).
     entry = {"relative": event["origin"]["upstream_id"] + "/" + file["filename"],
              "seq": event["seq"], "collector_receipt": event["receipt_id"], "role": file["role"],
@@ -259,7 +302,8 @@ def _register(root, directory, manifest, event, file, actor, heads):
              "bytes": file["byte_length"], "scan_completeness": event["scan_completeness"]}
     for _ in range(LEDGER_ATTEMPTS):
         try:
-            value = _descriptor(root, manifest, event, file, actor)
+            parent = _ancestor(root, by_receipt, manifest["profile"], event, file)
+            value = _descriptor(manifest, event, file, actor, parent)
             entry.update(submission_id=value["submission_id"], name=value["name"])
             ack = upload.submit(root, Path(directory) / file["path"], value)
             outcome = cohort_ingest.finish(root, entry, ack, {}, actor, heads)
@@ -284,8 +328,9 @@ def ingest(root, directory, *, profile, audience, actor, allow_cui=False):
     before any write; a per-file failure is reported with its stage and code and the other files proceed.
     """
     root = Path(root).resolve()
-    manifest = load(directory, profile=profile, audience=audience, allow_cui=allow_cui)
+    manifest = load(directory, profile=profile, audience=audience, allow_cui=allow_cui, actor=actor)
     heads = store.Heads()
+    by_receipt = {e["receipt_id"]: e for e in manifest["events"]}
     entries, skipped, unplanned = [], {}, 0
     for event in manifest["events"]:
         chosen, left = plan(event)
@@ -293,7 +338,7 @@ def ingest(root, directory, *, profile, audience, actor, allow_cui=False):
             skipped[reason] = skipped.get(reason, 0) + 1
         unplanned += not chosen
         for file in chosen:
-            entries.append(_register(root, directory, manifest, event, file, actor, heads))
+            entries.append(_register(root, directory, manifest, event, file, actor, heads, by_receipt))
     counts = cohort_ingest._counts([], entries)
     # Anything but an extracted file (failed, or changed since the batch was read) blocks acknowledgment.
     failed = [e for e in entries if e["outcome"] != "extracted"]
@@ -324,19 +369,51 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
     manifest_name = options["manifest"]
 
     def retire(_):
-        older = sorted({receipt for e in report["entries"] if e.get("qualification") == "qualified"
-                        for receipt in e.get("supersedes", ())}, key=lambda r: int(r[1:]))
+        entries = report["entries"]
+        qualified = [e for e in entries if e.get("qualification") == "qualified"]
+        older = sorted({receipt for e in qualified for receipt in e.get("supersedes", ())},
+                       key=lambda r: int(r[1:]))
         if older:
             result = deselect.deselect(root, manifest_name, actor=actor, receipts=older, apply=True,
                                        reason="Superseded by a newer Collector revision")
             report["counts"]["retired_revisions"] = result["counts"]["deselect"]
+        # A revision of this batch that a qualified newer one replaced is ``superseded``, never counted as
+        # qualified or left as a pending-review omission, whether it was retired now or on a replay.
+        for entry in entries:
+            if entry.get("outcome") == "extracted" and entry.get("receipt_id") in older:
+                entry.update(qualification="superseded", review_code="superseded-in-batch")
+                for key in ("review_status", "transport_code", "superseded_event"):
+                    entry.pop(key, None)
+        # A revision that did not qualify while an older one is still selected leaves the record served by
+        # that older one: it must not write an omission row over the record's path.
+        selected = {r["receipt_id"] for r in cohort._manifest_renditions(root, manifest_name)}
+        for entry in entries:
+            if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
+                    and selected & set(entry.get("supersedes", ()))):
+                entry["ancestor_selected"] = True
     done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire, **options)
-    done["counts"].setdefault("retired_revisions", 0)
+    counts = done["counts"]
+    counts.setdefault("retired_revisions", 0)
     # A manifest at capacity holds a replacement pending (``selection-capacity``) and keeps the older
     # revision selected; it is counted so the operator can free room (``cohort deselect``) and rerun.
-    done["counts"]["replacements_held_for_capacity"] = sum(
+    counts["replacements_held_for_capacity"] = sum(
         e.get("review_code") == "selection-capacity" and bool(e.get("supersedes")) for e in done["entries"])
+    unsettled = _unsettled(done)
+    if unsettled:
+        counts["acknowledge"] = None
+    counts["unsettled"] = unsettled
     return done
+
+
+def _unsettled(report):
+    """Why a qualified batch still has work to rerun (sorted codes); acknowledging it would lose that work."""
+    counts, entries = report["counts"], report["entries"]
+    reasons = {
+        "transport-errors": bool(counts.get("transport_errors")),
+        "selection-capacity": bool(counts["selection_capacity"]["entries"] or counts["replacements_held_for_capacity"]),
+        "parts-deferred": bool(counts.get("parts_deferred")),
+        "not-in-receipts": any(e.get("review_code") == "not-in-receipts" for e in entries)}
+    return sorted(reason for reason, found in reasons.items() if found)
 
 
 def _parser():

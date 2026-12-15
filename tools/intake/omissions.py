@@ -137,19 +137,26 @@ def record_qualification(c, system, entries, now=None):
         return
     now = time.time() if now is None else now
     saved = _saved(c, system)
+    # A path whose newest-or-older revision qualified in this run is served: a sibling revision that did not
+    # qualify (same path, different receipt) must not overwrite its absence of a row.
+    served = {e["relative"] for e in entries if e.get("qualification") == "qualified"}
     for entry in entries:
         outcome, path = entry.get("qualification"), entry["relative"]
         row = saved.get(path)
         if outcome == "qualified":
             if row is not None and row["disposition"] in HISTORY:
                 _drop(c, system, path)
+                saved.pop(path)
         elif outcome in QUALIFICATIONS:
+            if path in served or entry.get("ancestor_selected"):
+                continue  # another revision of this record is selected and serves the path
             if (row is not None and row["disposition"] == DESELECTED and row["receipt_id"] == entry.get("receipt_id")
                     and entry.get("review_code") == "review-superseded"):
                 continue  # the operator's removal stays the reason
             found = (outcome, code(entry.get("review_code")), entry.get("receipt_id"))
             if not _same(row, found):
                 _upsert(c, system, path, *found, now)
+                saved[path] = dict(zip(COLUMNS, (system, path, *found, 1, now)))
 
 
 def record_deselected(c, entries, now=None):
