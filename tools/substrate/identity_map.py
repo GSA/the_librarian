@@ -16,7 +16,6 @@ Nothing here reads or returns document text except ``read_verified``, which retu
 """
 import hashlib
 import json
-import sqlite3
 
 from tools.catalog import catalog_store, pins
 from tools.catalog.contracts import CatalogError, now

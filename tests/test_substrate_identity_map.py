@@ -13,15 +13,14 @@ from pathlib import Path
 from tests.fake_docbank import FakeDocBank
 from tests.support import WorkspaceCase
 from tools.catalog import catalog_store as catalog
-from tools.catalog import pins, storage
+from tools.catalog import storage
 from tools.context_index import context_index as index
-from tools.context_index import evidence, flags, integrity
+from tools.context_index import flags, integrity
 from tools.extraction import extract
 from tools.intake import store as ledger, upload
 from tools.substrate import identity_map, registry
 from tools.substrate.errors import (
-    AMBIGUOUS_BINDING, BINDING_REFUSED, DocumentStoreFailure, INTEGRITY_MISMATCH, UNKNOWN_BINDING)
-from tools.substrate.values import Version
+    AMBIGUOUS_BINDING, BINDING_REFUSED, DocumentStoreFailure, UNKNOWN_BINDING)
 
 ONE = b"# Plan\n\nSynthetic alpha one.\n\n## Detail\n\nSynthetic detail text.\n"
 TWO = b"# Plan\n\nSynthetic alpha two.\n\n## Detail\n\nSynthetic detail text.\n"
@@ -112,7 +111,7 @@ class BindTests(MapCase):
         self.assertEqual((self.state(), self.rows()), before)
 
     def test_a_rendition_binds_to_its_own_hash_and_its_original_hash_is_the_source_hash(self):
-        ids = self.put("sub-1", ONE)
+        self.put("sub-1", ONE)
         self.select("D1")
         child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
                      if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
@@ -124,7 +123,7 @@ class BindTests(MapCase):
             self.bind(self.bank, child["id"], ONE)  # the source bytes are not the rendition
 
     def test_only_a_present_hashed_original_or_rendition_of_a_receipt_binds(self):
-        ids = self.put("sub-1", ONE)
+        self.put("sub-1", ONE)
         sidecar = "A-upload-sub-1-submission"
         for artifact in (sidecar, "A-missing"):
             with self.subTest(artifact=artifact), self.assertRaises(DocumentStoreFailure):
