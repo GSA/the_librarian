@@ -16,6 +16,7 @@ body-free JSON object. Run it on a schedule while no intake run holds the catalo
 """
 import argparse
 from datetime import datetime, timezone
+from functools import partial
 import json
 from pathlib import Path
 import sqlite3
@@ -74,12 +75,14 @@ def audit(root, *, backups=True):
         except Exception:
             return True  # an unusable location is itself a failure to report, not a store to skip
 
-    stores = [_run(store.name, lambda store=store: _check(store, root, backups))
-              for store in registry.AUTHORITY if not store.optional or present(lambda: store.exists(root))]
+    reports = []
+    for store in registry.AUTHORITY:
+        if not store.optional or present(partial(store.exists, root)):
+            reports.append(_run(store.name, partial(_check, store, root, backups)))
     if present(lambda: ledger.locations(root)[2].exists()):
-        stores.append(_run("intake-ledger", ledger_check))
+        reports.append(_run("intake-ledger", ledger_check))
     return {"command": "store-audit", "finished_at": datetime.now(timezone.utc).isoformat(),
-            "ok": all(entry["ok"] for entry in stores), "stores": stores,
+            "ok": all(entry["ok"] for entry in reports), "stores": reports,
             "boundary": "Integrity audit of recorded hashes and contracts; not source verification, "
                         "and not a check of files under the instance's data roots."}
 
