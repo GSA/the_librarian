@@ -613,8 +613,9 @@ class ReplayTests(CohortCase):
         with unittest.mock.patch.object(store, "locked", wraps=store.locked) as locked, \
                 unittest.mock.patch.object(store, "inspect", wraps=store.inspect) as inspected:
             cohort.ingest(self.root, self.inbox, system="inbox", actor="cohort-runner", batch_size=1)
-        # Plus one open to confirm the docs rows (Kata e22r) for the whole inbox (500 entries per open).
-        self.assertEqual(locked.call_count, 3 * admitted + 1)
+        # Plus one open to confirm the docs rows (Kata e22r) for the whole inbox (500 entries per open),
+        # and one to record the run's body-free omissions (Kata e3ja), one open however large the inbox.
+        self.assertEqual(locked.call_count, 3 * admitted + 2)
         inspected.assert_not_called()
 
     def test_batched_replay_opens_the_ledger_no_more_often_and_never_inspects(self):
@@ -1657,7 +1658,7 @@ class SharedManifestTests(QualifyCase):
         a0 = next(e for e in first["entries"] if e["relative"] == "a0.md")
         records = catalog.read_records_by_receipt(self.root, [a0["receipt_id"]], limit=100)
         scoped = records[a0["receipt_id"]]
-        self.assertEqual(cohort._submission_system(self.root, scoped), "system-a")
+        self.assertEqual(cohort._submission_origin(self.root, scoped)[0], "system-a")
         manual = Path(self.temp.name) / "manual.txt"
         manual.write_text("Operator supplied\n")
         ack = upload.submit(self.root, manual, upload.descriptor(
@@ -1665,7 +1666,7 @@ class SharedManifestTests(QualifyCase):
             actor="operator", reason="Manual upload"))
         scoped = catalog.read_records_by_receipt(
             self.root, [ack["records"]["receipt_id"]], limit=100)[ack["records"]["receipt_id"]]
-        self.assertIsNone(cohort._submission_system(self.root, scoped))
+        self.assertIsNone(cohort._submission_origin(self.root, scoped))
 
     def test_a_selection_whose_receipt_or_rendition_is_gone_is_dropped_and_counted(self):
         self.qualify("a")

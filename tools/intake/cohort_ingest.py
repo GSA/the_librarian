@@ -16,10 +16,11 @@ from urllib.parse import quote
 
 from tools import policy, validation_scope
 from tools.catalog import catalog_store as catalog
-from tools.extraction import convert, extract, mhtml, pdf_image
+from tools.extraction import convert, extract, pdf_image
+from tools.substrate import registry
 from tools.durable import sha256_file
-from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, parse_pool,
-               runner, store, upload)
+from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, omissions,
+               parse_pool, runner, store, upload)
 from .contracts import IntakeError, LedgerBusy
 from .docsync import suffix_of
 
@@ -71,46 +72,16 @@ def submission(relative, system, fmt=None, content_sha256=None, parent=None):
             "locator": quote(relative, safe="/")}
 
 
-def _mime(raw):
-    try:
-        mhtml.payload(raw)
-    except mhtml.MhtmlError as error:
-        return None, error.code
-    except Exception:  # noqa: BLE001 - the reader contains its own faults; this is the last guard
-        return None, "mime-malformed"
-    return "mhtml", None
-
-
 def _format(path, raw, root, settings=None):
     """Return (format, refusal code); MIME content wins over any text suffix.
 
-    Content decides: office packages, compound files and RTF go to the converter, other strict
-    UTF-8 text is admitted as text whatever its suffix. A text-suffixed file the text reader
-    already admits keeps that format, so earlier intake identities are unchanged.
+    The ``Extractor`` port decides (``tools/substrate/local_extractor.py``): content decides, office packages,
+    compound files and RTF go to the converter, other strict UTF-8 text is admitted as text whatever its
+    suffix. A text-suffixed file the text reader already admits keeps that format, so earlier intake
+    identities are unchanged.
     """
-    suffix = path.suffix.lower()
-    if suffix == ".odt":
-        return "odt", None
-    if suffix not in extract.TEXT_SUFFIXES or convert.text_refusal(raw) is not None:
-        fmt, code = convert.admission(raw, suffix)
-        if fmt is not None or code is not None:
-            return fmt, code
-        if suffix not in extract.TEXT_SUFFIXES:
-            code = convert.text_refusal(raw)
-            if code is None and mhtml.recognised(raw):
-                return _mime(raw)
-            return (None, code) if code else ("text", None)
-    if suffix in extract.TEXT_SUFFIXES and mhtml.recognised(raw):
-        return _mime(raw)
-    if suffix == ".txt":
-        try:
-            extract.gemini(raw, root, settings)
-            return "gemini-txt", None
-        except (extract.ExtractionError, UnicodeDecodeError):
-            return "text", None
-    if suffix in extract.TEXT_SUFFIXES:
-        return "text", None
-    return None, None
+    detected = registry.extractor("local", root=root, settings=settings).detect(raw, name=path.name)
+    return detected.format, detected.refusal
 
 
 def _stat(info):
@@ -571,6 +542,15 @@ def _process(root, inbox, entry, system, actor, heads=None):
         raise  # retried by _settled, never reported as a receipt refusal
     except IntakeError as error:
         return _receipt_refused(error)
+    return finish(root, entry, ack, known, actor, heads)
+
+
+def finish(root, entry, ack, known, actor, heads=None):
+    """Record an acknowledged receipt on ``entry`` and extract it; return the entry's outcome.
+
+    ``known`` is the ``upload.known_requests`` result read before the submission (may be empty).
+    Shared with other sources that submit through ``upload`` (Collector evidence batches).
+    """
     _acknowledged(entry, ack)
     receipt = (upload.settled_summary(known, ack["correlation_id"])
                or store.inspect(root, ack["correlation_id"]))["stages"][0]
@@ -990,6 +970,8 @@ def ingest(root, inbox, *, system, actor, limit=None, batch_size=BATCH_SIZE, tru
         _receive_excluded(root, inbox, receipted, system, actor, batch_size, stats)
     for entry in entries:
         entry.pop("_source", None)
+    with store.locked(root) as c, c:
+        omissions.record_run(c, system, entries, complete=origin is None)
     counts = _counts(entries, admitted)
     if exclusions is not None:
         counts["excluded"] = exclusion_rules.counts(entries, exclusions, ingested=True)
@@ -1024,7 +1006,8 @@ def _pool(parse_workers, batch_size):
 
 def preparse(format_name, raw, settings):
     """``(SHA-256, payload)`` of a source read as ``format_name``; runs in a parse worker."""
-    return hashlib.sha256(raw).hexdigest(), extract.parse_payload(format_name, raw, None, settings)
+    payload = registry.extractor("local", settings=settings).payload(format_name, raw)
+    return hashlib.sha256(raw).hexdigest(), payload
 
 
 def _parse_ahead(root, inbox, chunk, pool, failed):
@@ -1047,7 +1030,7 @@ def _parse_ahead(root, inbox, chunk, pool, failed):
             raw = upload.read_file(source_path(inbox, entry), upload.FORMATS[fmt][1])
             settings = settings or policy.for_root(root)[0]
             if fmt not in identity:
-                identity[fmt] = extract.fingerprint(root, fmt)
+                identity[fmt] = registry.extractor("local", root=root).engine(fmt)
         except (IntakeError, OSError):
             continue  # the ledger stages report a missing or changed source as they always did
 
@@ -1074,7 +1057,7 @@ def _process_all(root, inbox, todo, system, actor, batch_size, stats, concurrenc
     chunks = [todo[i:i + batch_size] for i in range(0, len(todo), batch_size)]
     pool = pool or parse_pool.Workers(1)
     ahead = None  # last job of the chunk queued ahead
-    # Room for this chunk's parses and the next chunk's (still bounded by ``extract._KEEP_BYTES`` of source).
+    # Room for this chunk's parses and the next chunk's (still bounded by ``parse_memo.KEEP_BYTES`` of source).
     with extract.keeping_parsed(2 * batch_size), validation_scope.scoped():
         if pool.parallel and chunks:
             ahead = _parse_ahead(root, inbox, chunks[0], pool, failed)

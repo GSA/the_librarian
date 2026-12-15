@@ -9,15 +9,15 @@ import sys
 
 from tools import policy
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail, freshness,
-    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
+    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail,
+    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
     search, validate_db_path,
 )
 from tools.context_index import (
-    conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
-    compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
+    compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
 )
 
@@ -59,9 +59,17 @@ def arguments(argv=None):
                      help="Compact shares document metadata and omits only the navigation inventory")
     get.add_argument("--max-output-chars", type=int,
                      help="Limit the complete serialized get response, including its final newline")
+    get.add_argument("--offset", type=int,
+                     help="Read one page of the requested text, starting at this character offset (0 for the "
+                          "first page; then each page's page.next_offset). --max-chars bounds each page "
+                          "including its required context; page.complete says when the text is finished")
     get.add_argument("--expected-source-hash",
                      help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
                           "status stale with the current hash and no text")
+    heads = commands.add_parser("outline", help="List the headings under a document or section with locators and sizes")
+    heads.add_argument("locator")
+    heads.add_argument("--max-output-chars", type=int,
+                       help="Limit the complete serialized outline, including its final newline")
     get.add_argument("--as-of", metavar="YYYY-MM-DD",
                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
                           "expired and not-yet-effective text is marked low confidence, never hidden")
@@ -79,6 +87,10 @@ def arguments(argv=None):
     many.add_argument("--as-of", metavar="YYYY-MM-DD",
                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
                            "expired and not-yet-effective text is marked low confidence, never hidden")
+    cards_command = commands.add_parser(
+        "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
+    cards_command.add_argument("question")
+    cards_command.add_argument("--limit", type=int, default=cards.MAX_LIMIT)
     render = commands.add_parser(
         "evidence-render", help="Print a cited, version-bound evidence block for a Kata issue or comment")
     render.add_argument("locators", nargs="*")
@@ -107,6 +119,13 @@ def arguments(argv=None):
     events.add_argument("--limit", type=int, default=10)
     events.add_argument("--after", type=int, default=0)
     events.add_argument("--max-chars", type=int, default=60000)
+    omission = commands.add_parser(
+        "omission", help="Why an inbox path or a receipt is not indexed (body-free; point lookup, never a list)")
+    omission.add_argument("--path", help="inbox-relative path")
+    omission.add_argument("--receipt", help="receipt ID, e.g. D12")
+    omission.add_argument("--system", help="narrow a path to one cohort label")
+    omission.add_argument("--expose", action="store_true",
+                          help="also return system, receipt, ledger state and un-selected duplicate targets")
     return parser.parse_args(argv)
 
 
@@ -128,12 +147,9 @@ class Selection:
         self._check("Index is stale; run build. ")
 
     def _check(self, prefix):
-        connection = readonly(self.db)
-        try:
-            reasons = freshness(connection, self.root, self.manifest, self.db, self.config,
-                                self.manifest_hash, reuse=True)
-        finally:
-            connection.close()
+        with open_index(self.root, self.manifest, self.db, self.config, self.manifest_hash,
+                        reuse=True) as (_, stale):
+            reasons = stale()
         if reasons:
             fail(prefix + "; ".join(reasons))
 
@@ -183,7 +199,6 @@ def read_evidence_input(path):
 
 
 def main(argv=None):
-    connection = None
     try:
         args = arguments(argv)
         if args.command == "get-many":
@@ -198,6 +213,17 @@ def main(argv=None):
             fail(f"Corpus root is not a directory: {root}")
         if args.command == "review-events":
             sys.stdout.write(review_events(root, args))
+            return 0
+        if args.command == "match-cards":
+            sys.stdout.write(render_result(cards.match(root, args.question, args.limit, args.manifest, args.db)))
+            return 0
+        if args.command == "omission":
+            from tools import omission_lookup
+            selection = Selection(root, args)
+            result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
+                                      receipt=args.receipt, system=args.system, expose=args.expose)
+            selection.recheck()
+            sys.stdout.write(render_result(result))
             return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()
@@ -233,51 +259,54 @@ def main(argv=None):
             with publication_lock(db):
                 result = build(root, manifest, db, config, manifest_hash)
         else:
-            connection = readonly(db)
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
+            with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+                reasons = stale()
+                if reasons:
+                    if args.command == "status":
+                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
+                                                  database=str(db), **count_index(connection)), ensure_ascii=False))
+                    fail("Index is stale; run build. " + "; ".join(reasons))
                 if args.command == "status":
-                    print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
-                                              database=str(db), **count_index(connection)), ensure_ascii=False))
-                fail("Index is stale; run build. " + "; ".join(reasons))
-            if args.command == "status":
-                superseded_count = connection.execute(
-                    "SELECT count(*) FROM superseded_receipts").fetchone()[0]
-                result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
-                                  superseded_receipts=superseded_count,
-                                  claim_corrections=corrections.summary(connection, corrections.load(root)),
-                                  validity=document_validity.read(connection, root, args.as_of).summary(connection),
-                                  agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                  integrity=integrity_flags.load(connection).summary())
-            elif args.command == "search":
-                result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence, as_of=args.as_of)
-            elif args.command == "find-conflicts":
-                result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
-            elif args.command == "get":
-                result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash, as_of=args.as_of)
-                if args.format == "compact":
-                    result = compact_packet(result)
-            elif args.command == "get-many":
-                result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root, expected_source_hashes=pins,
-                                     as_of=args.as_of)
-            elif args.command == "evidence-render":
-                result = evidence.render(connection, args.locators, args.max_chars, root=root)
-            elif args.command == "evidence-check":
-                result = evidence.check(connection, evidence_text, root=root)
-            # Refuse a result if the inputs changed while assembling it.
-            reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-            if reasons:
-                fail("Index became stale during read; run build. " + "; ".join(reasons))
+                    superseded_count = connection.execute(
+                        "SELECT count(*) FROM superseded_receipts").fetchone()[0]
+                    result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+                                      superseded_receipts=superseded_count,
+                                      claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                      validity=document_validity.read(connection, root, args.as_of).summary(connection),
+                                      agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
+                                      integrity=integrity_flags.load(connection).summary())
+                elif args.command == "search":
+                    result = search(connection, args.query, args.limit, args.path, root=root,
+                                    low_confidence=args.low_confidence, as_of=args.as_of)
+                elif args.command == "find-conflicts":
+                    result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
+                elif args.command == "get":
+                    result = packet(connection, config, args.locator, args.max_chars, root=root,
+                                    expected_source_hash=args.expected_source_hash, offset=args.offset,
+                                    as_of=args.as_of)
+                    if args.format == "compact":
+                        result = compact_packet(result)
+                elif args.command == "outline":
+                    result = outline(connection, args.locator, root=root)
+                elif args.command == "get-many":
+                    result = packet_many(connection, config, args.locators, args.max_chars,
+                                         format_=args.format, root=root, expected_source_hashes=pins,
+                                         as_of=args.as_of)
+                elif args.command == "evidence-render":
+                    result = evidence.render(connection, args.locators, args.max_chars, root=root)
+                elif args.command == "evidence-check":
+                    result = evidence.check(connection, evidence_text, root=root)
+                # Refuse a result if the inputs changed while assembling it.
+                reasons = stale()
+                if reasons:
+                    fail("Index became stale during read; run build. " + "; ".join(reasons))
         if args.command == "evidence-render":
             sys.stdout.write(result)
             return 0
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
             max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "find-conflicts") else None),
+                              if args.command in ("get", "get-many", "outline", "find-conflicts") else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT
@@ -285,9 +314,6 @@ def main(argv=None):
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 

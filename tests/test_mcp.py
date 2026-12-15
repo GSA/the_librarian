@@ -1,5 +1,6 @@
 """Exercise actual stdio MCP against an empty independent copy."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -52,8 +53,34 @@ class MCPConfig(unittest.TestCase):
         self.assertEqual(config.diagnostics_path, ROOT / "tools/diagnostics/retrieval_log.py")
         self.assertLessEqual(TOOLKIT_FILES, set(json.loads((ROOT / "release-files.json").read_text())))
 
+    def test_toolkit_files_include_every_module_they_import_at_top_level(self):
+        """A trusted clone is checked only for TOOLKIT_FILES, so each tools.* module they import must be listed."""
+        def modules(node):
+            if isinstance(node, ast.Import):
+                return [alias.name for alias in node.names]
+            if node.level or not node.module:
+                return []
+            return [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+
+        missing = set()
+        for name in sorted(TOOLKIT_FILES):
+            if not name.endswith(".py"):
+                continue
+            tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                for module in modules(node):
+                    if not module.startswith("tools."):
+                        continue
+                    path = module.replace(".", "/")
+                    for candidate in (path + ".py", path + "/__init__.py"):
+                        if (ROOT / candidate).is_file() and candidate not in TOOLKIT_FILES:
+                            missing.add((name, candidate))
+        self.assertEqual(sorted(missing), [])
+
     def test_incomplete_clone_missing_new_dependencies_is_rejected(self):
-        for missing in ("tools/context_index/cli.py", "tools/catalog/contracts.py",
+        for missing in ("tools/signed_json.py", "tools/context_index/cli.py", "tools/catalog/contracts.py",
                         "tools/schemas/corrections.sql", "tools/schemas/intake.sql"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve() / "kit"
@@ -392,6 +419,25 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                                             ("get_many", {"locators": [hit]}), ("status", {})):
                         res = await session.call_tool(tool, {**arguments, "as_of": "yesterday"})
                         self.assertTrue(res.is_error, tool)
+                    # Kata rv07: outline and paged get through the adapter, with budget refusals.
+                    res = await session.call_tool("outline", {"locator": "documents/custom.md"})
+                    outline = json.loads(res.content[0].text)
+                    self.assertEqual([(item["title"], item["depth"]) for item in outline["sections"]],
+                                     [("documents/custom.md", 0), ("Custom", 1)])
+                    res = await session.call_tool("outline", {"locator": "documents/custom.md",
+                                                              "max_output_chars": 100})
+                    self.assertTrue(res.is_error)
+                    self.assertIn("Complete serialized output requires", res.content[0].text)
+                    res = await session.call_tool("get", {"locator": hit, "offset": 0, "max_chars": 80})
+                    page = json.loads(res.content[0].text)
+                    self.assertEqual((page["page"]["offset"], page["page"]["complete"]), (0, True))
+                    res = await session.call_tool("get", {"locator": hit, "offset": 3})
+                    self.assertTrue(res.is_error)
+                    self.assertIn("line boundary", res.content[0].text)
+                    res = await session.call_tool("get", {"locator": hit, "offset": -1})
+                    self.assertTrue(res.is_error)
+                    res = await session.call_tool("outline", {"locator": "documents/missing.md"})
+                    self.assertTrue(res.is_error)
                     # Kata zwx6: candidate numeric conflicts are read-only and bounded.
                     res = await session.call_tool("find_conflicts", {"query": "override"})
                     self.assertFalse(res.is_error)
@@ -610,6 +656,24 @@ class MCPSupersession(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reqs[1]["packet"]["anchor_present"], False)
                     self.assertEqual(reqs[1]["packet"]["replacement_locator"], v3_entry["rendition"])
                     self.assertTrue(reqs[2]["packet"]["pieces"])
+
+                    # 5b. Kata rv07: outline reports superseded receipts without text, never old headings,
+                    # and a paged read of a superseded locator is superseded too; outline of v3 works.
+                    res_outline = await session.call_tool("outline", {"locator": v1_sec})
+                    self.assertFalse(res_outline.is_error, res_outline)
+                    superseded_outline = json.loads(res_outline.content[0].text)
+                    self.assertEqual((superseded_outline["command"], superseded_outline["status"]),
+                                     ("outline", "superseded"))
+                    self.assertEqual(superseded_outline["replacement_locator"], v3_entry["rendition"] + "#heading-1")
+                    self.assertNotIn("sections", superseded_outline)
+                    self.assertNotIn("secret-old-v1-body", res_outline.content[0].text)
+                    res_paged = await session.call_tool("get", {"locator": v1_sec, "offset": 0})
+                    self.assertEqual(json.loads(res_paged.content[0].text)["status"], "superseded")
+                    res_current = await session.call_tool("outline", {"locator": v3_entry["rendition"]})
+                    current = json.loads(res_current.content[0].text)
+                    self.assertNotIn("status", current)
+                    self.assertEqual([item["title"] for item in current["sections"]], ["Ticket"])
+                    self.assertEqual(current["sections"][0]["locator"], v3_entry["rendition"] + "#heading-1")
 
                     # 6. Boundary checks (#azg7): revoked, rejected, and unknown receipts fail with
                     # Locator not indexed and leak zero metadata; unknown anchor on active v3 also fails.

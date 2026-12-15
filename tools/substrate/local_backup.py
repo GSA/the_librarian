@@ -5,23 +5,13 @@ It wraps ``tools.backups`` (per-store inventory and retention, called through ea
 """
 from pathlib import Path
 
-from tools import backups, instance_backup
+from tools import backups, instance_backup, stores
 from tools.substrate.errors import BackupFailure
 
-OPTIONAL = ("claim-corrections", "agent-learnings", "agent-contradictions", "document-validity")  # an instance that never initialized them has none
 
 
-def _modules():
-    from tools.catalog import catalog_store
-    from tools.review_events import contradictions, corrections, event_store, learnings, validity
-    return {"catalog": catalog_store, "review-events": event_store, "claim-corrections": corrections,
-            "agent-learnings": learnings, "agent-contradictions": contradictions, "document-validity": validity}
-
-
-def _initialized(root):
-    modules = _modules()
-    return {name: module for name, module in modules.items()
-            if name not in OPTIONAL or module.locations(root)[1].exists()}
+def _initialized(root):  # an optional store the instance never initialized has none
+    return {store.name: store.load() for store in stores.AUTHORITY if not store.optional or store.exists(root)}
 
 
 class LocalBackup:
@@ -57,7 +47,7 @@ class LocalBackup:
 
 
 def _chosen(store):  # a single named store
-    modules = _modules()
-    if store not in modules:
+    chosen = {s.name: s for s in stores.AUTHORITY}.get(store)
+    if chosen is None:
         raise BackupFailure("unknown-store", f"Unknown store: {store}")
-    return {store: modules[store]}
+    return {store: chosen.load()}

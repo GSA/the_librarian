@@ -18,8 +18,7 @@ import uuid
 from tools import policy
 from tools.context_index import corrections
 from tools.context_index.context_index import (
-    IndexError_, count_index, engine_fingerprint, freshness, load_manifest, readonly, search,
-    validate_db_path,
+    IndexError_, count_index, engine_fingerprint, load_manifest, open_index, search, validate_db_path,
 )
 from tools.evals.cases import EvalError, no_symlinks, private_directory, require, write_private
 
@@ -189,10 +188,9 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
     manifest = policy.selection_path(root, manifest)
     config, manifest_hash = load_manifest(manifest, root)
     db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
-    connection = readonly(db)
-    try:
+    with open_index(root, manifest, db, config, manifest_hash) as (connection, stale):
         begin = clock()
-        reasons = freshness(connection, root, manifest, db, config, manifest_hash)
+        reasons = stale()
         freshness_before = clock() - begin
         if reasons:
             raise EvalError("Index is stale; refusing to score it. Rebuild first. " + "; ".join(reasons))
@@ -210,7 +208,7 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
             outcomes.append(score(case, result, (clock() - begin) * 1000))
         searching = clock() - batch
         begin = clock()
-        reasons = freshness(connection, root, manifest, db, config, manifest_hash)
+        reasons = stale()
         freshness_after = clock() - begin
         if reasons:
             raise EvalError("Index became stale during the run; no scorecard written. " + "; ".join(reasons))
@@ -221,8 +219,6 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
         if (None if snapshot is None else snapshot.state["state_token"]) != \
                 record["claim_corrections"].get("state_token"):
             raise EvalError("Claim corrections changed during the run; no scorecard written")
-    finally:
-        connection.close()
     durations = [o["duration_ms"] for o in outcomes]
     return {
         "schema": SCHEMA, "run_id": str(uuid.uuid4()), "notice": NOTICE,

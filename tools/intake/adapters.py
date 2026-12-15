@@ -17,6 +17,7 @@ from tools.extraction import convert, docling_adapter as docling
 from tools.extraction import extract
 from tools.extraction import pdf_image, pdf_pages
 from tools.context_index import context_index as index
+from tools.substrate import registry
 from . import standing, standing_events, standing_publication
 from .contracts import IntakeError, identifier, require
 
@@ -137,12 +138,8 @@ def pinned_metadata(intent, checksum):
 
 def extractor_for(format_name):
     """The extraction lifecycle module for ``format_name``: PDF pages, images, the office/RTF
-    document converter or ``extract``."""
-    if format_name in pdf_pages.FORMATS:
-        return pdf_pages
-    if format_name in pdf_image.FORMATS:
-        return pdf_image
-    return convert if format_name in convert.FORMATS else extract
+    document converter or ``extract`` (the ``local`` Extractor backend's ``lifecycle``)."""
+    return registry.extractor("local").lifecycle(format_name)
 
 
 def extract_intent(operation, root, prepared):
@@ -297,12 +294,12 @@ def _execute(root, stage, intent, previous=None, extra_guard=None):
             manifest = root / args["manifest"]
             db = index.validate_db_path(root, root / args["db"])
             config, checksum = index.load_manifest(manifest, root)
+            expected = pinned_metadata(intent, checksum)
             with index.publication_lock(db):
                 fresh = False
                 if db.exists():
-                    with closing(index.readonly(db)) as connection:
-                        fresh = not index.freshness(connection, root, manifest, db, config, checksum,
-                                                    pinned_metadata(intent, checksum))
+                    with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                        fresh = not stale()
 
                 def guard():
                     require(prepare(root, stage) == intent, "changed_publication_inputs")
@@ -311,9 +308,8 @@ def _execute(root, stage, intent, previous=None, extra_guard=None):
                 if not fresh:
                     index.build(root, manifest, db, config, checksum, publication_guard=guard)
                 require(prepare(root, stage) == intent, "changed_publication_inputs")
-                with closing(index.readonly(db)) as connection:
-                    require(not index.freshness(connection, root, manifest, db, config, checksum,
-                                                pinned_metadata(intent, checksum)), "stale_publication")
+                with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                    require(not stale(), "stale_publication")
             return {"boundary": "publication-confirmed", "selection_validated": True,
                     "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"]}
         if operation == "catalog-submit":
@@ -577,10 +573,10 @@ def availability(root, stage, evidence):
         manifest = index.no_symlinks(root / stage["arguments"]["manifest"])
         config, checksum = index.load_manifest(manifest, root)
         db = index.validate_db_path(root, root / stage["arguments"]["db"])
-        with closing(index.readonly(db)) as connection:
-            # One validation of the selection serves both the freshness check and the comparison.
-            expected = index.metadata_expected(root, checksum, config)
-            fresh = not index.freshness(connection, root, manifest, db, config, checksum, expected)
+        # One validation of the selection serves both the freshness check and the comparison.
+        expected = index.metadata_expected(root, checksum, config)
+        with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+            fresh = not stale()
         return {"available": fresh and checksum == evidence["manifest_sha256"]
                 and expected == evidence["metadata"],
                 "scope": "selected-index"}

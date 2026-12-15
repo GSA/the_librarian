@@ -103,7 +103,7 @@ named stage. The ledger is operational recovery state, never corpus authority.
   `--limit N` for staged rollout, qualifies remaining deferrals as low confidence by default,
   and resumes staged reviews without a new model call. Run `cohort publish` afterwards.
   Every indexed document carries a `confidence` label (`normal`, or `low` with reasons
-  `noted-issues`, `reviewer-deferred`, `embedded-instructions`, `sparse-record`, `inline-data-reduced`, `converted-format`, `machine-ocr`, `agent-generated`, `incomplete-rendition`,
+  `noted-issues`, `reviewer-deferred`, `embedded-instructions`, `sparse-record`, `partial-scan`, `inline-data-reduced`, `converted-format`, `machine-ocr`, `agent-generated`, `incomplete-rendition`,
   `open-correction`, `expired-document`, `not-yet-effective`); retrieval shows it, never hides the text. When a newer document,
   meeting transcript or answered question contradicts or settles a claim, record it with
   `python -m tools.review_events.corrections record|resolve` or `intake FILE` (a
@@ -212,6 +212,27 @@ named stage. The ledger is operational recovery state, never corpus authority.
   `NAME` paired with `NAME.submission.json` (the v1 descriptor fields). The drop
   must exist and contain `.librarian-drop`; a missing or unmarked mount is
   `drop_unavailable`, never an empty success. Drop contents are never modified.
+
+## Collector structured evidence batches
+
+`python -m tools.intake.evidence ingest|qualify --root ROOT --batch DIR --profile P --audience A --actor NAME`
+admits a `collector.batch/v1` directory staged by `collector export evidence-batch` (Jira tickets, ServiceNow
+incidents, problems, changes, knowledge articles, CMDB items and relationships). `ingest` registers and
+extracts; `qualify` also reviews, selects and publishes (same model options as `cohort qualify`). The
+Librarian opens no network connection and never writes the batch.
+
+- The batch is refused whole, with nothing written, for a profile or audience that differs from the one
+  named, a `batch_id` that is not the hash of the manifest, handling above the declared floor, CUI without
+  `--allow-cui`, or a missing, symlinked, resized or altered blob.
+- Each record is a retained original with a version-3 `submission.json` sidecar (`origin.collector`): the
+  exact receipt and SHA-256 of every file of the event, `correction_of`, `observed_at` versus the upstream
+  effective time, scan completeness and handling.
+- A receipt's `correction_of` makes a `version-of` chain; a newer revision that qualifies retires the older
+  selection in the same publication. Replaying or overlapping a window changes nothing.
+- A `partial` scan is published as low confidence `partial-scan`, never dropped.
+- Acknowledge only after the report shows no failure: its `acknowledge` field gives the exact
+  `collector changes ack --profile P --consumer C --seq N` values. A crash before that re-reads the same
+  window and loses no event.
 
 ## Throughput target and measurement
 
@@ -936,6 +957,15 @@ dropped and rebuilt. For an existing ledger:
     python -m tools.intake.cohort backfill-docs --root ROOT --apply   # create the table, add missing rows
     python -m tools.intake.cohort audit-docs --root ROOT              # recompute from requests; report differences
     python -m tools.intake.cohort docs-status --root ROOT             # documents per state, one indexed query
+
+Omissions (Kata e3ja): `ingest` and `qualify` also write one body-free `omissions` row per path they
+leave out of the selection (refusals, rule exclusions, failed or unprocessed files, review outcomes
+other than qualified), and `deselect --apply` one per removed selection. The MCP `omission` tool and
+`python -m tools.context_index.cli omission --path P | --receipt D1` read them (`unknown` is not
+`not-indexed`). The table needs no backfill: the next ledger writer creates it, and the next ingest run fills it.
+
+    python -m tools.intake.cohort omissions-status --root ROOT                          # rows per disposition
+    python -m tools.intake.cohort audit-omissions --root ROOT --inbox INBOX --system S  # refusal/exclusion rows vs a fresh classify
 
 `audit-docs` reports body-free `missing`, `extra` and `differing` row counts (and each path under
 `differences`) and never writes; a nonzero count means rebuild (drop `docs`, `backfill-docs --apply`)

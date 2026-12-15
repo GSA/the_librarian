@@ -11,15 +11,13 @@ replaces that file, so its flags end with it, and the next audit re-establishes 
 A missing, unreadable, forged or foreign report means no flags: detection is not an access control.
 """
 
-import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
-import stat
 from urllib.parse import quote
-import uuid
 
+from tools import signed_json
 from tools.context_index import confidence
 
 FORMAT = 1
@@ -44,42 +42,6 @@ def _identity(db):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
-def _checksum(record):
-    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-
-
-def _read(path):
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, "rb") as stream:
-        info = os.fstat(descriptor)
-        # Only a private regular file this user wrote is ever trusted.
-        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid()
-                or info.st_size > LIMIT):
-            return None
-        raw = stream.read(LIMIT + 1)
-    record = json.loads(raw.decode("utf-8"))
-    if not isinstance(record, dict) or record.get("format") != FORMAT:
-        return None
-    signed = {key: value for key, value in record.items() if key != "checksum"}
-    return signed if record.get("checksum") == _checksum(signed) else None
-
-
-def _write(path, record):
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            json.dump({**record, "checksum": _checksum(record)}, stream, sort_keys=True, separators=(",", ":"))
-        os.replace(temporary, path)
-    finally:
-        if os.path.lexists(temporary):
-            os.unlink(temporary)
-
-
 def record(db, report, audited_at, before):
     """Record ``report`` (an ``integrity.audit`` result listing every mismatch) against index ``db``.
 
@@ -99,7 +61,7 @@ def record(db, report, audited_at, before):
         connection.close()
     if _identity(db) != before:
         return False
-    _write(location(db), {
+    signed_json.write(location(db), {
         "format": FORMAT, "index": before, "audited_at": audited_at, "checked": report["checked"],
         "mismatches": report["mismatches"],
         "documents": {path: found[:DOCUMENT_FILES] for path, found in documents.items()},
@@ -178,7 +140,7 @@ def load(connection, root=None):
     """The ``Flags`` of the index ``connection`` reads; none without a report recorded for this very index."""
     try:
         db = _database(connection)
-        saved = None if db is None else _read(location(db))
+        saved = None if db is None else signed_json.read(location(db), FORMAT, LIMIT)
         if saved is None or saved.get("index") != _identity(db):
             return Flags()
         documents, files = {}, {}

@@ -2,8 +2,7 @@
 """Receipt-scoped local text extraction; no review, indexing or intake-stage changes."""
 
 import argparse
-from collections import Counter, OrderedDict
-from contextlib import contextmanager
+from collections import Counter
 from copy import deepcopy
 import hashlib
 import io
@@ -20,7 +19,7 @@ from zipfile import BadZipFile, ZipFile
 
 from tools import durable, policy, validation_scope
 from tools.catalog import catalog_store as catalog
-from tools.extraction import mhtml
+from tools.extraction import mhtml, parse_memo
 
 
 HOME = Path("data/extractions/.local")
@@ -392,42 +391,12 @@ def source(root, receipt, format_name):
     return snapshot["state"], original, identity, raw
 
 
-# The newest parse: (format, source SHA-256, extractor SHA-256) -> payload. Stages of one document
-# (prepare, its guards, register) run back to back, so one entry is enough, and memory stays at one
-# payload. The key is the observed content hash and the extractor identity (code and policy), so a
-# changed source or extractor is a different key and is parsed afresh; only a finished parse is kept.
-# Callers treat the payload as read-only. It is a per-process cache, never persisted or trusted for
-# a source read: ``bundle`` still reads and hashes the original on every call.
-_PARSED = OrderedDict()
-_KEEP, _KEEP_BYTES = 1, 32 * 1024 * 1024
-
-
-def forget_parsed():
-    _PARSED.clear()
-
-
-def _trim_parsed():
-    while len(_PARSED) > _KEEP or (len(_PARSED) > 1
-                                   and sum(size for _, size in _PARSED.values()) > _KEEP_BYTES):
-        _PARSED.popitem(last=False)
-
-
-@contextmanager
-def keeping_parsed(count):
-    """Remember up to ``count`` parses (and at most 32 MB of source bytes) while a batch runs.
-
-    A batch prepares every document and then re-reads each one in its guard; one remembered parse
-    would be evicted by the next document. The entries are keyed exactly as one (format, observed
-    source hash, extractor hash), so a changed source or extractor never finds a stale parse.
-    """
-    global _KEEP
-    previous = _KEEP
-    _KEEP = max(previous, count)
-    try:
-        yield
-    finally:
-        _KEEP = previous
-        _trim_parsed()
+# The newest parse: (format, source SHA-256, extractor SHA-256) -> payload; see ``parse_memo``. It is a
+# per-process cache, never persisted or trusted for a source read: ``bundle`` still reads and hashes the
+# original on every call.
+_PARSED = parse_memo.ParseMemo()
+forget_parsed = _PARSED.clear
+keeping_parsed = _PARSED.keeping
 
 
 def parse_payload(format_name, raw, root, settings=None):
@@ -441,9 +410,7 @@ def parse_payload(format_name, raw, root, settings=None):
 
 def remember(key, payload, size):
     """Keep a finished parse (``key`` as ``parse`` builds it, ``size`` the source bytes) for the next ``parse``."""
-    _PARSED[key] = (payload, size)
-    _PARSED.move_to_end(key)
-    _trim_parsed()
+    _PARSED.put(key, payload, size)
 
 
 def remembered(key):
@@ -451,11 +418,10 @@ def remembered(key):
 
 
 def parse(format_name, raw, root, key):
-    if key in _PARSED:
-        _PARSED.move_to_end(key)
-        return _PARSED[key][0]
-    payload = parse_payload(format_name, raw, root)
-    remember(key, payload, len(raw))
+    payload = _PARSED.get(key)
+    if payload is None:
+        payload = parse_payload(format_name, raw, root)
+        remember(key, payload, len(raw))
     return payload
 
 

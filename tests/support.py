@@ -15,7 +15,7 @@ from tools.context_index import context_index as index
 ROOT = Path(__file__).resolve().parents[1]
 # The MCP tool surface, written out by hand on purpose: tests compare the server against it, never against server.py.
 READ_TOOLS = frozenset({"status", "search", "get", "get_many", "catalog", "review_events", "learnings",
-                        "find_conflicts", "contradictions"})
+                        "find_conflicts", "contradictions", "match_cards"})
 LEARNING_WRITE_TOOLS = frozenset({"record_learning"})
 CORRECTION_WRITE_TOOLS = frozenset({"propose_correction"})
 
