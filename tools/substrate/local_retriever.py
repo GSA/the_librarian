@@ -30,20 +30,22 @@ class LocalRetriever:
     name = "local"
     lanes = frozenset({LEXICAL})
 
-    def __init__(self, connection, *, root=None, config=None):
-        self.connection, self.root, self.config = connection, root, config
+    def __init__(self, connection, *, root=None, config=None, as_of=None):
+        """``as_of`` (YYYY-MM-DD, default today UTC) is the date declared validity windows are read at."""
+        self.connection, self.root, self.config, self.as_of = connection, root, config, as_of
 
     def search(self, query, *, limit, filters=None):
         path, versions, mode = self._filters(filters)
         index = _index()
         found = self._refusable(lambda: index.lexical_search(
-            self.connection, query, limit, path, root=self.root, low_confidence=mode, versions=versions))
+            self.connection, query, limit, path, root=self.root, low_confidence=mode, versions=versions,
+            as_of=self.as_of))
         hits = tuple(
             SearchHit(locator=hit["locator"], version_id=version, score=score, lane=LEXICAL,
                       excerpt=hit["excerpt"], mode=mode, record=hit)
             for hit, score, version in zip(found["hits"], found["scores"], found["versions"]))
         return SearchResult(hits=hits, lane=LEXICAL, mode=mode, confidence=found["confidence"],
-                            excluded=found["excluded"], filtered=found["filtered"])
+                            excluded=found["excluded"], filtered=found["filtered"], as_of=found["as_of"])
 
     def absence(self, query, *, filters=None):
         path, versions, mode = self._filters(filters)
@@ -56,14 +58,14 @@ class LocalRetriever:
 
         def read():
             packet = packets.packet(self.connection, self._selection(), locator, max_chars, root=self.root,
-                                    expected_source_hash=expected_source_hash)
+                                    expected_source_hash=expected_source_hash, as_of=self.as_of)
             return packets.compact_packet(packet) if format == "compact" else packet
         return self._refusable(read)
 
     def get_many(self, locators, *, max_chars=30000, format="compact", expected_source_hashes=None):
         return self._refusable(lambda: _packets().packet_many(
             self.connection, self._selection(), list(locators), max_chars, format_=format, root=self.root,
-            expected_source_hashes=expected_source_hashes))
+            expected_source_hashes=expected_source_hashes, as_of=self.as_of))
 
     def _selection(self):
         if self.config is None:

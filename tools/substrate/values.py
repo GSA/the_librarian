@@ -54,13 +54,14 @@ class SearchResult:
 
     ``lane`` and ``mode`` name the lane and the low-confidence handling used. ``excluded`` counts matching
     passages the ``exclude`` mode left out (``None`` in the other modes). ``filtered`` explains an empty
-    result that exclusion caused. ``confidence`` is the confidence block of the returned hits."""
+    result that exclusion caused. ``as_of`` is the validity date the read used, when reads carry validity. ``confidence`` is the confidence block of the returned hits."""
     hits: tuple[SearchHit, ...]
     lane: str
     mode: str
     confidence: Mapping[str, Any]
     excluded: int | None = None
     filtered: Mapping[str, Any] | None = None
+    as_of: str | None = None
 
 
 @dataclass(frozen=True)

@@ -197,15 +197,17 @@ def read_verified(root, relative):
 
 def run_audit(args):
     """``audit``, and with ``--record`` the result recorded for the index it was started against."""
-    if not args.record:
-        return audit(args.root, workers=args.workers, limit=args.limit)
     from tools import policy
+    from tools.substrate import registry  # lazy: the local backend imports this module
+    store = registry.document_store(Path(args.root))
+    if not args.record:
+        return store.audit_integrity(workers=args.workers, limit=args.limit)
     root = no_symlinks(Path(args.root))
     db = validate_db_path(root, args.db or root / policy.validate_instance_roots(root)["context_index_db"])
     if not db.is_file():
         raise IndexError_(f"Index missing: {db}; build it before recording an audit")
     before, started = flags.identity(db), datetime.now(timezone.utc).isoformat(timespec="seconds")
-    report = audit(root, workers=args.workers, limit=sys.maxsize)
+    report = store.audit_integrity(workers=args.workers, limit=sys.maxsize)
     report["recorded"] = flags.record(db, report, started, before)
     report["items"] = report["items"][:args.limit]
     report["listed"] = len(report["items"])

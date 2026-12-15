@@ -275,7 +275,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")
     prune_command = commands.add_parser("prune")
-    prune_command.add_argument("--store", choices=("catalog", "review-events", "claim-corrections", "agent-learnings", "all"), default="all")
+    prune_command.add_argument("--store", choices=("catalog", "review-events", "claim-corrections", "agent-learnings", "document-validity", "agent-contradictions", "all"), default="all")
     prune_command.add_argument("--apply", action="store_true", help="delete; the default is a dry run")
     args = parser.parse_args(argv)
     try:

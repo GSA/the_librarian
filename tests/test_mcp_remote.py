@@ -232,10 +232,11 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
                 await session.initialize()
                 names = {tool.name for tool in (await session.list_tools()).tools}
                 self.assertEqual(names, {"status", "search", "get", "get_many", "catalog",
-                                         "review_events", "learnings", "find_conflicts"})
+                                         "review_events", "learnings", "find_conflicts", "contradictions"})
                 for tool, arguments in (("status", {}), ("search", {"query": "documentation"}),
                                         ("catalog", {}), ("catalog", {"summary": True}),
-                                        ("review_events", {"scope": "x"}), ("learnings", {})):
+                                        ("review_events", {"scope": "x"}), ("learnings", {}),
+                                        ("contradictions", {})):
                     response = await session.call_tool(tool, arguments)
                     self.assertFalse(response.is_error, (tool, response))
         after = self.snapshot()
@@ -370,7 +371,7 @@ class PublishedIndex(unittest.IsolatedAsyncioTestCase):
         self.start()
         for tool, arguments in (("status", {}), ("search", {"query": "alphaword"}), ("catalog", {}),
                                 ("catalog", {"summary": True}), ("review_events", {"scope": "x"}),
-                                ("learnings", {})):
+                                ("learnings", {}), ("contradictions", {})):
             response = await self.tool(tool, arguments)
             self.assertFalse(response.is_error, (tool, response))
         found = json.loads((await self.tool("search", {"query": "alphaword"})).content[0].text)
@@ -386,6 +387,7 @@ class PublishedIndex(unittest.IsolatedAsyncioTestCase):
         self.start()
         tools = {t.name for t in (await self._list()).tools}
         self.assertNotIn("record_learning", tools)
+        self.assertNotIn("propose_correction", tools)
 
     async def _list(self):
         client = create_mcp_http_client(headers={"Authorization": "Bearer " + TOKEN})

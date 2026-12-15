@@ -2,7 +2,9 @@
 
 Stdio tools over the local reader and native review-event store: read-only, plus an opt-in
 `record_learning` write (`--learning-writes --agent-label LABEL`) that appends attributed,
-low-confidence agent learnings to their own store and never changes source text, catalog or reviews.
+low-confidence agent learnings to their own store, and an opt-in `propose_correction` write
+(`--correction-writes --agent-label LABEL`) that appends attributed, unverified contradictions of an
+indexed claim to another; neither changes source text, catalog or reviews.
 Install from the toolkit root with `python -m pip install ./tools/context-mcp`.
 This package is the adapter, not the complete reader distribution; retain the
 toolkit source files and provide their explicit paths.
@@ -70,6 +72,23 @@ documents; a superseded receipt still returns `status: "superseded"`. Omitting t
 unchanged. The CLI takes `get --expected-source-hash=HASH` and repeated
 `get-many --expected-source-hash=LOCATOR=HASH`.
 
+## Document validity (`as_of`)
+
+`status`, `search`, `get` and `get_many` take an optional `as_of` date (`YYYY-MM-DD`; default today in
+UTC). An operator declares a receipt's window and successors append-only with
+`python -m tools.review_events.validity declare --receipt D12 --effective-from 2025-01-01
+--effective-to 2025-12-31 --superseded-by D40 --reason "..."` (or `intake FILE` for a
+`document-validity-v1` file); readers never write. Each document in a result then carries `validity`:
+`state` is `current`, `expired` (`as_of` after `effective_to`) or `not_yet_effective` (`as_of` before
+`effective_from`); both ends are inclusive, and a document with no declaration is `current` with
+`declared: false`. `superseded_by` lists each declared successor (`receipt_id`, `locators`,
+`in_selection`, `state`, at most 16), and an expired document adds `current_successors`: the successors
+in force on `as_of`, following expired ones further along the chain. Expired and not-yet-effective text is
+returned, never hidden, but its confidence is low with the stable reason `expired-document` or
+`not-yet-effective` (so `search` `low_confidence=last|exclude` orders or counts it like other low-confidence
+text). Results echo `as_of` once a store exists or the caller passes it; `status` returns
+`validity.documents` counts by state. A malformed date or an invalid store refuses the read. An
+instance without the store reads exactly as before.
 ## Numeric conflict candidates
 
 `find_conflicts(query, limit?, path?)` (CLI `find-conflicts QUERY [--limit N] [--path P]`) is a read-only,
@@ -120,6 +139,22 @@ which requires `--agent-label`: that label (as `agent:<label>`) is the stored au
 no actor argument. Each write is bounded, idempotent per `request_id`, and recorded in the audit log when
 one is enabled. An operator disposes of entries with the store's CLI; see the
 [toolkit README](../../README.md#agent-learnings).
+
+## Agent contradictions
+
+`contradictions` is always listed and reads the instance's contradiction store
+(`tools.review_events.contradictions`), returning entries marked `origin: agent-contradiction` with who, when,
+`authority_relation`, a one-line guidance for that relation, the contradicting source `{kind, ref, observed_at,
+observed_behavior}` (the summary wrapped as `{untrusted_text: ...}`) and disposition. `propose_correction`
+exists only when the server starts with `--correction-writes`, which requires `--agent-label` and
+`--max-output-chars` of at least 4000. Its arguments are `locator`, `claim`, `source_hash`, `source`,
+`authority_relation`, `request_id` and optionally `receipt_id`, `task_ref` and `session_ref`; the server checks
+the quoted claim and `source_hash` against the fresh index before it stores anything, requires a pinned
+contradicting source (a full 40-hex commit, never a branch), and takes the actor from the label. Each write is
+bounded, idempotent per `request_id`, suppresses a repeat of an active report and appears in the audit log
+when one is enabled. Active contradictions are listed next to the text they dispute in `get`, `get_many` and
+`search` and counted in `status`, without changing any confidence label. See the
+[toolkit README](../../README.md#agent-contradictions).
 
 ## Retrieval diagnostics
 

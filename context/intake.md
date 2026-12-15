@@ -104,11 +104,15 @@ named stage. The ledger is operational recovery state, never corpus authority.
   and resumes staged reviews without a new model call. Run `cohort publish` afterwards.
   Every indexed document carries a `confidence` label (`normal`, or `low` with reasons
   `noted-issues`, `reviewer-deferred`, `embedded-instructions`, `sparse-record`, `inline-data-reduced`, `converted-format`, `machine-ocr`, `agent-generated`, `incomplete-rendition`,
-  `open-correction`); retrieval shows it, never hides the text. When a newer document,
+  `open-correction`, `expired-document`, `not-yet-effective`); retrieval shows it, never hides the text. When a newer document,
   meeting transcript or answered question contradicts or settles a claim, record it with
   `python -m tools.review_events.corrections record|resolve` or `intake FILE` (a
   `claim-corrections-v1` JSON file beside the newer document); an open correct/dispute marks
-  the text containing the quoted claim `open-correction` at read time, without a rebuild. An upload can declare
+  the text containing the quoted claim `open-correction` at read time, without a rebuild. When a
+  document states that an edition is in force only for a period, or names its successor, declare
+  it with `python -m tools.review_events.validity declare|clear|intake FILE` (`document-validity-v1`):
+  reads with an `as_of` date (default today) then mark an expired or not-yet-effective edition low
+  confidence and list its successors, again without a rebuild. An upload can declare
   agent-written content with `submit-file --agent-generator NAME [--agent-generated-on DATE]
   [--agent-source-commit SHA]` (a version 2 descriptor). The v2 advisory
   `unverifiable_references` list (claims depending on material the document

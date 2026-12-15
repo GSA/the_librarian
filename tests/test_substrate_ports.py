@@ -1,4 +1,4 @@
-"""The substrate ports are declared as typed Protocols; only ``Backup`` has a backend yet (Kata abte)."""
+"""The substrate ports are declared as typed Protocols; ``Backup`` (Kata abte) and ``DocumentStore`` (Kata 54rw) have backends."""
 import dataclasses
 import inspect
 import unittest
@@ -24,8 +24,8 @@ class DeclaredPorts(unittest.TestCase):
             with self.subTest(port=name):
                 self.assertFalse(isinstance(object(), getattr(ports, name)))
 
-    def test_only_backup_and_retriever_have_a_registered_backend(self):
-        self.assertEqual(registry.BACKENDS, {"backup": {"local"}, "retriever": {"local"}})
+    def test_only_the_backup_document_store_and_retriever_ports_have_registered_backends(self):
+        self.assertEqual(registry.BACKENDS, {"backup": {"local"}, "document_store": {"local"}, "retriever": {"local"}})
 
 
 class ValueTypes(unittest.TestCase):

@@ -827,7 +827,8 @@ def receipt_number(path):
     return int(found.group(1)) if found else -1
 
 
-def lexical_search(connection, query, limit, path, *, root=None, low_confidence="include", versions=None):
+def lexical_search(connection, query, limit, path, *, root=None, low_confidence="include", versions=None,
+                   as_of=None):
     """The lexical (FTS5 BM25) lane: ranked section hits with their raw scores, before any envelope.
 
     Every filter is applied in SQL before ``LIMIT``: ``path`` (one selected document), ``versions``
@@ -835,7 +836,10 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     hits in rank order, ``last`` ranks them after every normal hit, ``exclude`` leaves them out and counts
     them). Returns ``hits`` (the discovery records), parallel ``scores`` (raw ``bm25``, lower is better) and
     ``versions`` (each hit's document source hash), plus the confidence block, the mode used, the excluded
-    count (``exclude`` only) and ``filtered`` (set when exclusion emptied the result)."""
+    count (``exclude`` only) and ``filtered`` (set when exclusion emptied the result). ``as_of``
+    (YYYY-MM-DD, default today UTC) evaluates declared document validity windows: an expired or
+    not-yet-effective document is a low-confidence hit carrying its ``validity``; the result's ``as_of``
+    is echoed when reads carry validity."""
     if not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
     if low_confidence not in LOW_CONFIDENCE:
@@ -851,10 +855,14 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     # Sections carrying an open claim correction are low confidence at read time, like low documents.
     from tools.context_index import corrections
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))
+    from tools.context_index import contradictions
+    disputed = contradictions.sections(connection, contradictions.place(connection, contradictions.load(root)))
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)
-    changed = json.dumps(sorted(flagged.documents))
+    from tools.context_index import validity as document_validity
+    validity = document_validity.read(connection, root, as_of)
+    changed = json.dumps(sorted({*flagged.documents, *validity.not_current_paths()}))
     low = ("(c.level='low' OR s.id IN (SELECT value FROM json_each(?)) "
            "OR s.path IN (SELECT value FROM json_each(?)))")
     order = " ORDER BY " + (low + "," if low_confidence == "last" else "")
@@ -871,8 +879,11 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
             "role": row["role"], "line_start": row["line_start"], "line_end": row["line_end"],
             "excerpt": row["excerpt"][:600], "caveat": DISCOVERY,
         }
-        label = flagged.apply(row["path"], json.loads(row["confidence"]))
+        label = validity.apply(row["path"], flagged.apply(row["path"], json.loads(row["confidence"])))
         labels.append(corrections.flag_hit(hit, label, placed.get(row["id"])))
+        if validity.shown():
+            hit["validity"] = validity.view(row["path"])
+        contradictions.flag_hit(hit, disputed.get(row["id"]))
         origin = confidence.origin_label(label)
         if origin is not None:
             hit["origin"] = origin
@@ -892,7 +903,8 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
                 hit["line_basis"] = "extraction-json; source_location identifies original line or XML element"
     result = {"hits": hits, "scores": [row["raw_score"] for row in rows],
               "versions": [row["source_hash"] for row in rows], "low_confidence": low_confidence,
-              "confidence": confidence.summary(labels), "excluded": None, "filtered": None}
+              "confidence": confidence.summary(labels), "excluded": None, "filtered": None,
+              "as_of": validity.as_of.isoformat() if validity.shown() else None}
     if low_confidence == "exclude":
         result["excluded"] = _passages(connection.execute(
             "SELECT s.path,s.kind,s.line_start,s.line_end " + matching + " AND " + low,
@@ -906,7 +918,7 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     return result
 
 
-def search(connection, query, limit, path, *, root=None, low_confidence="include"):
+def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None):
     """The ``search`` command's JSON result, served by the ``Retriever`` port's local backend (Kata qmpw).
 
     ``low_confidence`` keeps low-confidence hits in rank order (``include``), ranks them after every
@@ -914,7 +926,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     ``IndexError_``. An empty result that exclusion did not cause carries the lexical absence report."""
     from tools.substrate.errors import RetrieverFailure
     from tools.substrate.local_retriever import LocalRetriever
-    retriever = LocalRetriever(connection, root=root)
+    retriever = LocalRetriever(connection, root=root, as_of=as_of)
     filters = {"path": path, "confidence": low_confidence}
     try:
         found = retriever.search(query, limit=limit, filters=filters)
@@ -929,6 +941,8 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     result = envelope(root=root, command="search", query=query, discovery_only=True, caveat=DISCOVERY,
                       hits=[hit.record for hit in found.hits], low_confidence=found.mode,
                       confidence=found.confidence)
+    if found.as_of is not None:
+        result["as_of"] = found.as_of
     if found.mode == "exclude":
         result["low_confidence_excluded"] = found.excluded
     if found.filtered is not None:
