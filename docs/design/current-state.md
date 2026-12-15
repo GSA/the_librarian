@@ -1428,6 +1428,22 @@ restated here.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
 
+### Authority-store descriptor table (Kata dv2n)
+
+- **One table.** `tools/stores.py` lists each authority store once (`AUTHORITY`, a tuple of `Store` rows): name,
+  module, schema module and snapshot file, the `status` count key, `optional`, `init_by_default`, and how its
+  snapshots verify. `tools.backups --store` choices, the local backup backend, `tools.instance_backup` (store
+  entries and application ids), `tools.store_audit`, `tools.initialize` and `tools.schemas.export_schemas` read it.
+  The intake ledger and the derived index are not authority stores and stay where they were. A new authority store
+  is one row plus its module.
+- **Init split.** `init_by_default` is explicit: the catalog, review events, agent learnings and agent
+  contradictions are created by `tools.initialize`; claim corrections and document validity appear on first use.
+- **No behavior change.** The audit still reports a store whose location is unusable instead of skipping it, and
+  an audit error stays distinct from an absent store. Evidence: `tests/test_stores.py`, `tests/test_store_audit.py`,
+  `tests/test_backups.py`, `tests/test_instance_backup.py`, `tests/test_substrate_local_backup.py`,
+  `tests/test_authority_store_upgrade_paths.py`. `tools/stores.py` is in `release-files.json` and the MCP
+  `TOOLKIT_FILES` because `tools/backups.py` imports it.
+
 ### DocumentStore port and the local backend (Kata 54rw; umbrella 5zyd)
 
 - **Port.** `DocumentStore` (`tools/substrate/ports.py`): `put(bytes, expected_sha256, provenance) -> Version`,

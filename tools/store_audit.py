@@ -22,7 +22,7 @@ import sqlite3
 import sys
 import time
 
-from tools import backups as snapshots
+from tools import backups as snapshots, stores as registry
 
 
 def _run(name, check):
@@ -50,92 +50,33 @@ def _newest(backups, verify):
     return {"backup": {"snapshot": Path(newest.snapshot).name, "revision": state["revision"]}}
 
 
+def _check(store, root, backups):
+    """The check of one authority store: replay it (the stores' reads trust receipts unless ``audit``), then verify its newest backup."""
+    module = store.load()
+    state = module.status(root, audit=True) if store.audited else module.status(root)
+    result = {"revision": state["revision"], store.count: state[store.count], "state_token": state["state_token"]}
+    if backups:
+        result.update(_newest(module.locations(root)[2], store.verify(root)))
+    return result
+
+
 def audit(root, *, backups=True):
     """The report for the instance at ``root``: one entry per store, ``ok`` only if all verified."""
-    from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import contradictions, corrections, event_store as events, learnings, validity
-
-    def catalog_check():
-        state = catalog.status(root, audit=True)
-        result = {"revision": state["revision"], "records": state["records"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(catalog.locations(root)[2], catalog.verify_backup))
-        return result
-
-    def events_check():
-        state = events.status(root, audit=True)
-        result = {"revision": state["revision"], "events": state["events"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(events.locations(root)[2], lambda path: events.verified_snapshot(path, root)))
-        return result
-
-    def corrections_check():
-        # corrections.read replays the whole store on every call; there is no receipt to bypass.
-        state = corrections.status(root)
-        result = {"revision": state["revision"], "records": state["records"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(corrections.locations(root)[2], corrections.verified_snapshot))
-        return result
-
-    def learnings_check():
-        # learnings.read replays the whole store on every call; there is no receipt to bypass.
-        state = learnings.status(root)
-        result = {"revision": state["revision"], "entries": state["entries"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(learnings.locations(root)[2], learnings.verified_snapshot))
-        return result
-
-    def validity_check():
-        # validity.read replays the whole store on every call; there is no receipt to bypass.
-        state = validity.status(root)
-        result = {"revision": state["revision"], "records": state["records"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(validity.locations(root)[2], validity.verified_snapshot))
-        return result
-
-    def contradictions_check():
-        # contradictions.read replays the whole store on every call; there is no receipt to bypass.
-        state = contradictions.status(root)
-        result = {"revision": state["revision"], "entries": state["entries"], "state_token": state["state_token"]}
-        if backups:
-            result.update(_newest(contradictions.locations(root)[2], contradictions.verified_snapshot))
-        return result
 
     def ledger_check():
         result = ledger.audit(root)
         return {"requests": result["requests"]}
 
-    stores = [_run("catalog", catalog_check), _run("review-events", events_check)]
-    try:
-        initialized = corrections.locations(root)[1].exists()
-    except Exception:
-        initialized = True  # an unusable location is itself a failure to report, not a store to skip
-    if initialized:
-        stores.append(_run("claim-corrections", corrections_check))
-    try:
-        learned = learnings.locations(root)[1].exists()
-    except Exception:
-        learned = True
-    if learned:
-        stores.append(_run("agent-learnings", learnings_check))
-    try:
-        declared = validity.locations(root)[1].exists()
-    except Exception:
-        declared = True
-    if declared:
-        stores.append(_run("document-validity", validity_check))
-    try:
-        disputed = contradictions.locations(root)[1].exists()
-    except Exception:
-        disputed = True
-    if disputed:
-        stores.append(_run("agent-contradictions", contradictions_check))
-    try:
-        present = ledger.locations(root)[2].exists()
-    except Exception:
-        present = True
-    if present:
+    def present(exists):
+        try:
+            return exists()
+        except Exception:
+            return True  # an unusable location is itself a failure to report, not a store to skip
+
+    stores = [_run(store.name, lambda store=store: _check(store, root, backups))
+              for store in registry.AUTHORITY if not store.optional or present(lambda: store.exists(root))]
+    if present(lambda: ledger.locations(root)[2].exists()):
         stores.append(_run("intake-ledger", ledger_check))
     return {"command": "store-audit", "finished_at": datetime.now(timezone.utc).isoformat(),
             "ok": all(entry["ok"] for entry in stores), "stores": stores,
