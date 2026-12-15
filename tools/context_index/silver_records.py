@@ -1,0 +1,118 @@
+"""Pure parsers for the Silver projection (Kata fqr3): structured Collector records and process statements.
+
+Nothing here touches a database or a file. Every function takes text already read from a qualified,
+selected document and returns plain values, so the rules are testable on their own and never model-driven:
+
+* ``structured`` reads one retained JSON record (a Jira ``normalized-ticket``, a ServiceNow ``incident`` /
+  ``problem`` / ``change_request`` record, a CMDB ``cmdb_ci`` item or ``cmdb_rel_ci`` relationship) and
+  returns ``(kind, fields)``, or ``None`` for anything else. A field the record lacks stays empty; a value is
+  never guessed.
+* ``statement`` reads one line of prose. Only an explicit, labelled statement (``Process:``, ``Actor:``,
+  ``Governed by:`` and so on) produces a business-process or domain fact; free text produces nothing, so
+  every process node and edge is the literal content of a cited line.
+"""
+import hashlib
+import json
+import re
+
+WORK_TABLES = ("incident", "problem", "change_request")
+PROCESS_LABELS = {"process": "process", "workflow": "workflow", "capability": "capability"}
+ENTITY_LABELS = {"actor": "actor", "role": "role", "feed": "external_feed", "external feed": "external_feed",
+                 "system": "system"}
+RULE_LABELS = ("rule", "governed by")
+LINKS = ("depends on", "uses ci")
+LABELS = (*PROCESS_LABELS, *ENTITY_LABELS, *RULE_LABELS, *LINKS)
+NAME_LIMIT = 200
+_STATEMENT = re.compile(
+    r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(" + "|".join(
+        re.escape(label) for label in sorted(LABELS, key=len, reverse=True))
+    + r")(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(\S.*?)\s*$", re.I)
+
+
+def identifier(prefix, *parts):
+    """A stable node ID: the prefix and the first 16 hex digits of the hash of the parts."""
+    return prefix + "-" + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def normal(value):
+    """The comparison form of a name: whitespace collapsed, case folded."""
+    return " ".join(str(value).split()).casefold()
+
+
+def text_of(value):
+    """A record value as text; a reference object ``{"value": ..., "display_value": ...}`` reads as its value."""
+    if isinstance(value, dict):
+        value = value.get("value", value.get("display_value"))
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return str(value).strip()
+
+
+def structured(text):
+    """``(kind, fields)`` for a retained structured record's text, else ``None``.
+
+    Kinds: ``work_item`` (``system``, ``type``, ``ref``, ``title``, ``status``, ``updated``, ``body``, ``ci_ref``),
+    ``cmdb_item`` (``sys_id``, ``name``, ``sys_class_name``, ``operational_status``) and
+    ``cmdb_relationship`` (``sys_id``, ``type``, ``parent``, ``child``).
+    """
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("fields"), dict) and isinstance(value.get("table"), str) and value.get("sys_id"):
+        fields, table = value["fields"], value["table"]
+        sys_id = text_of(value["sys_id"])
+        if table in WORK_TABLES:
+            return "work_item", {
+                "system": "servicenow", "type": table, "ref": text_of(value.get("number")) or sys_id,
+                "title": text_of(fields.get("short_description")), "status": text_of(fields.get("state")),
+                "updated": text_of(fields.get("sys_updated_on")) or text_of(value.get("upstream_version")),
+                "body": text_of(fields.get("description")), "ci_ref": text_of(fields.get("cmdb_ci")),
+                "anchor": '"sys_id"'}
+        if table == "cmdb_rel_ci":
+            return "cmdb_relationship", {
+                "sys_id": sys_id, "type": text_of(fields.get("type")), "parent": text_of(fields.get("parent")),
+                "child": text_of(fields.get("child")), "anchor": '"sys_id"'}
+        if table.startswith("cmdb_ci"):
+            return "cmdb_item", {
+                "sys_id": sys_id, "name": text_of(fields.get("name")),
+                "sys_class_name": text_of(fields.get("sys_class_name")) or table,
+                "operational_status": text_of(fields.get("operational_status")), "anchor": '"sys_id"'}
+        return None
+    if all(isinstance(value.get(key), str) and value[key].strip() for key in ("key", "summary", "status")):
+        return "work_item", {
+            "system": "jira", "type": "jira_issue", "ref": value["key"].strip(), "title": value["summary"].strip(),
+            "status": value["status"].strip(), "updated": text_of(value.get("updated")),
+            "body": text_of(value.get("description")), "ci_ref": "", "anchor": '"key"'}
+    return None
+
+
+def statement(line):
+    """``(label, value)`` for a labelled process or domain statement line, else ``None``.
+
+    The label is lower case; the value has surrounding emphasis and a trailing period removed. A value
+    longer than ``NAME_LIMIT`` characters is not a name and produces nothing.
+    """
+    found = _STATEMENT.match(line.rstrip("\r\n"))
+    if found is None:
+        return None
+    value = re.sub(r"^(?:\*\*|__)+|(?:\*\*|__)+$", "", found[2]).strip().rstrip(".").strip()
+    if not value or len(value) > NAME_LIMIT:
+        return None
+    return found[1].casefold(), value
+
+
+def relation_edge(relation_type):
+    """``"depends_on"`` and which way for a CMDB relationship type, or ``None`` when it is not a dependency.
+
+    ``Depends on::Used by`` reads parent depends on child; ``Used by::Depends on`` reads child depends on
+    parent. Other types stay relationships without an ontology edge.
+    """
+    head = normal(relation_type.partition("::")[0])
+    if head == "depends on":
+        return "parent-to-child"
+    if head == "used by":
+        return "child-to-parent"
+    return None

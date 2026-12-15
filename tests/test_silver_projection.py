@@ -1,0 +1,374 @@
+"""Freshness-bound Silver projection (Kata fqr3). Every value is synthetic."""
+import contextlib
+import json
+import sqlite3
+import unittest
+
+from tests import evidence_fixtures as fx
+from tests.test_intake_evidence import EvidenceCase, INDEX, MANIFEST
+from tools.context_index import context_index as index, silver, silver_records as records
+from tools.context_index.context_index import IndexError_
+from tools.review_events import corrections, learnings
+
+PROCESS_DOC = """# Invoice reissue
+
+Process: Invoice reissue
+Actor: Billing clerk
+System: invoice-service
+Governed by: Retention policy section 4
+Depends on: Payment settlement
+Uses CI: invoice-service
+
+Free text mentioning Payment settlement without a label creates nothing.
+
+Process: Payment settlement
+External feed: Bank statement file
+"""
+
+
+def work_events():
+    return [
+        fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z"),
+        fx.servicenow_event(2, 2, "incident", "inc0001",
+                            {"number": "INC0010001", "short_description": "Invoice export fails nightly",
+                             "state": "2", "cmdb_ci": "ci0001"}, "2027-01-06T09:00:00Z"),
+        *fx.cmdb_events(),
+        fx.servicenow_event(12, 42, "cmdb_ci", "ci0002",
+                            {"name": "payment-gateway", "sys_class_name": "cmdb_ci_appl",
+                             "operational_status": "1"}, "2027-01-10T08:10:00Z"),
+    ]
+
+
+class RecordTests(unittest.TestCase):
+    def test_structured_records_read_their_own_fields(self):
+        ticket = fx.ticket("EX-1", "Open", "Title", "Body", "2027-01-01T00:00:00Z").decode()
+        self.assertEqual(records.structured(ticket)[0], "work_item")
+        self.assertEqual(records.structured(ticket)[1]["ref"], "EX-1")
+        self.assertIsNone(records.structured("# not json"))
+        self.assertIsNone(records.structured('{"unrelated": 1}'))
+        self.assertIsNone(records.structured("[1]"))
+
+    def test_only_labelled_lines_are_statements(self):
+        self.assertEqual(records.statement("- **Process**: Order intake."), ("process", "Order intake"))
+        self.assertEqual(records.statement("Governed by: Policy 7"), ("governed by", "Policy 7"))
+        self.assertIsNone(records.statement("The process is described elsewhere"))
+        self.assertIsNone(records.statement("Actor: " + "x" * 300))
+
+    def test_dependency_direction(self):
+        self.assertEqual(records.relation_edge("Depends on::Used by"), "parent-to-child")
+        self.assertEqual(records.relation_edge("Used by::Depends on"), "child-to-parent")
+        self.assertIsNone(records.relation_edge("Runs on::Runs"))
+
+
+class SilverCase(EvidenceCase):
+    def setUp(self):
+        super().setUp()
+        self.silver = silver.location(self.root / INDEX)
+
+    def project(self, events=None, prose=None):
+        self.stage(events if events is not None else work_events())
+        self.qualify()
+        return self.build_silver()
+
+    def build_silver(self):
+        manifest = self.root / MANIFEST
+        config, checksum = index.load_manifest(manifest, self.root)
+        return silver.build(self.root, manifest, self.root / INDEX, config, checksum)
+
+    @contextlib.contextmanager
+    def reading(self):
+        manifest = self.root / MANIFEST
+        config, checksum = index.load_manifest(manifest, self.root)
+        with silver.open_projection(self.root, manifest, self.root / INDEX, config, checksum) as (_, target):
+            yield target
+
+    def rows(self, sql, *args):
+        with contextlib.closing(sqlite3.connect(self.silver)) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def dump(self):
+        with contextlib.closing(sqlite3.connect(self.silver)) as db:
+            return "\n".join(db.iterdump())
+
+
+class ProjectionTests(SilverCase):
+    def test_work_items_and_cmdb_are_normalized_with_evidence(self):
+        result = self.project()
+        self.assertEqual((result["work_items"], result["cmdb_items"], result["cmdb_relationships"]), (2, 2, 1))
+        items = {row["ref"]: row for row in self.rows("SELECT * FROM work_items")}
+        self.assertEqual(items["EX-101"]["status"], "Open")
+        self.assertEqual(items["INC0010001"]["system"], "servicenow")
+        self.assertEqual(items["EX-101"]["scan_completeness"], "complete")
+        self.assertEqual(items["EX-101"]["upstream_effective_at"], "2027-01-05T09:00:00Z")
+        cmdb = {row["name"]: row for row in self.rows("SELECT * FROM cmdb_items")}
+        self.assertEqual(cmdb["invoice-service"]["sys_class_name"], "cmdb_ci_appl")
+        relationship = self.rows("SELECT * FROM cmdb_relationships")[0]
+        self.assertEqual((relationship["parent_item_id"], relationship["child_item_id"]),
+                         (cmdb["invoice-service"]["id"], cmdb["payment-gateway"]["id"]))
+        for table in ("work_items", "cmdb_items", "cmdb_relationships"):
+            for row in self.rows(f"SELECT * FROM {table}"):
+                self.assertRegex(row["locator"], r"^.+/extraction\.json#line-\d+$")
+                self.assertEqual(json.loads(row["confidence"])["level"], "normal")
+                self.assertTrue(self.rows("SELECT 1 FROM evidence WHERE owner_id=? AND locator=?",
+                                          row["id"], row["locator"]))
+
+    def test_typed_edges_are_cited_to_locators_the_index_holds(self):
+        self.project()
+        edges = {(r["edge_type"], r["from_id"], r["to_id"]): r for r in self.rows("SELECT * FROM ontology_edges")}
+        types = sorted({key[0] for key in edges})
+        self.assertEqual(types, ["depends_on", "references_ci"])
+        with contextlib.closing(index.readonly(self.root / INDEX)) as db:
+            for row in edges.values():
+                self.assertIsNotNone(db.execute("SELECT 1 FROM aliases WHERE locator=?", (row["locator"],)).fetchone())
+        service = next(r for r in self.rows("SELECT * FROM cmdb_items") if r["name"] == "invoice-service")
+        gateway = next(r for r in self.rows("SELECT * FROM cmdb_items") if r["name"] == "payment-gateway")
+        self.assertIn(("depends_on", service["id"], gateway["id"]), edges)
+        incident = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "INC0010001")
+        self.assertIn(("references_ci", incident["id"], service["id"]), edges)
+
+    def test_an_unmatched_ci_reference_is_never_guessed(self):
+        events = work_events()
+        events[1] = fx.servicenow_event(2, 2, "incident", "inc0001",
+                                        {"number": "INC0010001", "short_description": "x", "state": "2",
+                                         "cmdb_ci": "nowhere"}, "2027-01-06T09:00:00Z")
+        result = self.project(events)
+        self.assertEqual(result["unresolved_references"], 1)
+        self.assertEqual([r for r in self.rows("SELECT * FROM ontology_edges") if r["edge_type"] == "references_ci"], [])
+
+    def test_a_partial_scan_propagates_low_confidence_to_the_row_and_its_edge(self):
+        events = work_events()
+        events[1] = fx.servicenow_event(2, 2, "incident", "inc0001",
+                                        {"number": "INC0010001", "short_description": "Invoice export fails",
+                                         "state": "2", "cmdb_ci": "ci0001"}, "2027-01-06T09:00:00Z", complete=False)
+        self.project(events)
+        row = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "INC0010001")
+        label = json.loads(row["confidence"])
+        self.assertEqual((label["level"], [r["code"] for r in label["reasons"]]), ("low", ["partial-scan"]))
+        self.assertEqual(row["scan_completeness"], "partial")
+        edge = next(r for r in self.rows("SELECT * FROM ontology_edges") if r["edge_type"] == "references_ci")
+        self.assertEqual(json.loads(edge["confidence"])["level"], "low")
+
+    def test_a_newer_revision_replaces_the_older_one_and_keeps_history(self):
+        self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z")])
+        self.qualify()
+        first = self.selected()[0]["receipt_id"]
+        self.stage([fx.jira_event(2, 5, "EX-101", "Done", "2027-01-08T09:00:00Z", correction_of=1)])
+        self.qualify()
+        self.build_silver()
+        items = self.rows("SELECT * FROM work_items")
+        self.assertEqual([(r["ref"], r["status"]) for r in items], [("EX-101", "Done")])
+        history = {r["receipt_id"]: r for r in self.rows("SELECT * FROM work_item_revisions")}
+        self.assertEqual(history[first]["state"], "superseded")
+        self.assertEqual(history[items[0]["receipt_id"]]["state"], "current")
+        self.assertEqual(history[first]["superseded_by_receipt"], items[0]["receipt_id"])
+        self.assertEqual([r["edge_type"] for r in self.rows("SELECT * FROM ontology_edges")], ["supersedes"])
+
+
+def process_event(seq=20, number=70, doc=PROCESS_DOC):
+    return fx.servicenow_event(seq, number, "kb_knowledge", "kb0100",
+                               {"number": "KB0000100", "short_description": "Invoice reissue process",
+                                "workflow_state": "published"}, "2027-01-12T09:00:00Z", markdown=doc)
+
+
+class OntologyTests(SilverCase):
+    def project_process(self):
+        return self.project([*work_events(), process_event()])
+
+    def by_name(self, table):
+        return {r["name"]: r for r in self.rows(f"SELECT * FROM {table}")}
+
+    def edge_names(self):
+        names = {}
+        for row in self.rows("SELECT * FROM ontology_edges"):
+            names.setdefault(row["edge_type"], []).append(row)
+        return names
+
+    def test_labelled_statements_become_cited_processes_entities_and_edges(self):
+        result = self.project_process()
+        processes, entities = self.by_name("business_processes"), self.by_name("domain_entities")
+        self.assertEqual(sorted(processes), ["Invoice reissue", "Payment settlement"])
+        self.assertEqual({n: e["kind"] for n, e in entities.items()},
+                         {"Billing clerk": "actor", "invoice-service": "system",
+                          "Retention policy section 4": "rule", "Bank statement file": "external_feed"})
+        edges = self.edge_names()
+        reissue, settlement = processes["Invoice reissue"]["id"], processes["Payment settlement"]["id"]
+        self.assertEqual({(e["from_id"], e["to_id"]) for e in edges["governed_by"]},
+                         {(reissue, entities["Retention policy section 4"]["id"])})
+        self.assertEqual({e["from_id"] for e in edges["participates_in"]},
+                         {entities["Billing clerk"]["id"], entities["invoice-service"]["id"],
+                          entities["Bank statement file"]["id"]})
+        self.assertIn((reissue, settlement), {(e["from_id"], e["to_id"]) for e in edges["depends_on"]})
+        cmdb = {r["name"]: r["id"] for r in self.rows("SELECT * FROM cmdb_items")}
+        self.assertIn((reissue, cmdb["invoice-service"]),
+                      {(e["from_id"], e["to_id"]) for e in edges["references_ci"]})
+        # Every node and edge cites a line of the selected document that really holds its statement.
+        cited_records = {r["locator"] for t in ("work_items", "cmdb_relationships") for r in self.rows(f"SELECT * FROM {t}")}
+        with contextlib.closing(index.readonly(self.root / INDEX)) as db:
+            for table in ("business_processes", "domain_entities", "ontology_edges"):
+                for row in self.rows(f"SELECT * FROM {table}"):
+                    section = db.execute("SELECT s.text FROM aliases a JOIN sections s ON s.id=a.section_id "
+                                         "WHERE a.locator=?", (row["locator"],)).fetchone()
+                    self.assertIsNotNone(section)
+                    record = json.loads(section["text"].strip().rstrip(","))  # the cited extraction line
+                    # An edge between structured records cites the record's own JSON line instead.
+                    self.assertTrue(records.statement(record["text"]) or row["locator"] in cited_records,
+                                    row["locator"])
+        self.assertEqual(result["unresolved_references"], 0)
+
+    def test_unlabelled_prose_creates_nothing(self):
+        self.project([*work_events(), process_event(doc="# Notes\n\nThe invoice process uses a billing clerk.\n")])
+        self.assertEqual(self.rows("SELECT * FROM business_processes"), [])
+        self.assertEqual(self.rows("SELECT * FROM domain_entities"), [])
+
+    def test_an_unresolved_dependency_is_counted_not_invented(self):
+        result = self.project([*work_events(), process_event(doc="Process: Order intake\nDepends on: Nothing known\n")])
+        self.assertEqual(result["unresolved_references"], 1)
+        self.assertEqual(self.rows("SELECT * FROM ontology_edges WHERE edge_type='depends_on'")
+                         and [r for r in self.rows("SELECT * FROM ontology_edges") if r["to_id"].startswith("bp-")], [])
+
+    def test_an_open_correction_on_a_statement_marks_that_node_and_its_edge(self):
+        self.project_process()
+        corrections.initialize(self.root)
+        actor = self.by_name("domain_entities")["Billing clerk"]
+        state = corrections.status(self.root)["state_token"]
+        corrections.append(self.root, [{
+            "kind": "dispute", "locator": actor["locator"], "claim": "Actor: Billing clerk",
+            "summary": "Billing clerks no longer reissue invoices.",
+            "source": {"type": "question", "question": "Who reissues?", "answer": "Finance operations.",
+                       "answered_by": "owner", "answered_on": "2024-05-01"}}], "tester", "req-c2", state)
+        self.build_silver()
+        actor = self.by_name("domain_entities")["Billing clerk"]
+        self.assertEqual(actor["correction_status"], "open")
+        self.assertEqual(json.loads(actor["confidence"])["level"], "low")
+        edge = next(e for e in self.rows("SELECT * FROM ontology_edges") if e["from_id"] == actor["id"])
+        self.assertEqual(edge["correction_status"], "open")
+        others = [e for e in self.rows("SELECT * FROM ontology_edges") if e["from_id"] != actor["id"]]
+        self.assertTrue(others and all(e["correction_status"] == "none" for e in others))
+
+    def test_only_accepted_learnings_with_indexed_citations_add_low_confidence_facts(self):
+        self.project_process()
+        reissue = self.by_name("business_processes")["Invoice reissue"]
+        learnings.initialize(self.root)
+        cite = {"type": "corpus", "locator": reissue["locator"], "receipt_id": None, "ref": None}
+        drafts = [{"kind": "finding", "summary": "Actor: Finance supervisor", "detail": None, "basis": "observed",
+                   "scope": "Invoice reissue", "citations": [cite], "tags": [], "task_ref": None, "session_ref": None},
+                  {"kind": "finding", "summary": "Actor: Unreviewed person", "detail": None, "basis": "observed",
+                   "scope": "Invoice reissue", "citations": [cite], "tags": [], "task_ref": None, "session_ref": None}]
+        learnings.append(self.root, drafts, "agent", "req-l1", learnings.read(self.root).state["state_token"])
+        first = learnings.read(self.root).learnings[0]["learning_id"]
+        learnings.append(self.root, [{"learning_id": first, "disposition": "accepted", "reason": "Confirmed.",
+                                      "superseded_by": None}], "operator", "req-l2",
+                         learnings.read(self.root).state["state_token"])
+        self.build_silver()
+        entities = self.by_name("domain_entities")
+        self.assertNotIn("Unreviewed person", entities)
+        supervisor = entities["Finance supervisor"]
+        label = json.loads(supervisor["confidence"])
+        self.assertEqual((label["level"], [r["code"] for r in label["reasons"]]), ("low", ["agent-generated"]))
+        edge = next(e for e in self.rows("SELECT * FROM ontology_edges") if e["from_id"] == supervisor["id"])
+        self.assertEqual((edge["edge_type"], edge["to_id"]), ("participates_in", reissue["id"]))
+
+    def test_the_cli_status_and_query_read_the_fresh_projection(self):
+        import io
+        from unittest import mock
+        self.project_process()
+        out = io.StringIO()
+        common = ["--root", str(self.root), "--manifest", str(self.root / MANIFEST)]
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(silver.main([*common, "query", "--table", "business_processes", "--text", "settlement"]), 0)
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["matching"], result["rows"][0]["name"]), (1, "Payment settlement"))
+        self.assertEqual(result["rows"][0]["edges"][0]["edge_type"], "depends_on")
+        self.assertIn("never an authority", result["notice"])
+
+
+class SelectionBoundaryTests(SilverCase):
+    def test_a_receipt_outside_the_selection_contributes_nothing(self):
+        self.stage(work_events())
+        self.ingest()  # registered and extracted, never reviewed or selected
+        self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z")])
+        self.qualify()
+        self.stage(work_events()[1:])
+        self.ingest()
+        self.build_silver()
+        self.assertEqual([r["ref"] for r in self.rows("SELECT ref FROM work_items")], ["EX-101"])
+        self.assertEqual(self.rows("SELECT * FROM cmdb_items"), [])
+
+
+class FreshnessTests(SilverCase):
+    def test_the_projection_is_deterministic_and_rebuilds_identically(self):
+        self.project()
+        first = self.dump()
+        self.build_silver()
+        self.assertEqual(self.dump(), first)
+
+    def test_a_missing_projection_and_a_stale_index_are_refused(self):
+        self.project()
+        self.silver.unlink()
+        with self.assertRaisesRegex(IndexError_, "projection missing"), self.reading():
+            pass
+        self.build_silver()
+        with self.reading() as target:
+            self.assertEqual(silver.counts(target)["work_items"], 2)
+        self.stage([fx.jira_event(20, 60, "EX-202", "Open", "2027-01-20T09:00:00Z")])
+        self.qualify()  # publishes a new index: the old projection is pinned to the previous one
+        with self.assertRaisesRegex(IndexError_, "Silver projection is stale"), self.reading():
+            pass
+        self.build_silver()
+        with self.reading() as target:
+            self.assertEqual(silver.counts(target)["work_items"], 3)
+
+    def test_a_failed_build_keeps_the_prior_projection(self):
+        self.project()
+        before = self.dump()
+        original = silver.gather
+
+        def broken(*args):
+            raise IndexError_("simulated failure")
+        silver.gather = broken
+        try:
+            with self.assertRaisesRegex(IndexError_, "simulated"):
+                self.build_silver()
+        finally:
+            silver.gather = original
+        self.assertEqual(self.dump(), before)
+        self.assertEqual([p.name for p in self.silver.parent.glob(".*.build-*")], [])
+
+    def test_a_claim_correction_makes_the_projection_stale_and_marks_rows_open(self):
+        self.project()
+        corrections.initialize(self.root)
+        item = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")
+        state = corrections.status(self.root)["state_token"]
+        corrections.append(self.root, [{
+            "kind": "dispute", "locator": item["locator"], "claim": "EX-101",
+            "summary": "The ticket key was mistyped.",
+            "source": {"type": "question", "question": "Which key?", "answer": "EX-100", "answered_by": "owner",
+                       "answered_on": "2024-05-01"}}], "tester", "req-c1", state)
+        with self.assertRaisesRegex(IndexError_, "stale"), self.reading():
+            pass
+        self.build_silver()
+        row = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")
+        label = json.loads(row["confidence"])
+        self.assertEqual(row["correction_status"], "open")
+        self.assertIn("open-correction", [r["code"] for r in label["reasons"]])
+        self.assertEqual(label["level"], "low")
+
+
+class QueryTests(SilverCase):
+    def test_a_query_returns_rows_with_edges_and_evidence_and_cli_refuses_when_stale(self):
+        self.project()
+        with self.reading() as target:
+            result = silver.query(target, "cmdb_items", text="invoice-service")
+        row = result["rows"][0]
+        self.assertEqual((result["matching"], row["name"]), (1, "invoice-service"))
+        self.assertEqual({e["edge_type"] for e in row["edges"]}, {"depends_on", "references_ci"})
+        self.assertTrue(all(e["evidence"] for e in row["edges"]))
+        self.assertEqual(row["evidence"][0]["confidence"], {"level": "normal", "reasons": []})
+        with self.assertRaises(IndexError_):
+            with self.reading() as target:
+                silver.query(target, "nope")
+
+
+if __name__ == "__main__":
+    unittest.main()

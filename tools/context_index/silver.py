@@ -1,0 +1,627 @@
+"""Freshness-bound Silver projection: work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
+
+A derived, rebuildable SQLite file (``silver.sqlite3`` beside the context index, application ID ``LSLV``) built
+from what the index already publishes: the selected, qualified renditions (``LCTX`` over ``LCAT`` and ``LREV``),
+the claim-correction store and the agent-learning store. It is never an authority and holds nothing a
+rebuild cannot recompute.
+
+* **Selection boundary.** Only documents in the index's ``rendition_documents`` (the published selection)
+  are read; an unselected receipt, a superseded revision or a withheld document contributes nothing.
+* **Freshness.** The file records the index's own metadata (manifest, rendition identity, policy, audience, engine),
+  the correction and learning state tokens and this module's fingerprint. A read refuses when the index is stale
+  (the same check ``LCTX`` reads make) or any pinned value differs, and when the projection is missing.
+* **Atomic publication.** Built in a private temporary file under the publication lock, integrity-checked, fsynced
+  and renamed over the previous file only if the index and overlays did not change during the build.
+* **Deterministic.** No clock, random or build-order input reaches a row: the same authority state gives the same rows.
+* **Evidence.** Every node and edge has at least one ``evidence`` row, a ``path#line-N`` locator that exists in the
+  index, with the document's source hash, receipt, ``confidence-v1`` label and open-correction status.
+  Rows are extracted by rules (``silver_records``), never by a model: a record's own JSON fields, or a labelled
+  statement line (``Process:``, ``Actor:``, ``Governed by:`` ...).
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import uuid
+from contextlib import contextmanager
+
+from tools import policy
+from tools.context_index import confidence, corrections, silver_records as records
+from tools.context_index.context_index import (
+    IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
+    read_overlay, receipt_number, validate_db_path,
+)
+
+SCHEMA = 1
+APPLICATION_ID = 0x4C534C56  # "LSLV"
+NOTICE = ("Derived Silver projection of qualified documents and structured records: discovery only, never an "
+          "authority. Cite the evidence locators (read them with get) and prefer rows with normal confidence; "
+          "an open correction or low confidence marks shaky text, it is not withheld.")
+LINE_FORMATS = frozenset({"text", "converted", "mhtml", "pdf-text", "ocr", "pdf-pages"})
+EDGES = ("governed_by", "participates_in", "depends_on", "references_ci", "supersedes")
+KINDS = ("work_items", "work_item_revisions", "cmdb_items", "cmdb_relationships", "business_processes",
+         "domain_entities", "ontology_edges", "evidence")
+SHARED = ("receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, "
+          "confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN "
+          "('none','open','resolved'))")
+REVISIONS = """
+CREATE TABLE work_item_revisions (
+    id TEXT PRIMARY KEY, work_item_id TEXT NOT NULL REFERENCES work_items(id), receipt_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('current','superseded')), superseded_by_receipt TEXT,
+    published_at TEXT, locator TEXT NOT NULL, UNIQUE (work_item_id, receipt_id));
+"""
+DDL = f"""
+CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE work_items (
+    id TEXT PRIMARY KEY, system TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
+    status TEXT NOT NULL, updated TEXT NOT NULL, ci_ref TEXT NOT NULL, collector_receipt TEXT,
+    observed_at TEXT, upstream_effective_at TEXT, scan_completeness TEXT, {SHARED});
+CREATE TABLE cmdb_items (
+    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
+    operational_status TEXT NOT NULL, collector_receipt TEXT, observed_at TEXT, upstream_effective_at TEXT,
+    scan_completeness TEXT, {SHARED});
+CREATE TABLE cmdb_relationships (
+    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, type TEXT NOT NULL, parent_sys_id TEXT NOT NULL,
+    child_sys_id TEXT NOT NULL, parent_item_id TEXT REFERENCES cmdb_items(id),
+    child_item_id TEXT REFERENCES cmdb_items(id), collector_receipt TEXT, observed_at TEXT,
+    upstream_effective_at TEXT, scan_completeness TEXT, {SHARED});
+CREATE TABLE business_processes (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('process','workflow','capability')),
+    {SHARED});
+CREATE TABLE domain_entities (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('actor','role','external_feed','system','rule')), {SHARED});
+CREATE TABLE ontology_edges (
+    id TEXT PRIMARY KEY, edge_type TEXT NOT NULL CHECK (edge_type IN
+        ('governed_by','participates_in','depends_on','references_ci','supersedes')),
+    from_id TEXT NOT NULL, to_id TEXT NOT NULL, {SHARED});
+CREATE TABLE evidence (
+    owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
+    source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
+    PRIMARY KEY (owner_id, locator));
+CREATE INDEX ontology_edges_from ON ontology_edges(from_id);
+CREATE INDEX ontology_edges_to ON ontology_edges(to_id);
+""" + REVISIONS
+
+
+def location(db):
+    """The projection file beside index database ``db``: ``<name>.silver.sqlite3`` (ignored like the index)."""
+    db = Path(db)
+    return db.with_name(db.stem + ".silver.sqlite3")
+
+
+def engine_fingerprint():
+    return digest(b"\0".join(Path(path).read_bytes() for path in (__file__, records.__file__)))
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------------------------------- authority pins
+
+def overlays(root):
+    """``(corrections snapshot, learnings snapshot)``; each None without its store, an invalid one refuses."""
+    return (read_overlay("corrections", "Claim-correction", root),
+            read_overlay("learnings", "Agent-learning", root))
+
+
+def expected_metadata(lctx_metadata, correction_snapshot, learning_snapshot):
+    """The values a fresh projection records: every index metadata key, the overlay tokens and this engine."""
+    def token(snapshot):
+        return "absent" if snapshot is None else snapshot.state["state_token"]
+    return {"schema_version": str(SCHEMA), "engine_fingerprint": engine_fingerprint(),
+            "corrections_state": token(correction_snapshot), "learnings_state": token(learning_snapshot),
+            **{"index." + key: value for key, value in sorted(lctx_metadata.items())}}
+
+
+def index_metadata(connection):
+    return dict(connection.execute("SELECT key,value FROM metadata"))
+
+
+# ---------------------------------------------------------------------------------------- reading the index
+
+class Reader:
+    """The selected rendition documents of one fresh index, with confidence and correction placement."""
+
+    def __init__(self, root, connection, correction_snapshot):
+        self.root, self.connection = root, connection
+        placements = corrections.place(connection, correction_snapshot)
+        self.by_section = corrections.sections(connection, placements)
+        self.by_path = {}
+        for section_id, found in self.by_section.items():
+            path = connection.execute("SELECT path FROM sections WHERE id=?", (section_id,)).fetchone()[0]
+            self.by_path.setdefault(path, {}).update({p["entry"]["correction_id"]: p for p in found})
+        self.labels = {path: json.loads(label) for path, label in connection.execute(
+            "SELECT path,label FROM document_confidence")}
+        self.known = {}
+        for path, source_hash, payload in connection.execute(
+                "SELECT d.path,d.hash,r.payload FROM documents d JOIN rendition_documents r ON r.path=d.path "
+                "ORDER BY d.path"):
+            value = json.loads(payload)
+            self.known[path] = (source_hash, value["source"]["receipt_id"], value["format"])
+
+    def documents(self):
+        """``[(path, source_hash, receipt_id, lines)]`` of the selected text renditions, in path order.
+
+        ``lines`` is read from the retained extraction and checked against the hash the index recorded."""
+        found = []
+        for path, (source_hash, receipt_id, format_) in sorted(self.known.items()):
+            if format_ not in LINE_FORMATS:
+                continue
+            raw = no_symlinks(self.root / path).read_bytes()
+            if digest(raw) != source_hash:
+                fail(f"Selected rendition changed since the index was built: {path}")
+            lines = [(item["line"], item["text"]) for item in json.loads(raw.decode("utf-8"))["payload"]["lines"]]
+            found.append((path, source_hash, receipt_id, lines))
+        return found
+
+    def evidence(self, path, number, *, whole=False, extra=None):
+        """The evidence of line ``number`` of ``path``, or None when the index has no such locator.
+
+        ``whole`` marks a structured record by any correction placed in its document, not only on that line."""
+        locator = f"{path}#line-{number}"
+        section = self.connection.execute(
+            "SELECT s.id FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+            (locator,)).fetchone()
+        if section is None or path not in self.known:
+            return None
+        placed = (self.by_path.get(path, {}) if whole else
+                  {p["entry"]["correction_id"]: p for p in self.by_section.get(section["id"], [])})
+        label = self.labels[path]
+        opened = [p for p in placed.values() if p["open"]]
+        if opened:
+            label = confidence.with_reason(label, "open-correction", [corrections._detail(p) for p in opened])
+        if extra is not None:
+            label = confidence.with_reason(label, *extra)
+        source_hash, receipt_id, _ = self.known[path]
+        return {"locator": locator, "path": path, "source_hash": source_hash, "receipt_id": receipt_id,
+                "confidence": label, "correction_status": "open" if opened else "resolved" if placed else "none"}
+
+
+def anchor_line(lines, anchor):
+    """The first line holding ``anchor`` (a record's identifying key), else the first line."""
+    return next((number for number, text in lines if anchor in text), lines[0][0])
+
+
+def merged(evidence):
+    """A node's label: normal when any of its evidence is normal, else every reason of its evidence."""
+    labels = [item["confidence"] for item in evidence]
+    if any(label["level"] == "normal" for label in labels):
+        return confidence.label()
+    return confidence.label(reason for label in labels for reason in label["reasons"])
+
+
+def correction_of(evidence):
+    states = {item["correction_status"] for item in evidence}
+    return "open" if "open" in states else "resolved" if "resolved" in states else "none"
+
+
+# ---------------------------------------------------------------------------------------- building
+
+NODES = ("work_items", "cmdb_items", "cmdb_relationships", "business_processes", "domain_entities")
+
+
+class Graph:
+    """Nodes, edges and their evidence in memory; written in a fixed order, so a rebuild is identical."""
+
+    def __init__(self):
+        self.rows = {name: {} for name in (*NODES, "ontology_edges")}
+        self.evidence = {}
+        self.revisions = {}
+        self.pending = []
+        self.unresolved = 0
+
+    def add(self, table, node_id, row, evidence):
+        self.rows[table].setdefault(node_id, row)
+        self.evidence.setdefault(node_id, {}).setdefault(evidence["locator"], evidence)
+        return node_id
+
+    def replace(self, table, node_id, row, evidence):
+        """Records arrive oldest revision first, so the newest revision of a record replaces the older ones."""
+        self.rows[table].pop(node_id, None)
+        self.evidence.pop(node_id, None)
+        return self.add(table, node_id, row, evidence)
+
+    def edge(self, edge_type, source, target, evidence):
+        if evidence is not None:
+            edge_id = records.identifier("edge", edge_type, source, target)
+            self.add("ontology_edges", edge_id, {"edge_type": edge_type, "from_id": source, "to_id": target},
+                     evidence)
+
+
+def collectors(root, receipts):
+    """``{receipt_id: origin.collector}`` read from the verified submission sidecars of ``receipts``."""
+    if not receipts:
+        return {}
+    from tools.context_index.context_index import rendition_api
+    catalog = load_catalog()
+    engine = rendition_api(root)
+    snapshot, found = catalog.receipt_snapshot(root, sorted(receipts), limit=100)
+    result = {}
+    for receipt_id in sorted(receipts):
+        origin = confidence.declared_origin(
+            root, found[receipt_id]["records"], snapshot["registrations"][receipt_id]["artifact"],
+            lambda path: catalog.private_file(no_symlinks(path)), engine)
+        result[receipt_id] = (origin or {}).get("collector") or {}
+    return result
+
+
+def gather(root, connection, correction_snapshot, learning_snapshot):
+    """The ``Graph`` of the index behind ``connection`` and the counts of structured and prose documents."""
+    reader = Reader(root, connection, correction_snapshot)
+    graph, structured, prose = Graph(), [], []
+    for entry in sorted(reader.documents(), key=lambda e: (receipt_number(e[0]), e[0])):
+        found = records.structured("".join(text for _, text in entry[3])) if reader.known[entry[0]][2] == "text" else None
+        (structured if found else prose).append((entry, found))
+    declared = collectors(root, {entry[2] for entry, _ in structured})
+    for (path, source_hash, receipt_id, lines), (kind, fields) in structured:
+        number = anchor_line(lines, fields["anchor"])
+        evidence = reader.evidence(path, number, whole=True)
+        if evidence is None:
+            continue
+        collector = declared.get(receipt_id, {})
+        origin = {name: collector.get(name) for name in ("observed_at", "upstream_effective_at", "scan_completeness")}
+        origin["collector_receipt"] = collector.get("receipt_id")
+        if kind == "work_item":
+            key = records.identifier("wi", fields["system"], fields["ref"])
+            row = {name: fields[name] for name in ("system", "type", "ref", "title", "status", "updated", "ci_ref")}
+            history = graph.revisions.setdefault(key, {})
+            for older in history.values():
+                older["state"], older["superseded_by"] = "superseded", receipt_id
+            history[receipt_id] = {"state": "current", "superseded_by": None, "published_at": None,
+                                   "locator": evidence["locator"]}
+            graph.replace("work_items", key, {**row, **origin}, evidence)
+        elif kind == "cmdb_item":
+            graph.replace("cmdb_items", records.identifier("ci", fields["sys_id"]),
+                      {**{n: fields[n] for n in ("sys_id", "name", "sys_class_name", "operational_status")},
+                       **origin}, evidence)
+        else:
+            graph.replace("cmdb_relationships", records.identifier("rel", fields["sys_id"]),
+                      {"sys_id": fields["sys_id"], "type": fields["type"], "parent_sys_id": fields["parent"],
+                       "child_sys_id": fields["child"], **origin}, evidence)
+    link_cmdb(graph)
+    reference_cis(graph, reader, structured)
+    for (path, _, receipt_id, lines), _ in prose:
+        statements(graph, reader, path, lines)
+    learned(graph, reader, learning_snapshot)
+    resolve(graph)
+    catalog_revisions(graph, connection)
+    return graph, len(structured), len(prose)
+
+
+def link_cmdb(graph):
+    """Join each relationship to the items it names and add ``depends_on`` edges for dependency types."""
+    items = {row["sys_id"]: key for key, row in graph.rows["cmdb_items"].items()}
+    for key, row in sorted(graph.rows["cmdb_relationships"].items()):
+        row["parent_item_id"], row["child_item_id"] = items.get(row["parent_sys_id"]), items.get(row["child_sys_id"])
+        way = records.relation_edge(row["type"])
+        if way and row["parent_item_id"] and row["child_item_id"]:
+            source, target = ((row["parent_item_id"], row["child_item_id"]) if way == "parent-to-child"
+                              else (row["child_item_id"], row["parent_item_id"]))
+            graph.edge("depends_on", source, target, sorted(graph.evidence[key].items())[0][1])
+
+
+def reference_cis(graph, reader, structured):
+    """``references_ci`` edges from a work item to the one CMDB item its ``cmdb_ci`` field names (by sys_id or
+    unique name). A reference that names nothing, or two items, is counted unresolved and never guessed."""
+    by_sys = {row["sys_id"]: key for key, row in graph.rows["cmdb_items"].items()}
+    by_name = {}
+    for key, row in graph.rows["cmdb_items"].items():
+        by_name.setdefault(records.normal(row["name"]), []).append(key)
+    for (path, _, _, lines), (kind, fields) in structured:
+        if kind != "work_item" or not fields["ci_ref"]:
+            continue
+        key = records.identifier("wi", fields["system"], fields["ref"])
+        if graph.rows["work_items"].get(key) is None or sorted(graph.evidence[key])[0].split("#")[0] != path:
+            continue
+        named = by_sys.get(fields["ci_ref"]) or (by_name.get(records.normal(fields["ci_ref"])) or [None])
+        named = named if isinstance(named, str) else (named[0] if len(by_name.get(records.normal(fields["ci_ref"]), [])) == 1 else None)
+        if named is None:
+            graph.unresolved += 1
+            continue
+        graph.edge("references_ci", key, named, sorted(graph.evidence[key].items())[0][1])
+
+
+def statements(graph, reader, path, lines, scope=None, evidence_for=None, extra=None):
+    """Process and domain facts of the labelled statement lines of one prose document.
+
+    A ``Process:`` line opens (or reuses) a process for the lines after it; ``Actor:`` / ``Role:`` /
+    ``System:`` / ``Feed:`` lines join it (``participates_in``), ``Rule:`` / ``Governed by:`` lines govern it
+    (``governed_by``), and ``Depends on:`` / ``Uses CI:`` lines are resolved after every document is read."""
+    current, fenced = scope, False
+    for number, text in lines:
+        if text.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        found = None if fenced else records.statement(text)
+        if found is None:
+            continue
+        label, value = found
+        evidence = evidence_for(number) if evidence_for else reader.evidence(path, number, extra=extra)
+        if evidence is None:
+            continue
+        if label in records.PROCESS_LABELS:
+            current = graph.add("business_processes", records.identifier("bp", records.normal(value)),
+                                {"name": value, "kind": records.PROCESS_LABELS[label]}, evidence)
+        elif label in records.ENTITY_LABELS or label in records.RULE_LABELS:
+            kind = records.ENTITY_LABELS.get(label, "rule")
+            entity = graph.add("domain_entities", records.identifier("de", kind, records.normal(value)),
+                               {"name": value, "kind": kind}, evidence)
+            if current is not None:
+                graph.edge(*(("governed_by", current, entity) if kind == "rule"
+                             else ("participates_in", entity, current)), evidence)
+        elif current is not None:
+            graph.pending.append((label, current, value, evidence))
+
+
+def learned(graph, reader, snapshot):
+    """Statements of accepted agent learnings, each cited to a corpus ``path#line-N`` the index holds.
+
+    A learning whose summary is a labelled statement is read like a document line, anchored at its first
+    citation and in the process its ``scope`` names; it is marked ``agent-generated`` (low confidence), so it
+    never reads as source text. Unaccepted learnings and learnings citing nothing indexed add nothing."""
+    if snapshot is None:
+        return
+    for record in snapshot.learnings:
+        if snapshot.disposition(record["learning_id"]) != "accepted":
+            continue
+        cited = [c["locator"] for c in record["citations"] if c["type"] == "corpus"
+                 and re.fullmatch(r".+#line-\d+", c["locator"])]
+        evidence = reader.evidence(*(cited[0].rsplit("#line-", 1)[0], int(cited[0].rsplit("-", 1)[1])), extra=(
+            "agent-generated", ["Accepted agent learning " + record["learning_id"]])) if cited else None
+        if evidence is None:
+            continue
+        scope = next((key for key, row in sorted(graph.rows["business_processes"].items())
+                      if record["scope"] and records.normal(row["name"]) == records.normal(record["scope"])), None)
+        statements(graph, reader, evidence["path"], [(1, record["summary"])], scope, lambda _n: evidence)
+
+
+def resolve(graph):
+    """Resolve ``Depends on:`` and ``Uses CI:`` statements to nodes named exactly; the rest are counted."""
+    def named(table, *columns):
+        found = {}
+        for key, row in sorted(graph.rows[table].items()):
+            for column in columns:
+                found.setdefault(records.normal(row[column]), key)
+        return found
+    processes, entities = named("business_processes", "name"), named("domain_entities", "name")
+    items = named("cmdb_items", "name", "sys_id")
+    for label, source, value, evidence in graph.pending:
+        name = records.normal(value)
+        target = (processes.get(name) or entities.get(name)) if label == "depends on" else items.get(name)
+        if target is None or target == source:
+            graph.unresolved += 1
+        else:
+            graph.edge("depends_on" if label == "depends on" else "references_ci", source, target, evidence)
+
+
+def catalog_revisions(graph, connection):
+    """Older receipts the catalog's ``version-of`` chain says each current work item replaced (``supersedes``)."""
+    replaced = {}
+    for row in connection.execute("SELECT receipt_id,superseded_by_receipt,replacement_path,published_at "
+                                  "FROM superseded_receipts ORDER BY receipt_id"):
+        replaced.setdefault(row["replacement_path"], []).append(row)
+    for key, row in sorted(graph.rows["work_items"].items()):
+        head = sorted(graph.evidence[key].items())[0][1]
+        history = graph.revisions[key]
+        for old in replaced.get(head["path"], ()):
+            history.setdefault(old["receipt_id"], {"state": "superseded", "superseded_by": old["superseded_by_receipt"],
+                                                   "published_at": old["published_at"], "locator": head["locator"]})
+        for receipt_id, revision in sorted(history.items()):
+            if revision["state"] == "superseded":
+                graph.edge("supersedes", key, records.identifier("rev", key, receipt_id), head)
+
+
+# ---------------------------------------------------------------------------------------- writing
+
+COLUMNS = {
+    "work_items": ("system", "type", "ref", "title", "status", "updated", "ci_ref", "collector_receipt",
+                   "observed_at", "upstream_effective_at", "scan_completeness"),
+    "cmdb_items": ("sys_id", "name", "sys_class_name", "operational_status", "collector_receipt", "observed_at",
+                   "upstream_effective_at", "scan_completeness"),
+    "cmdb_relationships": ("sys_id", "type", "parent_sys_id", "child_sys_id", "parent_item_id", "child_item_id",
+                           "collector_receipt", "observed_at", "upstream_effective_at", "scan_completeness"),
+    "business_processes": ("name", "kind"),
+    "domain_entities": ("name", "kind"),
+    "ontology_edges": ("edge_type", "from_id", "to_id"),
+}
+
+
+def write(connection, graph):
+    for table, columns in COLUMNS.items():
+        for key, row in sorted(graph.rows[table].items()):
+            evidence = [item for _, item in sorted(graph.evidence[key].items())]
+            main = evidence[0]
+            values = [key, *(row.get(column) for column in columns), main["receipt_id"], main["path"],
+                      main["locator"], main["source_hash"], canonical(merged(evidence)), correction_of(evidence)]
+            marks = ",".join("?" * len(values))
+            connection.execute(f"INSERT INTO {table} (id,{','.join(columns)},receipt_id,path,locator,source_hash,"
+                               f"confidence,correction_status) VALUES ({marks})", values)
+            connection.executemany(
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?)",
+                [(key, item["locator"], item["receipt_id"], item["path"], item["source_hash"],
+                  canonical(item["confidence"]), item["correction_status"]) for item in evidence])
+    for key, history in sorted(graph.revisions.items()):
+        if key in graph.rows["work_items"]:
+            connection.executemany(
+                "INSERT INTO work_item_revisions VALUES (?,?,?,?,?,?,?)",
+                [(records.identifier("rev", key, receipt_id), key, receipt_id, revision["state"],
+                  revision["superseded_by"], revision["published_at"], revision["locator"])
+                 for receipt_id, revision in sorted(history.items())])
+
+
+def counts(connection):
+    return {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+            for name in (*NODES, "work_item_revisions", "ontology_edges", "evidence")}
+
+
+def build(root, manifest, db, config, manifest_hash, *, silver=None):
+    """Publish the projection of the fresh index at ``db``; the prior projection stays if anything fails."""
+    silver = Path(silver) if silver else location(db)
+    if no_symlinks(silver) != silver or silver == db:
+        fail("The projection must be its own regular file beside the index")
+    with publication_lock(silver):
+        with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+            reasons = stale()
+            if reasons:
+                fail("Index is stale; run build first. " + "; ".join(reasons))
+            correction_snapshot, learning_snapshot = overlays(root)
+            expected = expected_metadata(index_metadata(connection), correction_snapshot, learning_snapshot)
+            graph, structured, prose = gather(root, connection, correction_snapshot, learning_snapshot)
+            temporary = silver.with_name(f".{silver.name}.build-{uuid.uuid4().hex}.sqlite3")
+            target = None
+            try:
+                os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                target = sqlite3.connect(temporary)
+                target.execute("PRAGMA foreign_keys=ON")
+                target.execute("PRAGMA journal_mode=OFF")
+                target.execute(f"PRAGMA application_id={APPLICATION_ID}")
+                target.execute(f"PRAGMA user_version={SCHEMA}")
+                target.executescript(DDL)
+                target.executemany("INSERT INTO metadata VALUES (?,?)", sorted(expected.items()))
+                write(target, graph)
+                target.commit()
+                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    fail("Projection integrity check failed")
+                if target.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    fail("Projection relationship validation failed")
+                result = {"command": "silver-build", "database": str(silver), "structured_documents": structured,
+                          "prose_documents": prose, "unresolved_references": graph.unresolved, **counts(target)}
+                target.close()
+                target = None
+                correction_now, learning_now = overlays(root)
+                if (load_manifest(manifest, root)[1] != manifest_hash or stale()
+                        or expected_metadata(index_metadata(connection), correction_now, learning_now) != expected):
+                    fail("Index or overlays changed during the projection build; prior projection preserved, retry")
+                with temporary.open("rb") as handle:
+                    os.fsync(handle.fileno())
+                os.replace(temporary, silver)
+                return result
+            finally:
+                if target is not None:
+                    target.close()
+                temporary.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------------------- reading
+
+@contextmanager
+def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
+    """Yield ``(index connection, projection connection)`` after the same stale-read refusal ``LCTX`` reads make."""
+    silver = Path(silver) if silver else location(db)
+    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
+        reasons = stale()
+        if reasons:
+            fail("Index is stale; run build. " + "; ".join(reasons))
+        if not silver.is_file():
+            fail(f"Silver projection missing: {silver}; run silver build")
+        no_symlinks(silver)
+        target = sqlite3.connect(f"file:{silver}?mode=ro", uri=True)
+        target.row_factory = sqlite3.Row
+        try:
+            if (target.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+                    or target.execute("PRAGMA user_version").fetchone()[0] != SCHEMA):
+                fail(f"Refusing non-projection database or unsupported schema: {silver}")
+            actual = dict(target.execute("SELECT key,value FROM metadata"))
+            expected = expected_metadata(index_metadata(connection), *overlays(root))
+            changed = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
+            if changed:
+                fail("Silver projection is stale; run silver build. metadata changed: " + ", ".join(changed))
+            yield connection, target
+        finally:
+            target.close()
+
+
+def evidence_of(target, owner):
+    return [{"locator": row["locator"], "receipt_id": row["receipt_id"], "source_hash": row["source_hash"],
+             "confidence": confidence.codes(json.loads(row["confidence"])),
+             "correction_status": row["correction_status"]}
+            for row in target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,))]
+
+
+def view(target, table, row):
+    value = {key: row[key] for key in row.keys() if key not in ("confidence", "receipt_id", "path", "source_hash")}
+    value["confidence"] = confidence.codes(json.loads(row["confidence"]))
+    value["evidence"] = evidence_of(target, row["id"])
+    return value
+
+
+NAMES = {"work_items": "title", "cmdb_items": "name", "cmdb_relationships": "type",
+         "business_processes": "name", "domain_entities": "name"}
+
+
+def label_of(target, node_id):
+    for table, column in (("work_items", "ref"), ("cmdb_items", "name"), ("business_processes", "name"),
+                          ("domain_entities", "name"), ("work_item_revisions", "receipt_id")):
+        row = target.execute(f"SELECT {column} FROM {table} WHERE id=?", (node_id,)).fetchone()
+        if row is not None:
+            return row[0]
+    return None
+
+
+def query(target, table, *, text=None, node=None, limit=10):
+    """Rows of ``table`` whose name or title contains ``text`` (whole words, case folded), each with its
+    evidence, confidence and open-correction status; with ``node`` the one row of that ID. Nodes carry
+    every edge touching them (``edges``), so one call answers who participates in, governs or depends on a node."""
+    if table not in NAMES:
+        fail("--table must be one of " + ", ".join(NAMES))
+    if type(limit) is not int or not 1 <= limit <= 100:
+        fail("--limit must be between 1 and 100")
+    column = NAMES[table]
+    rows = [row for row in target.execute(f"SELECT * FROM {table} ORDER BY id")
+            if (node is None or row["id"] == node)
+            and (text is None or records.normal(text) in records.normal(" ".join(
+                str(row[c]) for c in (column, *( ("ref",) if table == "work_items" else ())))))]
+    shown = []
+    for row in rows[:limit]:
+        item = view(target, table, row)
+        item["edges"] = [{"edge_type": edge["edge_type"], "direction": "out" if edge["from_id"] == row["id"] else "in",
+                          "other_id": edge["to_id"] if edge["from_id"] == row["id"] else edge["from_id"],
+                          "other": label_of(target, edge["to_id"] if edge["from_id"] == row["id"] else edge["from_id"]),
+                          "confidence": confidence.codes(json.loads(edge["confidence"])),
+                          "correction_status": edge["correction_status"], "evidence": evidence_of(target, edge["id"])}
+                         for edge in target.execute("SELECT * FROM ontology_edges WHERE from_id=? OR to_id=? ORDER BY id",
+                                                    (row["id"], row["id"]))]
+        shown.append(item)
+    return {"table": table, "matching": len(rows), "rows": shown, "truncated": len(rows) > limit}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--db", type=Path, help="the context index; the projection sits beside it")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("build")
+    commands.add_parser("status")
+    ask = commands.add_parser("query", help="Read-only rows with evidence; refuses a stale index or projection")
+    ask.add_argument("--table", choices=sorted(NAMES), required=True)
+    ask.add_argument("--text", help="whole-phrase match on the name, title or reference")
+    ask.add_argument("--id")
+    ask.add_argument("--limit", type=int, default=10)
+    args = parser.parse_args(argv)
+    try:
+        root = no_symlinks(args.root)
+        manifest = policy.selection_path(root, args.manifest)
+        config, manifest_hash = load_manifest(manifest, root)
+        db = validate_db_path(root, args.db or root / policy.validate_instance_roots(root)["context_index_db"])
+        if args.command == "build":
+            result = build(root, manifest, db, config, manifest_hash)
+        else:
+            with open_projection(root, manifest, db, config, manifest_hash) as (_, target):
+                result = ({"command": "silver-status", "fresh": True, **counts(target)} if args.command == "status"
+                          else {"command": "silver-query", **query(target, args.table, text=args.text,
+                                                                  node=args.id, limit=args.limit)})
+        print(json.dumps({"notice": NOTICE, **result}, ensure_ascii=False))
+        return 0
+    except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
+        print(f"silver: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
