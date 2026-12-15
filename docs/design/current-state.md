@@ -1990,7 +1990,8 @@ flags an unexpected change; it does not defend against one in real time, on ever
 - **Document updates.** Not built. The reference is the catalog's *current* record for a path, so an
   ingestion that re-pins a path through the catalog changes what freshness, the audit and verified reads
   expect without a code change (`tests/test_integrity.py::test_the_audit_follows_the_catalog_when_a_path_is_re_pinned`).
-- **Memo** (`tools/context_index/proof_cache.py`, simplified). It remembers only the identity, in the
+- **Memo** (`tools/context_index/proof_cache.py`, simplified; its private checksummed file is read and
+  written by `tools/signed_json.py`, shared with `flags.py`). It remembers only the identity, in the
   ignored file `<index>.sqlite3.freshness.json`, so the pin reads are skipped while the catalog (and the
   review-event store, when selections need it) keep their exact file identity. The key is a SHA-256 of
   the memo format, instance root, `renditions` configuration, `policy.fingerprint`, validated roots, the

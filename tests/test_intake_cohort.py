@@ -1658,7 +1658,7 @@ class SharedManifestTests(QualifyCase):
         a0 = next(e for e in first["entries"] if e["relative"] == "a0.md")
         records = catalog.read_records_by_receipt(self.root, [a0["receipt_id"]], limit=100)
         scoped = records[a0["receipt_id"]]
-        self.assertEqual(cohort._submission_system(self.root, scoped), "system-a")
+        self.assertEqual(cohort._submission_origin(self.root, scoped)[0], "system-a")
         manual = Path(self.temp.name) / "manual.txt"
         manual.write_text("Operator supplied\n")
         ack = upload.submit(self.root, manual, upload.descriptor(
@@ -1666,7 +1666,7 @@ class SharedManifestTests(QualifyCase):
             actor="operator", reason="Manual upload"))
         scoped = catalog.read_records_by_receipt(
             self.root, [ack["records"]["receipt_id"]], limit=100)[ack["records"]["receipt_id"]]
-        self.assertIsNone(cohort._submission_system(self.root, scoped))
+        self.assertIsNone(cohort._submission_origin(self.root, scoped))
 
     def test_a_selection_whose_receipt_or_rendition_is_gone_is_dropped_and_counted(self):
         self.qualify("a")

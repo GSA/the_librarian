@@ -9,8 +9,6 @@ LibreOffice (``soffice``) only when one is installed. The rendition records the 
 review/qualification path as the strict text extractor.
 """
 import argparse
-from collections import OrderedDict
-from contextlib import contextmanager
 from copy import deepcopy
 import io
 import json
@@ -23,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 
 from tools import policy
 from tools.catalog import catalog_store as catalog
-from tools.extraction import bounded, extract, office_runtime
+from tools.extraction import bounded, extract, office_runtime, parse_memo
 
 
 VERSION = 1
@@ -287,41 +285,18 @@ def convert(root, format_name, path, sha):
     }
 
 
-# One remembered conversion per (format, source hash, converter identity); see ``extract._PARSED``.
-_PARSED = OrderedDict()
-_KEEP, _KEEP_BYTES = 1, 32 * 1024 * 1024
-
-
-def forget_parsed():
-    _PARSED.clear()
-
-
-def _trim_parsed():
-    while len(_PARSED) > _KEEP or (len(_PARSED) > 1
-                                   and sum(size for _, size in _PARSED.values()) > _KEEP_BYTES):
-        _PARSED.popitem(last=False)
-
-
-@contextmanager
-def keeping_parsed(count):
-    global _KEEP
-    previous = _KEEP
-    _KEEP = max(previous, count)
-    try:
-        yield
-    finally:
-        _KEEP = previous
-        _trim_parsed()
+# One remembered conversion per (format, source hash, converter identity); see ``parse_memo``.
+_PARSED = parse_memo.ParseMemo()
+forget_parsed = _PARSED.clear
+keeping_parsed = _PARSED.keeping
 
 
 def _parse(root, format_name, path, identity, engine):
     key = (format_name, identity["sha256"], engine["sha256"])
-    if key in _PARSED:
-        _PARSED.move_to_end(key)
-        return _PARSED[key][0]
-    payload = convert(root, format_name, path, identity["sha256"])
-    _PARSED[key] = (payload, sum(len(line["text"]) for line in payload["lines"]))
-    _trim_parsed()
+    payload = _PARSED.get(key)
+    if payload is None:
+        payload = convert(root, format_name, path, identity["sha256"])
+        _PARSED.put(key, payload, sum(len(line["text"]) for line in payload["lines"]))
     return payload
 
 
