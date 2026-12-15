@@ -19,6 +19,22 @@ from tools.substrate.local_document_store import LocalDocumentStore
 from tools.substrate.ports import DocumentStore
 
 
+def upload_lock_held(root):
+    """True when another descriptor cannot take the upload lock right now."""
+    import fcntl
+    import os
+    from tools.intake import store as intake_store
+    path = intake_store.locations(root)[1] / "upload.lock"
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def make_instance(case):
     temp = tempfile.TemporaryDirectory()
     case.addCleanup(temp.cleanup)
@@ -94,6 +110,39 @@ class LocalSpecifics(unittest.TestCase):
         with self.assertRaises(DocumentStoreFailure) as raised:
             self.store.changes(f"{store_id}:99:0")
         self.assertEqual(raised.exception.code, "cursor-expired")
+
+    def test_a_cursor_at_a_position_no_feed_emitted_is_expired(self):
+        self.put("alpha")
+        store_id, revision, _ = self.store.changes(None).cursor.split(":")
+        for ordinal in ("7", "-1"):
+            with self.subTest(ordinal=ordinal), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.changes(f"{store_id}:{revision}:{ordinal}")
+            self.assertEqual(raised.exception.code, "cursor-expired")
+
+    def test_a_second_correction_of_one_version_is_refused_by_the_upload_guard_and_writes_nothing(self):
+        first = self.put("alpha")
+        self.put("alpha-2", b"synthetic second\n", supersedes=first.version_id)
+        revision = catalog.status(self.root)["revision"]
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.put("alpha-3", b"synthetic third\n", supersedes=first.version_id)
+        self.assertEqual(raised.exception.code, SUPERSESSION_REFUSED)
+        self.assertEqual(catalog.status(self.root)["revision"], revision)
+        self.assertFalse((self.root / "sources/intake/alpha-3").exists())
+        again = self.put("alpha-2", b"synthetic second\n", supersedes=first.version_id)  # resubmission is fine
+        self.assertEqual(again.version_id, "A-upload-alpha-2-original")
+
+    def test_the_guard_runs_inside_the_upload_lock(self):
+        held = []
+        def guard():
+            held.append(upload_lock_held(self.root))
+        upload.submit(self.root, self.write("g.txt"), upload.descriptor(
+            submission_id="g1", format_name="text", name="g.txt", actor="t", reason="Synthetic"), guard=guard)
+        self.assertEqual(held, [True])
+
+    def write(self, name):
+        path = self.root.parent / name
+        path.write_bytes(b"synthetic guard\n")
+        return path
 
     def test_the_audit_matches_the_integrity_audit_and_reports_a_changed_file(self):
         version = self.put("alpha")

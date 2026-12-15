@@ -53,7 +53,8 @@ class LocalDocumentStore:
             raise DocumentStoreFailure(INVALID_PROVENANCE, "Missing provenance: " + ", ".join(missing))
         try:
             version_id = _version_id(provenance["submission_id"])
-            correction = self._correction_of(provenance.get("supersedes"), version_id)
+            supersedes = provenance.get("supersedes")
+            correction = self._submission_of(supersedes)
             value = upload.descriptor(
                 submission_id=provenance["submission_id"], format_name=provenance["format"],
                 name=provenance["name"], actor=provenance["actor"], reason=provenance["reason"],
@@ -63,7 +64,8 @@ class LocalDocumentStore:
                 path = Path(directory).resolve() / "content"
                 path.write_bytes(content)
                 path.chmod(0o600)
-                ack = upload.submit(self.root, path, value)
+                ack = upload.submit(self.root, path, value,
+                                    guard=lambda: self._check_successor(supersedes, version_id))
         except IntakeError as error:
             raise DocumentStoreFailure(error.code) from error
         if ack["receipt"]["state"] != "committed":
@@ -115,9 +117,14 @@ class LocalDocumentStore:
             revision, ordinal = 0, -1
             if cursor is not None:
                 found = CURSOR.fullmatch(cursor)
-                if found is None or found["store"] != state["store_id"] or int(found["revision"]) > state["revision"]:
+                if found is None or found["store"] != state["store_id"]:
                     raise DocumentStoreFailure(CURSOR_EXPIRED)
                 revision, ordinal = int(found["revision"]), int(found["ordinal"])
+                # A cursor is the start, or the position of a version this feed emitted: anything else
+                # (past the head, or between writes) is not a place the store can resume from.
+                if (revision, ordinal) != (0, -1) and snapshot.connection.execute(
+                        "SELECT 1 FROM versions WHERE revision=? AND ordinal=?", (revision, ordinal)).fetchone() is None:
+                    raise DocumentStoreFailure(CURSOR_EXPIRED)
             rows = snapshot.connection.execute(
                 "SELECT revision, ordinal, record_id FROM versions "
                 "WHERE (revision>? OR (revision=? AND ordinal>?)) AND record_id LIKE 'A-upload-%' "
@@ -194,15 +201,22 @@ class LocalDocumentStore:
             chain.append(children[0])
             current = children[0]
 
-    def _correction_of(self, supersedes, version_id):
-        """The submission ID a new version corrects, after checking it may."""
+    @staticmethod
+    def _submission_of(supersedes):
+        """The submission ID a new version corrects; None when it corrects nothing."""
         if supersedes is None:
             return None
         found = VERSION_ID.fullmatch(supersedes)
         if found is None:
             raise DocumentStoreFailure(UNKNOWN_VERSION)
+        return found["sid"]
+
+    def _check_successor(self, supersedes, version_id):
+        """Refuse a second successor for a version. Runs under intake's upload lock, so two puts cannot both
+        pass it; resubmitting the existing successor is allowed."""
+        if supersedes is None:
+            return
         with pins.snapshot(self.root, write=False) as snapshot:
             old = self._version(snapshot, supersedes)
         if old.superseded_by not in (None, version_id):
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED)  # an earlier version has one successor only
-        return found["sid"]
+            raise DocumentStoreFailure(SUPERSESSION_REFUSED)

@@ -1343,14 +1343,15 @@ restated here.
   submission ID with `supersedes` extend the chain; the same bytes under another name are a separate document.
 - **Supersession.** The catalog's `version-of` link is the chain and it is written by `put(..., supersedes=)`.
   `mark_superseded` only confirms an existing link (idempotent, never writes) and refuses a cycle, a self-link,
-  a version that already has another successor, and versions of different documents. A version has at most one
+  a version that already has another successor (checked by `put` under intake's upload lock, through
+  `upload.submit(guard=)`, so two concurrent corrections cannot both commit), and versions of different documents. A version has at most one
   successor; two successors raise `ambiguous-chain`.
 - **Integrity.** `read` re-hashes the retained file against the catalog pin (`context_index.integrity.read_verified`)
   and refuses changed, missing or unsafe bytes. `verify_integrity` returns `False` for those instead of
   raising. `audit_integrity` is `integrity.audit` unchanged (report shape, exit status, `--record`).
 - **Change feed.** `changes(cursor)` lists original versions written after the cursor in catalog order, plus the
   version each one corrected (its `superseded_by` changed). The cursor is `<catalog store id>:<revision>:<ordinal>`.
-  A cursor from another catalog, past the head or malformed raises `cursor-expired`; it never restarts from the
+  A cursor from another catalog, malformed, or at a position no write occupies (past the head, or between writes) raises `cursor-expired`; it never restarts from the
   beginning. Pages never repeat or skip a write.
 - **Callers.** `intake submit-file`, the cohort receipt path (`cohort_ingest._process`, `_stage_receipts`) and
   `python -m tools.context_index.integrity audit` reach the backend through the port. Output, exit codes and
