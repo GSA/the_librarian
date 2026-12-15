@@ -148,6 +148,22 @@ class CommandLineUsesThePort(unittest.TestCase):
             spy.assert_called_once()
             json.loads(out)
 
+    def test_the_retriever_is_built_through_the_registry_and_only_for_the_commands_that_use_it(self):
+        # find-conflicts calls ``index.search``, which resolves its own backend through the registry.
+        for argv, built in ((("status",), 0), (("search", "rotation"), 1), (("find-conflicts", "rotation"), 1),
+                            (("get", "documents/orbit.md#orbital-mechanics"), 1)):
+            with self.subTest(argv=argv), mock.patch.object(
+                    registry, "retriever", side_effect=registry.retriever) as built_by:
+                code, _, err = self.run_cli(*argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(built_by.call_count, built)
+
+    def test_search_without_a_retriever_resolves_the_backend_through_the_registry(self):
+        with mock.patch.object(registry, "retriever", side_effect=registry.retriever) as built_by:
+            index.search(self.fixture.connection, "rotation", 3, None, root=self.fixture.root)
+        built_by.assert_called_once()
+        self.assertEqual(built_by.call_args.args, ("local",))
+
     def test_a_refused_get_prints_the_index_message_and_exits_one(self):
         code, out, err = self.run_cli("get", "documents/missing.md#nothing")
         self.assertEqual((code, out), (1, ""))
