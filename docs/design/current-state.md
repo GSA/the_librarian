@@ -1360,8 +1360,8 @@ restated here.
   on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
-- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
-  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Implemented ports.** `Backup` (this section) and `DocumentStore` (next section). `Extractor` and `Retriever`
+  are declared with no backend; Katas haa0 and qmpw implement them and may refine their signatures.
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1387,6 +1387,49 @@ restated here.
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
+### DocumentStore port and the local backend (Kata 54rw; umbrella 5zyd)
+
+- **Port.** `DocumentStore` (`tools/substrate/ports.py`): `put(bytes, expected_sha256, provenance) -> Version`,
+  `versions(document_id)`, `get_version`, `read`, `mark_superseded`, `verify_integrity`,
+  `changes(cursor, limit)` and `audit_integrity`. A refusal is a `DocumentStoreFailure` with a short code
+  (`digest-mismatch`, `integrity-mismatch`, `supersession-refused`, `unknown-version`, `unknown-document`,
+  `cursor-expired`, `invalid-provenance`, `ambiguous-chain`; a refusal that came from intake keeps the intake
+  code, for example `submission_conflict`). `registry.document_store(root, "local")` returns the backend.
+- **Local backend.** `tools/substrate/local_document_store.py` (`LocalDocumentStore`) adds no storage. `put`
+  checks the digest first (nothing is staged on a mismatch), then calls `tools.intake.upload.submit`, so the
+  retained file, its sidecar, the ledger stage and the catalog receipt are exactly what intake always wrote
+  and the no-hand-edit rule is unchanged. A **version** is a catalog `A-upload-<submission>-original`
+  artifact (its ID is the version ID; `sha256` and `size` are its pin). A **document** is the chain of
+  versions linked by the catalog's `version-of` relationships; its ID is the first version's ID.
+  `provenance` takes `submission_id`, `name`, `format`, `actor`, `reason` and optionally `supersedes` (a
+  version ID: the new version corrects it, intake's `correction_of`) and `origin_*` fields.
+- **Dedup and re-ingest.** The same document and bytes again return the same version and write nothing.
+  A submission ID reused with other bytes is refused (`submission_conflict`). New bytes under a new
+  submission ID with `supersedes` extend the chain; the same bytes under another name are a separate document.
+- **Supersession.** The catalog's `version-of` link is the chain and it is written by `put(..., supersedes=)`.
+  `mark_superseded` only confirms an existing link (idempotent, never writes) and refuses a cycle, a self-link,
+  a version that already has another successor (checked by `put` under intake's upload lock, through
+  `upload.submit(guard=)`, so two concurrent corrections cannot both commit), and versions of different documents. A version has at most one
+  successor; two successors raise `ambiguous-chain`.
+- **Integrity.** `read` re-hashes the retained file against the catalog pin (`context_index.integrity.read_verified`)
+  and refuses changed, missing or unsafe bytes. `verify_integrity` returns `False` for those instead of
+  raising. `audit_integrity` is `integrity.audit` unchanged (report shape, exit status, `--record`).
+- **Change feed.** `changes(cursor)` lists original versions written after the cursor in catalog order, plus the
+  version each one corrected (its `superseded_by` changed). The cursor is `<catalog store id>:<revision>:<ordinal>`.
+  A cursor from another catalog, malformed, or at a position no write occupies (past the head, or between writes) raises `cursor-expired`; it never restarts from the
+  beginning. Pages never repeat or skip a write.
+- **Callers.** `intake submit-file`, the cohort receipt path (`cohort_ingest._process`, `_stage_receipts`) and
+  `python -m tools.context_index.integrity audit` reach the backend through the port. Output, exit codes and
+  stored bytes are unchanged. Intake's ledger, catalog, `file_identity` and `store_audit` stay where they were;
+  the other readers of retained files (`upload.read_file`, `integrity.read_verified` by path) are local-backend
+  internals and are not part of the port.
+- **No storage change.** No schema, receipt or file layout changed; snapshots are untouched. `store_audit`
+  and the full suite are the acceptance checks.
+- **Contract tests.** `DocumentStoreContract` in `tests/substrate_contract.py` (synthetic bytes only) checks
+  digest-mismatch rejection, dedup, re-ingest as a superseded chain, a move/rename, supersession rules,
+  integrity-changed (via a `tamper` hook), unknown identifiers and the cursor rules. Evidence:
+  `tests/test_substrate_local_document_store.py` (the contract plus local specifics and the three callers).
 
 ## 5. Catalog validation, writers and cost
 
