@@ -1,0 +1,113 @@
+"""Before/after eval for the Silver projection (Kata fqr3): do its tables earn their keep on business questions?
+
+``python -m tests.silver_eval`` prints a body-free report on a synthetic corpus (Jira, ServiceNow, CMDB
+records and one process document; every value is invented). Each question has the names a correct answer must
+contain. *Before* answers it with ``LCTX`` search alone: the question's terms are searched and the answer is
+found only when every expected name occurs in the text of the top five hits (generous: the whole section text,
+not the excerpt). *After* answers it from the Silver projection (``silver.query``) and also requires every
+cited locator to exist in the index. Multi-hop questions (a CI named only by ID in the incident, then its
+dependencies) are the ones search cannot join.
+"""
+from contextlib import closing
+import json
+import sys
+
+from tests import evidence_fixtures as fx
+from tests.test_intake_evidence import INDEX, MANIFEST
+from tests.test_silver_projection import PROCESS_DOC, SilverCase, process_event, work_events
+from tools.context_index import context_index as index, silver
+
+TOP = 5
+# (id, search terms, expected names, how the projection answers it)
+QUESTIONS = (
+    ("process-depends-on", "Invoice reissue depends", {"Payment settlement"}),
+    ("process-participants", "Invoice reissue actor system", {"Billing clerk", "invoice-service"}),
+    ("process-rule", "Invoice reissue governed", {"Retention policy section 4"}),
+    ("incident-ci", "INC0010001", {"invoice-service"}),
+    ("incident-ci-dependencies", "INC0010001 depends", {"payment-gateway"}),
+    ("ci-work-items", "invoice-service", {"INC0010001", "Invoice reissue"}),
+)
+
+
+def neighbours(target, table, text, edge_type, direction):
+    """Names reached by ``edge_type`` edges (``direction`` out/in) from the rows of ``table`` matching ``text``."""
+    found = set()
+    for row in silver.query(target, table, text=text, limit=100)["rows"]:
+        found.update(edge["other"] for edge in row["edges"]
+                     if edge["edge_type"] == edge_type and edge["direction"] == direction)
+    return found
+
+
+def answers(target):
+    """The projection's answer to every question, with the locators it cites."""
+    def cited(table, text):
+        return {item["locator"] for row in silver.query(target, table, text=text, limit=100)["rows"]
+                for edge in row["edges"] for item in edge["evidence"]}
+    ci_of_incident = neighbours(target, "work_items", "INC0010001", "references_ci", "out")
+    dependencies = set()
+    for name in ci_of_incident:
+        dependencies |= neighbours(target, "cmdb_items", name, "depends_on", "out")
+    return {
+        "process-depends-on": (neighbours(target, "business_processes", "Invoice reissue", "depends_on", "out"),
+                               cited("business_processes", "Invoice reissue")),
+        "process-participants": (neighbours(target, "business_processes", "Invoice reissue", "participates_in", "in"),
+                                 cited("business_processes", "Invoice reissue")),
+        "process-rule": (neighbours(target, "business_processes", "Invoice reissue", "governed_by", "out"),
+                         cited("business_processes", "Invoice reissue")),
+        "incident-ci": (ci_of_incident, cited("work_items", "INC0010001")),
+        "incident-ci-dependencies": (dependencies, cited("cmdb_items", "invoice-service")),
+        "ci-work-items": (neighbours(target, "cmdb_items", "invoice-service", "references_ci", "in"),
+                          cited("cmdb_items", "invoice-service")),
+    }
+
+
+def before(connection):
+    """Question id -> whether search alone puts every expected name in the top hits' text."""
+    result = {}
+    for name, terms, expected in QUESTIONS:
+        hits = index.search(connection, terms, TOP, None, root=None)["hits"]
+        text = " ".join(connection.execute("SELECT text FROM sections WHERE locator=?",
+                                           (hit["locator"],)).fetchone()[0] for hit in hits).casefold()
+        result[name] = all(item.casefold() in text for item in expected)
+    return result
+
+
+class Corpus(SilverCase):
+    def runTest(self):  # a fixture only
+        pass
+
+
+def report():
+    fixture = Corpus()
+    fixture.setUp()
+    try:
+        fixture.project([*work_events(), process_event()])
+        manifest = fixture.root / MANIFEST
+        config, checksum = index.load_manifest(manifest, fixture.root)
+        with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (db, target):
+            after = answers(target)
+            valid = {name: all(db.execute("SELECT 1 FROM aliases WHERE locator=?", (locator,)).fetchone()
+                               for locator in locators) and bool(locators)
+                     for name, (_, locators) in after.items()}
+        with closing(index.readonly(fixture.root / INDEX)) as connection:
+            baseline = before(connection)
+        questions = {}
+        for name, _, expected in QUESTIONS:
+            names = after[name][0]
+            questions[name] = {"before_search_only": baseline[name],
+                               "after_silver": names == expected and valid[name]}
+        return {"questions": questions,
+                "before_answered": sum(q["before_search_only"] for q in questions.values()),
+                "after_answered": sum(q["after_silver"] for q in questions.values()),
+                "total": len(questions), "top_k": TOP}
+    finally:
+        fixture.doCleanups()
+
+
+def main():
+    json.dump(report(), sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+
+
+if __name__ == "__main__":
+    main()

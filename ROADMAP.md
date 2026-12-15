@@ -437,7 +437,7 @@ roadmap is not a prerequisite for the first real business demonstration.
 
 **Status: Open** (`#dz1r`, `#97fv`, `#fqr3`, `#dj9f`, `#a420`).
 
-Delivered: Collector `collector.batch/v1` structured evidence (Jira, ServiceNow ITSM/KB, CMDB) is admitted through durable intake with exact hash and receipt bindings, revision supersession and `partial-scan` low confidence (`#97fv`, `tools.intake.evidence`). The normalized Silver projection is `#fqr3`.
+Delivered: Collector `collector.batch/v1` structured evidence (Jira, ServiceNow ITSM/KB, CMDB) is admitted through durable intake with exact hash and receipt bindings, revision supersession and `partial-scan` low confidence (`#97fv`, `tools.intake.evidence`). The normalized Silver projection (work items, CMDB, evidence-backed process/domain ontology) is delivered in `#fqr3` (`tools.context_index.silver`, `docs/design/silver-projection.md`); its bounded query surface is `#dj9f`.
 
 Across the four-product architecture, each repository holds one clear authority:
 

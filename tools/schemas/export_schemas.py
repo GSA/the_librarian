@@ -17,6 +17,7 @@ from tools import stores  # noqa: E402
 SOURCES = {  # the authority stores come from the descriptor table; the derived index and ledger are listed here
     **{store.schema_file: (store.source(), store.ddl, store.version) for store in stores.AUTHORITY},
     "context-index.sql": ("tools/context_index/context_index.py", "DDL", "SCHEMA"),
+    "silver.sql": ("tools/context_index/silver.py", "DDL", "SCHEMA"),
     "intake.sql": ("tools/intake/store.py", "DDL", "SCHEMA"),
 }
 
