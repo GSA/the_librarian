@@ -437,6 +437,8 @@ roadmap is not a prerequisite for the first real business demonstration.
 
 **Status: Open** (`#dz1r`, `#97fv`, `#fqr3`, `#dj9f`, `#a420`).
 
+Delivered: Collector `collector.batch/v1` structured evidence (Jira, ServiceNow ITSM/KB, CMDB) is admitted through durable intake with exact hash and receipt bindings, revision supersession and `partial-scan` low confidence (`#97fv`, `tools.intake.evidence`). The normalized Silver projection is `#fqr3`.
+
 Across the four-product architecture, each repository holds one clear authority:
 
 1. **Bronze acquisition (`GSA/the_collector`)**: Owns read-only external connectors (Jira, Confluence, Gmail/EML, Google Drive, ServiceNow, local dropbox), SHA-256 blob storage, and `collector.receipt/v1` provenance. Existing local upload/drop commands in `the_librarian` remain supported for deployed instances, while all new acquisition lives in `the_collector`. The Librarian adds no new external connectors or raw centralization features; future instances acquire Jira, Confluence, Gmail/EML, Google Drive, ServiceNow and human dropboxes through the Collector.
