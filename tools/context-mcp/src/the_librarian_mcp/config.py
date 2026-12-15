@@ -20,7 +20,7 @@ MIN_WRITE_RECEIPT_CHARS = 4000  # mirrors tools.review_events.learnings.MIN_RECE
 TOOLKIT_FILES = frozenset({
     "release-files.json", "config/policy.json", "config/selection.json",
     "tools/__init__.py",
-    "tools/policy.py", "tools/backups.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
+    "tools/policy.py", "tools/backups.py", "tools/stores.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
     "tools/substrate/values.py", "tools/substrate/ports.py", "tools/substrate/registry.py",
     "tools/substrate/local_backup.py", "tools/substrate/local_retriever.py", "tools/durable.py", "tools/file_identity.py",
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",

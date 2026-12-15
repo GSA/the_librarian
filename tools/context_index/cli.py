@@ -60,9 +60,17 @@ def arguments(argv=None):
                      help="Compact shares document metadata and omits only the navigation inventory")
     get.add_argument("--max-output-chars", type=int,
                      help="Limit the complete serialized get response, including its final newline")
+    get.add_argument("--offset", type=int,
+                     help="Read one page of the requested text, starting at this character offset (0 for the "
+                          "first page; then each page's page.next_offset). --max-chars bounds each page "
+                          "including its required context; page.complete says when the text is finished")
     get.add_argument("--expected-source-hash",
                      help="Pin the locator's document to this SHA-256 source hash; a mismatch returns "
                           "status stale with the current hash and no text")
+    heads = commands.add_parser("outline", help="List the headings under a document or section with locators and sizes")
+    heads.add_argument("locator")
+    heads.add_argument("--max-output-chars", type=int,
+                       help="Limit the complete serialized outline, including its final newline")
     get.add_argument("--as-of", metavar="YYYY-MM-DD",
                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
                           "expired and not-yet-effective text is marked low confidence, never hidden")
@@ -274,7 +282,9 @@ def main(argv=None):
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
                 result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
-                                       expected_source_hash=args.expected_source_hash)
+                                       expected_source_hash=args.expected_source_hash, offset=args.offset)
+            elif args.command == "outline":
+                result = retriever.outline(args.locator)
             elif args.command == "get-many":
                 result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
                                             expected_source_hashes=pins)
@@ -292,7 +302,7 @@ def main(argv=None):
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
             max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "find-conflicts") else None),
+                              if args.command in ("get", "get-many", "outline", "find-conflicts") else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT

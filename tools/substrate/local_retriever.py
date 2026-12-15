@@ -53,14 +53,19 @@ class LocalRetriever:
             self.connection, query, path, versions, mode))
         return {**report, "lane": LEXICAL}
 
-    def get(self, locator, *, max_chars=30000, format="full", expected_source_hash=None):
+    def get(self, locator, *, max_chars=30000, format="full", expected_source_hash=None, offset=None):
         packets = _packets()
 
         def read():
             packet = packets.packet(self.connection, self._selection(), locator, max_chars, root=self.root,
-                                    expected_source_hash=expected_source_hash, as_of=self.as_of)
+                                    expected_source_hash=expected_source_hash, offset=offset,
+                                    as_of=self.as_of)
             return packets.compact_packet(packet) if format == "compact" else packet
         return self._refusable(read)
+
+    def outline(self, locator):
+        """The headings under a document or section with their locators and sizes (Kata rv07)."""
+        return self._refusable(lambda: _packets().outline(self.connection, locator, root=self.root))
 
     def get_many(self, locators, *, max_chars=30000, format="compact", expected_source_hashes=None):
         return self._refusable(lambda: _packets().packet_many(

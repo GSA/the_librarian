@@ -516,6 +516,12 @@ class RetrieverContract(SubstrateContract):
                 with self.assertRaises(RetrieverFailure):
                     self.backend.absence(self.case["common_query"], filters=filters)
 
+    def test_outline_lists_the_headings_under_a_locator_and_a_get_pages_with_an_offset(self):
+        outline = self.backend.outline(self.case["locator"])
+        self.assertEqual(outline["command"], "outline")
+        page = self.backend.get(self.case["locator"], max_chars=30000, offset=0)
+        self.assertTrue(page["pieces"])
+
     def test_get_returns_exact_pieces_and_a_pinned_read_of_a_changed_version_is_stale(self):
         packet = self.backend.get(self.case["locator"])
         self.assertTrue(packet["pieces"])
