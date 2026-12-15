@@ -16,7 +16,7 @@ import stat
 
 from tools.catalog import catalog_store as store
 from tools.catalog.contracts import require
-from tools.catalog.storage import connect, locations, lookup_shape, _lookup_expression
+from tools.catalog.storage import connect, identity_shape, locations, lookup_shape, _lookup_expression
 
 CHUNK = 2000
 _CURRENT = ("current_records c JOIN versions v ON v.revision=c.revision AND v.ordinal=c.ordinal")
@@ -81,6 +81,27 @@ class Snapshot:
                 f"SELECT v.payload FROM {_CURRENT} WHERE {_ARTIFACT} "
                 "AND json_extract(v.payload,'$.data.path')=?", (path,))
         return [store.decode(row[0]) for row in rows]
+
+    def identity_rows(self, *, backend_kind=None, version_id=None, receipt_ids=None, artifact_ids=None):
+        """The substrate identity map rows (dicts) matching every filter given, oldest binding first.
+
+        ``receipt_ids`` is the selection scope: only the rows of those receipts. A catalog without the map
+        has no rows."""
+        if identity_shape(self.connection) != "present":
+            return []
+        where, parameters = [], {}
+        for column, value in (("backend_kind", backend_kind), ("backend_version_id", version_id)):
+            if value is not None:
+                where.append(f"{column}=:{column}")
+                parameters[column] = value
+        for column, values in (("receipt_id", receipt_ids), ("artifact_id", artifact_ids)):
+            if values is not None:
+                where.append(f"{column} IN (SELECT value FROM json_each(:{column}))")
+                parameters[column] = json.dumps(sorted(set(values)))
+        rows = self.connection.execute(
+            "SELECT * FROM substrate_identity_map" + (" WHERE " + " AND ".join(where) if where else "")
+            + " ORDER BY bound_at_revision, artifact_id, backend_kind", parameters)
+        return [dict(row) for row in rows]
 
     def retained_files(self):
         """``(id, path, sha256, bytes, role, receipt id)`` of every present artifact with a path and a hash."""
