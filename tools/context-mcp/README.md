@@ -58,6 +58,21 @@ no freshness check on `catalog`, and the same untrusted-text wrapping. `status` 
 `expose_catalog`, and every audit record carries it. Clients that listed unselected receipts through
 `catalog` must now ask the operator for this flag.
 
+## Why is a path not indexed? (`omission`)
+
+`omission(path | receipt, system?)` reads the intake ledger read-only and answers one inbox path or one
+receipt: `indexed`; `not-indexed` with a `disposition` (`excluded`, `needs-reader`, `needs-runtime`,
+`unreadable`, `empty`, `over-limit`, `skipped-asset`, `skipped-artifact`, `unsafe-path`, `failed`,
+`changed-since-intake`, `not-processed`, `pending-review`, `rejected`, `deferred`, `exception`,
+`deselected`, `not-selected`) and a body-free `reason` code (rule id, refusal or review code); or
+`unknown`, which means intake recorded nothing and is not the same as `not-indexed`. `inbox_file:
+missing` marks a path a later ingest run no longer found (moved or deleted). It lists nothing and holds
+no document text. By default the answer carries no system label, receipt ID or ledger state, and a
+`duplicate-of:<receipt>` reason names the receipt only when that receipt is selected; `--expose-catalog`
+adds them (an inbox path the caller did not supply is wrapped as `{untrusted_text: ...}`). It refuses a
+stale index. An instance upgraded from a ledger without the `omissions` table gets it from the next intake
+writer; until then the tool reports `unavailable`, and a path not seen since reports `unknown`.
+
 ## Version-pinned reads
 
 `get` takes an optional `expected_source_hash` (the 64-character SHA-256 `source_hash` an earlier read

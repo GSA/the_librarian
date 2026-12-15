@@ -127,7 +127,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     await session.initialize()
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "learnings",
+                                     {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "omission", "learnings",
                                       "find_conflicts", "contradictions"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
