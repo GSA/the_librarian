@@ -17,6 +17,7 @@ SOURCES = {
     "intake.sql": ("tools/intake/store.py", "DDL", "SCHEMA"),
     "corrections.sql": ("tools/review_events/corrections.py", "DDL", "SCHEMA"),
     "learnings.sql": ("tools/review_events/learnings.py", "DDL", "SCHEMA"),
+    "validity.sql": ("tools/review_events/validity.py", "DDL", "SCHEMA"),
     "contradictions.sql": ("tools/review_events/contradictions.py", "DDL", "SCHEMA"),
 }
 

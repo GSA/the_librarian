@@ -30,7 +30,7 @@ restated here.
 
   | Kind | Stores | Rule of thumb |
   |---|---|---|
-  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); agent contradictions (`LRCD`, same pattern, unverified reports against a quoted claim, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
+  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); agent contradictions (`LRCD`, same pattern, unverified reports against a quoted claim, never source authority); document validity (`LRVY`, same pattern, declared effective windows and successors per receipt) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
   | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
 
@@ -703,6 +703,46 @@ restated here.
   `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
   targets named by a Silver ontology or entity ID (`#fqr3`) and surfacing in Silver structured queries
   (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
+- **Document validity windows and successors, evaluated at read time** (Kata 252m). Standing
+  policies, SOPs and contracts change; receipt-level `correction_of` supersession only says a receipt
+  was replaced by an upload. `python -m tools.review_events.validity` keeps an append-only store at
+  `<review_events_home>/validity/validity.sqlite3` (contract `document-validity-v1`, schema
+  `tools/schemas/validity.sql`, application ID `LRVY`; the same hash-chained declarations and batches,
+  immutable triggers, `synchronous=FULL` on a rollback journal, writer lock, `--expected-state`,
+  idempotent `--request-id`, actor attribution, daily and manual snapshots, `verify-backup`,
+  same-lineage `restore`). It is a separate store for the reasons corrections are: a review-event kind
+  would change the contract hash every store pins, and a review-event append changes the review state
+  Docling selections bind, so every declaration would force a rebuild. A `declare` record names a
+  catalog receipt (it must exist; so must `source_receipt_id` and each successor), an inclusive
+  `effective_from` and/or `effective_to` date and up to 16 `superseded_by` receipts (which need
+  `effective_to`: the last day before the successors apply), and a reason. A later declaration for the
+  same receipt replaces the earlier one at read time and `clear` withdraws it; nothing is edited, and a
+  declaration that would make a successor cycle is refused. `intake FILE` records a
+  `document-validity-v1` file in one all-or-nothing transaction. No store means reads are unchanged;
+  an invalid store refuses the read. Retrieval (`tools/context_index/validity.py`) loads the store and
+  evaluates it against `as_of` (`--as-of` / MCP `as_of`, `YYYY-MM-DD`, default today in UTC, a malformed
+  date refused) when text is read, so neither recording nor moving `as_of` needs a rebuild. State is
+  `current`, `expired` (`as_of` after `effective_to`) or `not_yet_effective` (`as_of` before
+  `effective_from`); a document with no declaration is `current` with `declared: false`. Each `search`
+  hit, `get` piece and `get_many` document carries `validity` (`state`, window, `superseded_by` with each
+  successor's locators, `in_selection` and `state`, and for an expired document `current_successors`,
+  following expired successors along the chain, at most 16), and `as_of` is echoed on the result.
+  Expired and not-yet-effective text is never hidden: the document's confidence gains the stable reason
+  `expired-document` or `not-yet-effective` (`confidence.py`), so `search --low-confidence last|exclude`
+  treats it as low like any other low-confidence document, and compact and `get_many` documents keep it
+  at document level. `status` reports `validity` with documents by state on `as_of`. The declaration is
+  keyed by receipt, so it applies to the rendition(s) that cite that receipt; documents without a receipt
+  (`documents[]`) are always current. Dates are what a reviewer declared, not verified against the
+  source, and the store is not an access control. Covered by `tools.backups`, `tools.instance_backup`,
+  the scheduled `tools.store_audit` and the durability tests like the other authority stores. Evidence:
+  `tests/test_validity.py` (every state and inclusive boundary, open-ended windows, UTC default,
+  composition with other reasons, replace and clear, successor chains, bounds and cycles, search
+  ordering and exclusion, `get_many` and compact projections, CLI and status counts, malformed dates,
+  invalid-store refusal, atomic idempotent recording, file intake, backup, restore, audit and
+  tamper checks), `tests/test_store_durability.py::DocumentValidityStore`,
+  `tests/test_instance_backup.py::test_stores_are_verified_snapshots_with_their_revisions`,
+  `tests/test_mcp.py` (the `as_of` argument on every read tool). Not implemented: inferring
+  windows from document text, per-section windows, and automatic re-ranking by validity.
 - **Inbox exclusion rules and `deselect`** (Kata bvvc). `cohort classify|ingest|qualify` read an
   optional private `config/intake-exclusions.local.json` (or `--exclusions FILE`;
   `tools/intake/exclusions.py`, version 1, `rules[{id, reason?, globs?, extensions?}]`, first match
@@ -1288,7 +1328,7 @@ restated here.
   removed after the new snapshot verifies; nothing is deleted unless a verified
   snapshot remains in the window; a retention failure never fails the write.
   `python3 -m tools.backups status` and `prune` cover the catalog, the review events and (when it
-  exist) the claim corrections, agent learnings and agent contradictions (`--store catalog|review-events|claim-corrections|agent-learnings|agent-contradictions|all`);
+  exist) the claim corrections, agent learnings, agent contradictions and document validity (`--store catalog|review-events|claim-corrections|agent-learnings|agent-contradictions|document-validity|all`);
   `prune` is a dry run unless `--apply`. The claim-correction and agent-learning stores follow the same rules as the review events:
   `tools.review_events.corrections` has `backup`, `verify-backup` and `restore`, `backup_inventory` and
   `prune`, and `python -m tools.store_audit` replays it and checks its newest backup.
@@ -1333,7 +1373,7 @@ restated here.
 - **Instance backup (Kata t09t).** `python -m tools.instance_backup` (`create`, `verify`, `inspect`) writes one
   portable `<output>.tar.gz` with a `.sha256` file and a body-free `.manifest.json` (all `0600`; output must be
   outside the instance, new, and below no symlink). Stores come first: the catalog, review events, claim
-  corrections, agent learnings and agent contradictions (when initialized) through their own `backup` and verification, and the intake ledger through
+  corrections, agent learnings, agent contradictions and document validity (when initialized) through their own `backup` and verification, and the intake ledger through
   `Connection.backup` under the ledger writer lock followed by `integrity_check` and `foreign_key_check`;
   live databases, journals and locks are never read as files. They are taken one after another, so the
   manifest records each store's revision rather than claiming one instant. Then every retained file is
@@ -1378,8 +1418,8 @@ restated here.
   on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
-- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
-  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Implemented ports.** `Backup` (this section) and `DocumentStore` (next section). `Extractor` and `Retriever`
+  are declared with no backend; Katas haa0 and qmpw implement them and may refine their signatures.
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1405,6 +1445,49 @@ restated here.
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
+### DocumentStore port and the local backend (Kata 54rw; umbrella 5zyd)
+
+- **Port.** `DocumentStore` (`tools/substrate/ports.py`): `put(bytes, expected_sha256, provenance) -> Version`,
+  `versions(document_id)`, `get_version`, `read`, `mark_superseded`, `verify_integrity`,
+  `changes(cursor, limit)` and `audit_integrity`. A refusal is a `DocumentStoreFailure` with a short code
+  (`digest-mismatch`, `integrity-mismatch`, `supersession-refused`, `unknown-version`, `unknown-document`,
+  `cursor-expired`, `invalid-provenance`, `ambiguous-chain`; a refusal that came from intake keeps the intake
+  code, for example `submission_conflict`). `registry.document_store(root, "local")` returns the backend.
+- **Local backend.** `tools/substrate/local_document_store.py` (`LocalDocumentStore`) adds no storage. `put`
+  checks the digest first (nothing is staged on a mismatch), then calls `tools.intake.upload.submit`, so the
+  retained file, its sidecar, the ledger stage and the catalog receipt are exactly what intake always wrote
+  and the no-hand-edit rule is unchanged. A **version** is a catalog `A-upload-<submission>-original`
+  artifact (its ID is the version ID; `sha256` and `size` are its pin). A **document** is the chain of
+  versions linked by the catalog's `version-of` relationships; its ID is the first version's ID.
+  `provenance` takes `submission_id`, `name`, `format`, `actor`, `reason` and optionally `supersedes` (a
+  version ID: the new version corrects it, intake's `correction_of`) and `origin_*` fields.
+- **Dedup and re-ingest.** The same document and bytes again return the same version and write nothing.
+  A submission ID reused with other bytes is refused (`submission_conflict`). New bytes under a new
+  submission ID with `supersedes` extend the chain; the same bytes under another name are a separate document.
+- **Supersession.** The catalog's `version-of` link is the chain and it is written by `put(..., supersedes=)`.
+  `mark_superseded` only confirms an existing link (idempotent, never writes) and refuses a cycle, a self-link,
+  a version that already has another successor (checked by `put` under intake's upload lock, through
+  `upload.submit(guard=)`, so two concurrent corrections cannot both commit), and versions of different documents. A version has at most one
+  successor; two successors raise `ambiguous-chain`.
+- **Integrity.** `read` re-hashes the retained file against the catalog pin (`context_index.integrity.read_verified`)
+  and refuses changed, missing or unsafe bytes. `verify_integrity` returns `False` for those instead of
+  raising. `audit_integrity` is `integrity.audit` unchanged (report shape, exit status, `--record`).
+- **Change feed.** `changes(cursor)` lists original versions written after the cursor in catalog order, plus the
+  version each one corrected (its `superseded_by` changed). The cursor is `<catalog store id>:<revision>:<ordinal>`.
+  A cursor from another catalog, malformed, or at a position no write occupies (past the head, or between writes) raises `cursor-expired`; it never restarts from the
+  beginning. Pages never repeat or skip a write.
+- **Callers.** `intake submit-file`, the cohort receipt path (`cohort_ingest._process`, `_stage_receipts`) and
+  `python -m tools.context_index.integrity audit` reach the backend through the port. Output, exit codes and
+  stored bytes are unchanged. Intake's ledger, catalog, `file_identity` and `store_audit` stay where they were;
+  the other readers of retained files (`upload.read_file`, `integrity.read_verified` by path) are local-backend
+  internals and are not part of the port.
+- **No storage change.** No schema, receipt or file layout changed; snapshots are untouched. `store_audit`
+  and the full suite are the acceptance checks.
+- **Contract tests.** `DocumentStoreContract` in `tests/substrate_contract.py` (synthetic bytes only) checks
+  digest-mismatch rejection, dedup, re-ingest as a superseded chain, a move/rename, supersession rules,
+  integrity-changed (via a `tamper` hook), unknown identifiers and the cursor rules. Evidence:
+  `tests/test_substrate_local_document_store.py` (the contract plus local specifics and the three callers).
 
 ## 5. Catalog validation, writers and cost
 
@@ -1524,8 +1607,8 @@ supersedes the daily full check kept by Kata qwtp (D2).
   backup, as for every snapshot older than the one just written.
 - **Scheduled audit.** `python -m tools.store_audit --root ROOT` replays the catalog
   (`status --audit`), the review events (`status --audit`, which also re-baselines the receipt),
-  the claim corrections, agent learnings and agent contradictions when those stores exist (reported as `claim-corrections`,
-  `agent-learnings` and `agent-contradictions`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
+  the claim corrections, agent learnings, agent contradictions and document validity when those stores exist (reported as `claim-corrections`,
+  `agent-learnings`, `agent-contradictions` and `document-validity`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
   verifies the newest backup of every store but the ledger against its receipt (`--no-backups` skips that), and prints one body-free JSON object:
   `ok`, and per store `ok`, the state it verified or the refusal, and the seconds taken. A failing
   store is reported and the others still run; exit status 0 when everything verified, 1 when any

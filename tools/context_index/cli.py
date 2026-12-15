@@ -13,7 +13,9 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import conflicts, contradictions, corrections, evidence, flags as integrity_flags
+from tools.context_index import (
+    conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+)
 from tools.context_index.packets import (
     compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -27,7 +29,10 @@ def arguments(argv=None):
     parser.add_argument("--db", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build")
-    commands.add_parser("status")
+    state = commands.add_parser("status")
+    state.add_argument("--as-of", metavar="YYYY-MM-DD",
+                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                            "expired and not-yet-effective text is marked low confidence, never hidden")
     find = commands.add_parser("search")
     find.add_argument("query")
     find.add_argument("--limit", type=int, default=5)
@@ -35,6 +40,9 @@ def arguments(argv=None):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    find.add_argument("--as-of", metavar="YYYY-MM-DD",
+                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                           "expired and not-yet-effective text is marked low confidence, never hidden")
     conflict = commands.add_parser(
         "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
                                "among the literal search hits for a query; read-only, no model")
@@ -62,6 +70,9 @@ def arguments(argv=None):
     heads.add_argument("locator")
     heads.add_argument("--max-output-chars", type=int,
                        help="Limit the complete serialized outline, including its final newline")
+    get.add_argument("--as-of", metavar="YYYY-MM-DD",
+                     help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                          "expired and not-yet-effective text is marked low confidence, never hidden")
     many = commands.add_parser("get-many", help="Retrieve 1..10 complete packets sharing exact source spans")
     many.add_argument("locators", nargs="*")
     many.add_argument("--max-chars", type=int, default=30000,
@@ -73,6 +84,9 @@ def arguments(argv=None):
     many.add_argument("--expected-source-hash", action="append", default=[], metavar="LOCATOR=HASH",
                       help="Pin a requested locator (as given) to a SHA-256 source hash; repeatable. "
                            "A mismatch returns that request as status stale with no text")
+    many.add_argument("--as-of", metavar="YYYY-MM-DD",
+                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
+                           "expired and not-yet-effective text is marked low confidence, never hidden")
     render = commands.add_parser(
         "evidence-render", help="Print a cited, version-bound evidence block for a Kata issue or comment")
     render.add_argument("locators", nargs="*")
@@ -240,23 +254,26 @@ def main(argv=None):
                 result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
                                   superseded_receipts=superseded_count,
                                   claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                  validity=document_validity.read(connection, root, args.as_of).summary(connection),
                                   agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
-                                low_confidence=args.low_confidence)
+                                low_confidence=args.low_confidence, as_of=args.as_of)
             elif args.command == "find-conflicts":
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
-                                expected_source_hash=args.expected_source_hash, offset=args.offset)
+                                expected_source_hash=args.expected_source_hash, offset=args.offset,
+                                as_of=args.as_of)
                 if args.format == "compact":
                     result = compact_packet(result)
             elif args.command == "outline":
                 result = outline(connection, args.locator, root=root)
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
-                                     format_=args.format, root=root, expected_source_hashes=pins)
+                                     format_=args.format, root=root, expected_source_hashes=pins,
+                                     as_of=args.as_of)
             elif args.command == "evidence-render":
                 result = evidence.render(connection, args.locators, args.max_chars, root=root)
             elif args.command == "evidence-check":

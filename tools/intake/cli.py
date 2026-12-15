@@ -6,6 +6,7 @@ import sys
 
 from . import adapters, progress, progress_render, progress_serve, runner, store, upload
 from .contracts import IntakeError, decode, decode_request, require
+from tools.substrate import registry
 
 
 def read_input(path):
@@ -140,7 +141,7 @@ def main(argv=None):
                 origin_kind=args.origin_kind,
                 agent_generated=_agent_generated(args),
                 expected_sha256=args.expected_sha256)
-            result = upload.submit(args.root, args.file, value)
+            result = registry.document_store(args.root).submit_file(args.file, value)
         elif args.command == "drop-scan":
             result = upload.drop_scan(args.drop)
         elif args.command == "drop-submit":
