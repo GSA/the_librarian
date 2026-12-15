@@ -17,7 +17,7 @@ not a graph server and never an authority: delete it and `silver build` recomput
   index holds), the document's source hash and receipt, a `confidence-v1` label and an `open`/`resolved`/`none`
   `correction_status`. The `evidence` table lists every locator behind a node. A partial Collector scan gives the
   `partial-scan` reason; an open claim correction placed on the cited line (or, for a structured record, anywhere
-  in it) adds `open-correction`; an accepted learning's facts are `agent-generated`. A node's label is normal when any
+  in it) adds `open-correction`; an accepted learning's facts are `agent-generated`, keep every corpus citation the index holds as evidence and carry the learning's ID, summary, actor and time (`attribution`). A node's label is normal when any
   of its evidence is normal, otherwise it carries every reason. Nothing is dropped.
 - **Rule-based extraction, no model.** A structured record yields the fields it holds. Prose yields a fact only from an
   explicit labelled line outside fenced code (`Process:`, `Workflow:`, `Capability:`, `Actor:`, `Role:`, `System:`,
@@ -37,8 +37,8 @@ not a graph server and never an authority: delete it and `silver build` recomput
   confidence codes, evidence and every touching edge (direction, other node, evidence). Output is discovery only;
   cite by reading the evidence locators with `get`.
 - **Evidence.** `tests/test_silver_projection.py` (`RecordTests`; `ProjectionTests`: normalization, typed edges cited
-  to index locators, no guessed CI, partial scan and revision propagation; `OntologyTests`: labelled statements,
-  unlabelled prose, unresolved dependencies, open correction, accepted learnings, CLI; `SelectionBoundaryTests`;
+  to index locators, no guessed CI, partial scan and revision propagation; `OntologyTests`: labelled statements, ambiguous CI names,
+  unlabelled prose, unresolved dependencies, open correction, accepted learnings with every indexed citation and their attribution, CLI; `SelectionBoundaryTests`;
   `FreshnessTests`: determinism, missing/stale refusal, failed build keeps the prior file, correction staleness).
   Retrieval-quality eval: `tests/silver_eval.py` / `tests/test_silver_eval.py` (synthetic corpus, six business
   questions; search alone answers three, the projection all six, each with locators the index holds).

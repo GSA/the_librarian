@@ -72,7 +72,7 @@ CREATE TABLE ontology_edges (
 CREATE TABLE evidence (
     owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
     source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
-    PRIMARY KEY (owner_id, locator));
+    attribution TEXT, PRIMARY KEY (owner_id, locator));
 CREATE INDEX ontology_edges_from ON ontology_edges(from_id);
 CREATE INDEX ontology_edges_to ON ontology_edges(to_id);
 
@@ -213,7 +213,8 @@ class Graph:
 
     def add(self, table, node_id, row, evidence):
         self.rows[table].setdefault(node_id, row)
-        self.evidence.setdefault(node_id, {}).setdefault(evidence["locator"], evidence)
+        for item in (evidence, *evidence.get("also", ())):
+            self.evidence.setdefault(node_id, {}).setdefault(item["locator"], item)
         return node_id
 
     def replace(self, table, node_id, row, evidence):
@@ -355,44 +356,58 @@ def statements(graph, reader, path, lines, scope=None, evidence_for=None, extra=
 
 
 def learned(graph, reader, snapshot):
-    """Statements of accepted agent learnings, each cited to a corpus ``path#line-N`` the index holds.
+    """Statements of accepted agent learnings, each cited to corpus ``path#line-N`` locators the index holds.
 
-    A learning whose summary is a labelled statement is read like a document line, anchored at its first
-    citation and in the process its ``scope`` names; it is marked ``agent-generated`` (low confidence), so it
-    never reads as source text. Unaccepted learnings and learnings citing nothing indexed add nothing."""
+    A learning whose summary is a labelled statement is read like a document line, in the process its ``scope``
+    names. Every citation the index holds becomes evidence of what it asserts (the first is the main locator);
+    a citation outside the selection is skipped, and a learning none resolve adds nothing. The evidence carries
+    the learning's attribution (ID, summary, actor, time, basis), is marked ``agent-generated`` (low confidence) and
+    so never reads as source text. Unaccepted learnings add nothing."""
     if snapshot is None:
         return
     for record in snapshot.learnings:
         if snapshot.disposition(record["learning_id"]) != "accepted":
             continue
-        cited = [c["locator"] for c in record["citations"] if c["type"] == "corpus"
-                 and re.fullmatch(r".+#line-\d+", c["locator"])]
-        evidence = reader.evidence(*(cited[0].rsplit("#line-", 1)[0], int(cited[0].rsplit("-", 1)[1])), extra=(
-            "agent-generated", ["Accepted agent learning " + record["learning_id"]])) if cited else None
-        if evidence is None:
+        extra = ("agent-generated", ["Accepted agent learning " + record["learning_id"]])
+        found = []
+        for citation in record["citations"]:
+            path, _, line = citation["locator"].rpartition("#line-") if citation["type"] == "corpus" else ("", "", "")
+            evidence = reader.evidence(path, int(line), extra=extra) if line.isdigit() else None
+            if evidence is not None:
+                found.append(evidence)
+        if not found:
             continue
+        attribution = {"learning_id": record["learning_id"], "summary": record["summary"], "actor": record["actor"],
+                       "recorded_at": record["recorded_at"], "basis": record["basis"], "kind": record["kind"]}
+        evidence = {**found[0], "attribution": attribution,
+                    "also": [{**other, "attribution": attribution} for other in found[1:]]}
         scope = next((key for key, row in sorted(graph.rows["business_processes"].items())
                       if record["scope"] and records.normal(row["name"]) == records.normal(record["scope"])), None)
         statements(graph, reader, evidence["path"], [(1, record["summary"])], scope, lambda _n: evidence)
 
 
 def resolve(graph):
-    """Resolve ``Depends on:`` and ``Uses CI:`` statements to nodes named exactly; the rest are counted."""
+    """Resolve ``Depends on:`` and ``Uses CI:`` statements to the one node named exactly.
+
+    A name that matches no node, or more than one (two CIs with one name, a process and an entity), is counted
+    unresolved and gets no edge."""
     def named(table, *columns):
         found = {}
         for key, row in sorted(graph.rows[table].items()):
             for column in columns:
-                found.setdefault(records.normal(row[column]), key)
+                found.setdefault(records.normal(row[column]), set()).add(key)
         return found
     processes, entities = named("business_processes", "name"), named("domain_entities", "name")
     items = named("cmdb_items", "name", "sys_id")
     for label, source, value, evidence in graph.pending:
         name = records.normal(value)
-        target = (processes.get(name) or entities.get(name)) if label == "depends on" else items.get(name)
-        if target is None or target == source:
+        candidates = (processes.get(name, set()) | entities.get(name, set()) if label == "depends on"
+                      else items.get(name, set())) - {source}
+        if len(candidates) != 1:
             graph.unresolved += 1
         else:
-            graph.edge("depends_on" if label == "depends on" else "references_ci", source, target, evidence)
+            graph.edge("depends_on" if label == "depends on" else "references_ci", source, next(iter(candidates)),
+                       evidence)
 
 
 def catalog_revisions(graph, connection):
@@ -438,9 +453,10 @@ def write(connection, graph):
             connection.execute(f"INSERT INTO {table} (id,{','.join(columns)},receipt_id,path,locator,source_hash,"
                                f"confidence,correction_status) VALUES ({marks})", values)
             connection.executemany(
-                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?)",
                 [(key, item["locator"], item["receipt_id"], item["path"], item["source_hash"],
-                  canonical(item["confidence"]), item["correction_status"]) for item in evidence])
+                  canonical(item["confidence"]), item["correction_status"],
+                  canonical(item["attribution"]) if item.get("attribution") else None) for item in evidence])
     for key, history in sorted(graph.revisions.items()):
         if key in graph.rows["work_items"]:
             connection.executemany(
@@ -535,7 +551,8 @@ def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
 def evidence_of(target, owner):
     return [{"locator": row["locator"], "receipt_id": row["receipt_id"], "source_hash": row["source_hash"],
              "confidence": confidence.codes(json.loads(row["confidence"])),
-             "correction_status": row["correction_status"]}
+             "correction_status": row["correction_status"],
+             **({"attribution": json.loads(row["attribution"])} if row["attribution"] else {})}
             for row in target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,))]
 
 

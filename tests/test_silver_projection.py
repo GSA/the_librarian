@@ -269,6 +269,44 @@ class OntologyTests(SilverCase):
         edge = next(e for e in self.rows("SELECT * FROM ontology_edges") if e["from_id"] == supervisor["id"])
         self.assertEqual((edge["edge_type"], edge["to_id"]), ("participates_in", reissue["id"]))
 
+    def test_a_ci_name_shared_by_two_items_is_unresolved_not_guessed(self):
+        twin = fx.servicenow_event(21, 71, "cmdb_ci", "ci0009", {"name": "invoice-service",
+                                   "sys_class_name": "cmdb_ci_appl", "operational_status": "1"},
+                                   "2027-01-11T08:00:00Z")
+        result = self.project([*work_events(), process_event(), twin])
+        self.assertEqual(result["cmdb_items"], 3)
+        reissue = self.by_name("business_processes")["Invoice reissue"]["id"]
+        self.assertEqual([e for e in self.rows("SELECT * FROM ontology_edges")
+                          if e["edge_type"] == "references_ci" and e["from_id"] == reissue], [])
+        self.assertGreaterEqual(result["unresolved_references"], 1)
+
+    def test_a_learning_keeps_every_indexed_citation_and_its_attribution(self):
+        self.project_process()
+        reissue = self.by_name("business_processes")["Invoice reissue"]
+        settlement = self.by_name("business_processes")["Payment settlement"]
+        learnings.initialize(self.root)
+        outside = {"type": "corpus", "locator": "data/extractions/.local/D99/" + "0" * 64 + "/extraction.json#line-1",
+                   "receipt_id": None, "ref": None}
+        cites = [outside, {"type": "corpus", "locator": reissue["locator"], "receipt_id": None, "ref": None},
+                 {"type": "corpus", "locator": settlement["locator"], "receipt_id": None, "ref": None}]
+        learnings.append(self.root, [{"kind": "finding", "summary": "Actor: Finance supervisor", "detail": None,
+                                      "basis": "observed", "scope": "Invoice reissue", "citations": cites, "tags": [],
+                                      "task_ref": None, "session_ref": None}], "agent", "req-l3",
+                         learnings.read(self.root).state["state_token"])
+        record = learnings.read(self.root).learnings[0]
+        learnings.append(self.root, [{"learning_id": record["learning_id"], "disposition": "accepted",
+                                      "reason": "Confirmed.", "superseded_by": None}], "operator", "req-l4",
+                         learnings.read(self.root).state["state_token"])
+        self.build_silver()
+        supervisor = self.by_name("domain_entities")["Finance supervisor"]
+        self.assertIn(supervisor["locator"], {reissue["locator"], settlement["locator"]})
+        with self.reading() as target:
+            shown = silver.query(target, "domain_entities", text="Finance supervisor")["rows"][0]
+        self.assertEqual({e["locator"] for e in shown["evidence"]}, {reissue["locator"], settlement["locator"]})
+        self.assertEqual({e["attribution"]["learning_id"] for e in shown["evidence"]}, {record["learning_id"]})
+        self.assertEqual(shown["evidence"][0]["attribution"]["actor"], "agent")
+        self.assertEqual(shown["edges"][0]["evidence"][0]["attribution"]["summary"], "Actor: Finance supervisor")
+
     def test_the_cli_status_and_query_read_the_fresh_projection(self):
         import io
         from unittest import mock
