@@ -107,6 +107,13 @@ def arguments(argv=None):
     events.add_argument("--limit", type=int, default=10)
     events.add_argument("--after", type=int, default=0)
     events.add_argument("--max-chars", type=int, default=60000)
+    omission = commands.add_parser(
+        "omission", help="Why an inbox path or a receipt is not indexed (body-free; point lookup, never a list)")
+    omission.add_argument("--path", help="inbox-relative path")
+    omission.add_argument("--receipt", help="receipt ID, e.g. D12")
+    omission.add_argument("--system", help="narrow a path to one cohort label")
+    omission.add_argument("--expose", action="store_true",
+                          help="also return system, receipt, ledger state and un-selected duplicate targets")
     return parser.parse_args(argv)
 
 
@@ -198,6 +205,14 @@ def main(argv=None):
             fail(f"Corpus root is not a directory: {root}")
         if args.command == "review-events":
             sys.stdout.write(review_events(root, args))
+            return 0
+        if args.command == "omission":
+            from tools import omission_lookup
+            selection = Selection(root, args)
+            result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
+                                      receipt=args.receipt, system=args.system, expose=args.expose)
+            selection.recheck()
+            sys.stdout.write(render_result(result))
             return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()
