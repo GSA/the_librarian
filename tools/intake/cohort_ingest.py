@@ -525,6 +525,12 @@ def _identify(root, entry, system, known):
     return superseded, known
 
 
+def _documents(root):
+    """The ``DocumentStore`` that retains and registers the cohort's originals (``local``: ``upload``)."""
+    from tools.substrate import registry  # lazy: the local backend imports this package
+    return registry.document_store(root)
+
+
 def _descriptor(entry, system, actor, superseded):
     return upload.descriptor(
         submission_id=entry["submission_id"], format_name=entry["format"], correction_of=superseded,
@@ -559,8 +565,8 @@ def _process(root, inbox, entry, system, actor, heads=None):
         return _receipt_refused(next(iter(failed.values())))
     superseded, known = _identify(root, entry, system, known)
     try:
-        ack = upload.submit(root, source_path(inbox, entry), _descriptor(entry, system, actor, superseded),
-                            known=known)
+        ack = _documents(root).submit_file(source_path(inbox, entry), _descriptor(entry, system, actor, superseded),
+                                           known=known)
     except LedgerBusy:
         raise  # retried by _settled, never reported as a receipt refusal
     except IntakeError as error:
@@ -690,7 +696,7 @@ def _stage_receipts(root, inbox, entries, system, actor, outcomes, heads=None):
     staged = []
     merged = {c: v for _, known, _ in identified for c, v in known.items()}
     try:
-        results = upload.stage_submissions(root, [item for _, _, item in identified], known=merged)
+        results = _documents(root).stage_files([item for _, _, item in identified], known=merged)
     except LedgerBusy:
         for entry, _, _ in identified:
             _conflict(entry)

@@ -864,10 +864,16 @@ def stage_submission(root, path, value, *, known=None):
         return _stage_locked(root, path, value, known)
 
 
-def submit(root, path, value, *, known=None):
-    """Stage, publish and register one explicitly supplied file; return its acknowledgment."""
+def submit(root, path, value, *, known=None, guard=None):
+    """Stage, publish and register one explicitly supplied file; return its acknowledgment.
+
+    ``guard``, when given, is called while the upload lock is held and before anything is read or staged;
+    a refusal it raises stops the submission with nothing written (the DocumentStore port checks supersession here).
+    """
     root = store.safe(root)
     with upload_lock(root):
+        if guard is not None:
+            guard()
         correlation_id, existing = _stage_locked(root, path, value, known)
         cached = settled(known, correlation_id)
         if cached:
