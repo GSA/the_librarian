@@ -52,7 +52,7 @@ import tarfile
 import tempfile
 import zlib
 
-from tools import durable, policy
+from tools import durable, policy, stores
 from tools.substrate.errors import BackupFailure
 
 SCHEMA = "librarian-instance-backup/1"
@@ -62,10 +62,7 @@ CHUNK = 1024 * 1024
 MAX_META_BYTES = 512 * 1024 * 1024
 SECTIONS = ("stores", "instance", "config", "selection", "documents", "sources", "human-dropbox",
             "extractions", "findings", "archives")
-APPLICATION_IDS = {"catalog": 0x4C434154, "review-events": 0x4C524556, "claim-corrections": 0x4C52434F,
-                   "agent-learnings": 0x4C524C47, "agent-contradictions": 0x4C524344,
-                   "document-validity": 0x4C525659, "answer-cards": 0x4C524143,
-                   "intake-ledger": 0x4C494E54}
+LEDGER_APPLICATION_ID = 0x4C494E54  # the authority stores' identities come from ``tools.stores``
 # Credential files by well-known name only: a source document called "tokens.md" is content, not a secret.
 SECRET = re.compile(r"^(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json"
                     r"|.*\.(pem|p12|pfx))$", re.IGNORECASE)
@@ -117,16 +114,17 @@ def _layout(root):
 # ------------------------------------------------------------------------------------------ stores
 
 
-def _authority(root, sources, entries, name, locations, take, verify):
-    database = locations(root)[1]
+def _authority(root, sources, entries, store):
+    module = store.load()
+    database = module.locations(root)[1]
     if not database.exists():
         return
-    snapshot = Path(take(root)["snapshot"])
-    state = verify(snapshot)
+    snapshot = Path(module.backup(root)["snapshot"])
+    state = store.verify(root)(snapshot)
     path = _relative(root, database)
     sources[path] = snapshot
-    entries.append({"name": name, "kind": "authority", "path": path, "sha256": durable.sha256_file(snapshot),
-                    "bytes": snapshot.stat().st_size, "application_id": APPLICATION_IDS[name],
+    entries.append({"name": store.name, "kind": "authority", "path": path, "sha256": durable.sha256_file(snapshot),
+                    "bytes": snapshot.stat().st_size, "application_id": store.application_id(),
                     "store_id": state["store_id"], "revision": state["revision"],
                     "records": state.get("records", state.get("events", state.get("entries"))), "state_token": state["state_token"]})
 
@@ -138,23 +136,11 @@ def _online_backup(connection, target):
 
 def _snapshot_stores(root, staging):
     """``(entries, sources)``: one descriptor per store and the file to archive at each store path."""
-    from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings, validity
 
     entries, sources = [], {}
-    _authority(root, sources, entries, "catalog", catalog.locations, catalog.backup, catalog.verify_backup)
-    _authority(root, sources, entries, "review-events", events.locations, events.backup,
-               lambda path: events.verified_snapshot(path, root))
-    _authority(root, sources, entries, "claim-corrections", corrections.locations, corrections.backup,
-               corrections.verified_snapshot)
-    _authority(root, sources, entries, "agent-learnings", learnings.locations, learnings.backup,
-               learnings.verified_snapshot)
-    _authority(root, sources, entries, "document-validity", validity.locations, validity.backup,
-               validity.verified_snapshot)
-    _authority(root, sources, entries, "agent-contradictions", contradictions.locations, contradictions.backup,
-               contradictions.verified_snapshot)
-    _authority(root, sources, entries, "answer-cards", cards.locations, cards.backup, cards.verified_snapshot)
+    for store in stores.AUTHORITY:
+        _authority(root, sources, entries, store)
     ledger_db = ledger.locations(root)[2]
     if ledger_db.exists():
         staged = Path(staging) / "intake.sqlite3"
@@ -164,7 +150,7 @@ def _snapshot_stores(root, staging):
         durable.fsync_file(staged)
         entry = {"name": "intake-ledger", "kind": "operational", "path": _relative(root, ledger_db),
                  "sha256": durable.sha256_file(staged), "bytes": staged.stat().st_size,
-                 "application_id": APPLICATION_IDS["intake-ledger"], "revision": None,
+                 "application_id": LEDGER_APPLICATION_ID, "revision": None,
                  "store_id": None, "records": None, "state_token": None}
         entry["records"] = _check_embedded(staged, entry)
         sources[entry["path"]] = staged

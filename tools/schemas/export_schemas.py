@@ -10,16 +10,14 @@ import sys
 
 HOME = Path(__file__).resolve().parent
 ROOT = HOME.parents[1]
-SOURCES = {
-    "catalog.sql": ("tools/catalog/storage.py", "SQL", "VERSION"),
-    "review-events.sql": ("tools/review_events/event_history.py", "SQL", "VERSION"),
+if str(ROOT) not in sys.path:  # lets `python tools/schemas/export_schemas.py` import `tools`
+    sys.path.insert(0, str(ROOT))
+
+from tools import stores  # noqa: E402
+SOURCES = {  # the authority stores come from the descriptor table; the derived index and ledger are listed here
+    **{store.schema_file: (store.source(), store.ddl, store.version) for store in stores.AUTHORITY},
     "context-index.sql": ("tools/context_index/context_index.py", "DDL", "SCHEMA"),
     "intake.sql": ("tools/intake/store.py", "DDL", "SCHEMA"),
-    "corrections.sql": ("tools/review_events/corrections.py", "DDL", "SCHEMA"),
-    "learnings.sql": ("tools/review_events/learnings.py", "DDL", "SCHEMA"),
-    "cards.sql": ("tools/review_events/cards.py", "DDL", "SCHEMA"),
-    "validity.sql": ("tools/review_events/validity.py", "DDL", "SCHEMA"),
-    "contradictions.sql": ("tools/review_events/contradictions.py", "DDL", "SCHEMA"),
 }
 
 

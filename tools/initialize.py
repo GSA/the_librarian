@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools import policy
+from tools import policy, stores
 from tools.intake import store as intake_store
 
 
@@ -84,15 +84,10 @@ def main(argv=None):
             )
         roots = policy.validate_instance_roots(root)
         reports = []
-        for module, path in (
-            ("tools.catalog.catalog_store", Path(roots["catalog_home"]) / "catalog.sqlite3"),
-            ("tools.review_events.event_store", Path(roots["review_events_home"]) / "events.sqlite3"),
-            ("tools.review_events.learnings", Path(roots["review_events_home"]) / "learnings/learnings.sqlite3"),
-            ("tools.review_events.cards", Path(roots["review_events_home"]) / "cards/cards.sqlite3"),
-            ("tools.review_events.contradictions",
-             Path(roots["review_events_home"]) / "contradictions/contradictions.sqlite3"),
-        ):
-            reports.append(command(root, module, "status" if (root / path).exists() else "init"))
+        for store in stores.AUTHORITY:
+            if store.init_by_default:  # the others are created on first use
+                exists = store.load().locations(root, allow_missing=True)[1].exists()
+                reports.append(command(root, store.module, "status" if exists else "init"))
         instance = policy.record_instance_binding(root)
         manifest = policy.selection_path(root)
         path = root / roots["context_index_db"]
