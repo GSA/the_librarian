@@ -1294,8 +1294,9 @@ restated here.
   on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
-- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
-  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Implemented ports.** `Backup` (this section) and `Extractor` (next section) have a `local` backend.
+  `DocumentStore` and `Retriever` are declared with no backend; Katas 54rw and qmpw implement them and may
+  refine their signatures.
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1321,6 +1322,44 @@ restated here.
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
+### Extractor port and the local backend (Kata haa0; umbrella 5zyd)
+
+- **Port.** `Extractor` (`tools/substrate/ports.py`) has `capabilities()` (format -> the subset of `detect`,
+  `retain`, `metadata`, `text`, `pages` it claims), `available(format)` (None, or the short code why it cannot
+  run here: `needs-converter-runtime`, `needs-converter-sandbox`, `docling-not-provisioned`, `root-required`),
+  `detect(content, name=)` (a `Detection`: the format, or a refusal code), `engine(format)`,
+  `extract(version, content, format=, name=)` -> `Rendition`, and `text`, `pages`, `metadata` that read a
+  rendition. `Rendition` carries the format, the engine identity (the extractor hash the extraction envelope
+  already pins as `extractor.sha256`), the SHA-256 of its canonically encoded payload, the confidence reason
+  codes (`converted-format` for office/RTF/PDF text layers, `machine-ocr` for OCR; computed by
+  `confidence.for_rendition`, so they cannot drift) and the payload itself. A refusal raises
+  `ExtractionFailure` whose `code` is the engine's own stable code (`container-invalid`, `needs-converter-runtime`,
+  `extract-pixel-limit`, ...) or `unsupported-format`, `version-mismatch` (the bytes are not the retained
+  version, so `retain` fails closed), `over-limit` or `root-required`.
+- **Local backend.** `tools/substrate/local_extractor.py` (`LocalExtractor`, `registry.extractor("local",
+  root=..., settings=...)`) routes to code that is unchanged: text, Gemini transcripts, MIME HTML and ODT to
+  `tools/extraction/extract.py` and `mhtml.py`; Office packages, RTF and legacy binary Office to `convert.py`
+  (stdlib worker; legacy files through the sandboxed LibreOffice of `office_runtime.py`); PDFs page by page
+  (embedded text layer, per-page OCR fallback) to `pdf_pages.py` and images to `pdf_image.py` (pinned offline
+  Docling). Claims: every format has `detect`, `retain` and `text`; `odt` adds `metadata` (document title and
+  properties from `meta.xml`); `pdf` and `image` add `pages`. A claim exists only where a fixture exercises it.
+- **Callers go through the port.** `cohort_ingest._format` (classification) calls `detect`; the parse-ahead
+  job `cohort_ingest.preparse` calls `payload` (the payload alone, so a parse is not hashed twice) and the engine
+  hash it remembers comes from `engine`; `docsync.suffix_of` calls `reader_version`; `adapters.extractor_for`
+  calls `lifecycle`. `payload`, `reader_version` and `lifecycle` are local-backend methods, not port methods: the
+  catalog lifecycle (`bundle`, `prepare`, `register_batch` in each module) still publishes renditions and
+  registers them, and is not part of the port. Rendition files, run IDs, request names, ledger stages and
+  dispositions are unchanged.
+- **Contract tests.** `tests/substrate_contract.py` has `ExtractorContract` and `Fixture`: a backend names one
+  synthetic fixture per claimed format and the contract checks detection, the rendition's version binding, engine
+  and reasons, text, pages and metadata (and their absence where not claimed), `retain` (altered bytes fail with
+  `version-mismatch`), coded refusals and unsupported formats. A declared format without a fixture fails.
+  Evidence: `tests/test_substrate_local_extractor.py` (the local backend passes the contract for all twelve
+  formats, with stand-ins only for the pinned Docling runtime and LibreOffice; intake reaches the port; each
+  format's lifecycle module and request-name suffix are unchanged), `tests/test_substrate_ports.py`, and the
+  existing `test_convert.py`, `test_pdf_image.py`, `test_pdf_pages.py`, `test_mhtml.py`, `test_hostile_input.py`.
+  Real-runtime accuracy is not claimed here; the fixture-qualified coverage matrix is Kata efa2.
 
 ## 5. Catalog validation, writers and cost
 

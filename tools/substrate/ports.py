@@ -1,14 +1,14 @@
 """The substrate ports as typed, runtime-checkable Protocols.
 
-Only ``Backup`` has a backend today (``tools.substrate.local_backup``). ``DocumentStore``, ``Extractor`` and
-``Retriever`` are declared so their Katas (54rw, haa0, qmpw) implement the same names; their signatures may be
-refined there. Every method is body-free by contract: results hold hashes, counts and identifiers, never
+``Backup`` (``tools.substrate.local_backup``) and ``Extractor`` (``tools.substrate.local_extractor``) have a
+``local`` backend today. ``DocumentStore`` and ``Retriever`` are declared so their Katas (54rw, qmpw) implement
+the same names; their signatures may be refined there. Every method is body-free by contract: results hold hashes, counts and identifiers, never
 source document text, except ``SearchHit.excerpt`` and extraction output, which are the point of those ports.
 """
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
-from tools.substrate.values import ChangePage, Rendition, SearchHit, Version
+from tools.substrate.values import ChangePage, Detection, Rendition, SearchHit, Version
 
 
 @runtime_checkable
@@ -32,15 +32,39 @@ class DocumentStore(Protocol):
     def changes(self, cursor: str | None = None) -> ChangePage: ...
 
 
+CAPABILITIES = ("detect", "retain", "metadata", "text", "pages")
+
+
 @runtime_checkable
 class Extractor(Protocol):
-    """Turns a retained version into a rendition, per format."""
+    """Turns a retained version into a rendition, per format.
+
+    ``capabilities`` maps each format a backend claims to the subset of ``CAPABILITIES`` it claims for it:
+    ``detect`` (recognises the format from bytes and name), ``retain`` (the rendition stays bound to the
+    unchanged retained version), ``metadata`` (document-level properties), ``text`` and ``pages`` (text
+    located by page). A claim is only as good as the fixture that exercises it (Kata efa2). ``available``
+    is None when ``format`` can run in this runtime, else the short code that says why not. ``text``, ``pages``
+    and ``metadata`` read what a rendition holds (``pages`` is empty for a format without pages). Failures
+    raise ``tools.substrate.errors.ExtractionFailure``.
+    """
 
     name: str
 
     def capabilities(self) -> Mapping[str, frozenset[str]]: ...
 
-    def extract(self, version: Version, content: bytes, *, format: str) -> Rendition: ...
+    def available(self, format: str) -> str | None: ...
+
+    def detect(self, content: bytes, *, name: str) -> Detection: ...
+
+    def engine(self, format: str) -> str: ...
+
+    def extract(self, version: Version, content: bytes, *, format: str, name: str = "") -> Rendition: ...
+
+    def text(self, rendition: Rendition) -> str: ...
+
+    def pages(self, rendition: Rendition) -> Sequence[int]: ...
+
+    def metadata(self, rendition: Rendition) -> Mapping[str, str]: ...
 
 
 @runtime_checkable

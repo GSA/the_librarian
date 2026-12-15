@@ -10,12 +10,13 @@ A backend's test module mixes a contract class into ``unittest.TestCase`` and fi
 The contract classes are mixins, not test cases, so importing them here never runs them on their own.
 Every case works in temporary workspaces that ``SubstrateContract`` creates and removes. No contract
 reads source document text, and no case depends on a backend's file layout except through the hooks.
-Sibling Katas add the contracts for the other ports next to ``BackupContract``.
+``ExtractorContract`` (Kata haa0) takes a ``Fixture`` per format a backend claims. Sibling Katas add the contracts
+for the other ports next to these.
 """
 from pathlib import Path
 import tempfile
 
-from tools.substrate.errors import BackupFailure, OUTPUT_EXISTS, OUTPUT_INSIDE_INSTANCE
+from tools.substrate.errors import BackupFailure, ExtractionFailure, OUTPUT_EXISTS, OUTPUT_INSIDE_INSTANCE
 
 
 class SubstrateContract:
@@ -100,3 +101,137 @@ class BackupContract(SubstrateContract):
 
     def test_prune_of_one_store_reports_only_that_store(self):
         self.assertEqual(set(self.backend.prune(self.root, store="catalog")), {"catalog"})
+
+
+class Fixture:
+    """One synthetic input for a format an ``Extractor`` claims, and what reading it must yield.
+
+    ``expect_text`` is a snippet the extracted text contains; ``reasons`` the confidence reason codes of its
+    rendition; ``pages`` the page numbers it reports; ``metadata`` properties it must report; ``refused`` an
+    input of the same format that must be refused, as ``(content, name, code)``.
+    """
+
+    def __init__(self, format, name, content, expect_text, *, reasons=(), pages=(), metadata=None,
+                 refused=None):
+        self.format, self.name, self.content, self.expect_text = format, name, content, expect_text
+        self.reasons, self.pages, self.metadata, self.refused = tuple(reasons), tuple(pages), metadata or {}, refused
+
+
+class ExtractorContract(SubstrateContract):
+    """Behavior every ``Extractor`` backend must show. Hooks: ``fixtures`` (a ``Fixture`` per claimed format,
+    inside ``using_fixtures`` when a format needs its runtime faked) and ``expected_engine``.
+
+    Every capability a backend declares for a format is exercised against that format's fixture, so a
+    declared capability with no passing fixture fails here (the contract of Kata efa2's matrix).
+    """
+
+    def fixtures(self):
+        raise NotImplementedError
+
+    def expected_engine(self, format):
+        """The engine identity a rendition of ``format`` must carry."""
+        raise NotImplementedError
+
+    def using_fixtures(self):
+        """A context manager active around every case (default: none); a hook may fake a runtime here."""
+        import contextlib
+        return contextlib.nullcontext()
+
+    def setUp(self):
+        super().setUp()
+        self.backend = self.make_backend()
+        self.by_format = {fixture.format: fixture for fixture in self.fixtures()}
+        context = self.using_fixtures()
+        context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+
+    def version(self, content):
+        import hashlib
+        from tools.substrate.values import Version
+        return Version("v-" + hashlib.sha256(content).hexdigest()[:8], "d-1",
+                       hashlib.sha256(content).hexdigest(), len(content))
+
+    def read(self, fixture):
+        return self.backend.extract(self.version(fixture.content), fixture.content,
+                                    format=fixture.format, name=fixture.name)
+
+    def each(self, check):
+        """Run ``check(format, fixture)`` for every claimed format, each as its own sub-test."""
+        for format in sorted(self.backend.capabilities()):
+            with self.subTest(format=format):
+                check(format, self.by_format[format])
+
+    def test_capabilities_name_known_capabilities_and_every_format_has_a_fixture(self):
+        from tools.substrate.ports import CAPABILITIES
+        claimed = self.backend.capabilities()
+        self.assertTrue(claimed)
+        for format, capabilities in claimed.items():
+            self.assertTrue(capabilities and capabilities <= set(CAPABILITIES), format)
+            self.assertIn(format, self.by_format, "a claimed format needs a fixture")
+        self.assertLessEqual(set(self.by_format), set(claimed))
+
+    def test_detect_recognises_each_claimed_format_from_its_fixture(self):
+        def check(format, fixture):
+            if "detect" in self.backend.capabilities()[format]:
+                detected = self.backend.detect(fixture.content, name=fixture.name)
+                self.assertEqual((detected.format, detected.refusal), (format, None))
+        self.each(check)
+
+    def test_extract_binds_a_rendition_to_its_version_with_an_engine_and_reasons(self):
+        def check(format, fixture):
+            version = self.version(fixture.content)
+            rendition = self.read(fixture)
+            self.assertEqual((rendition.version_id, rendition.format), (version.version_id, format))
+            self.assertEqual(rendition.engine, self.expected_engine(format))
+            self.assertEqual(rendition.confidence_reasons, fixture.reasons)
+            self.assertRegex(rendition.sha256, r"^[0-9a-f]{64}$")
+            self.assertEqual(self.read(fixture).sha256, rendition.sha256)
+        self.each(check)
+
+    def test_text_is_read_from_the_rendition(self):
+        def check(format, fixture):
+            if "text" in self.backend.capabilities()[format]:
+                self.assertIn(fixture.expect_text, self.backend.text(self.read(fixture)))
+        self.each(check)
+
+    def test_pages_and_metadata_are_reported_only_where_claimed(self):
+        def check(format, fixture):
+            rendition = self.read(fixture)
+            capabilities = self.backend.capabilities()[format]
+            if "pages" in capabilities:
+                self.assertEqual(tuple(self.backend.pages(rendition)), fixture.pages)
+            else:
+                self.assertEqual(tuple(self.backend.pages(rendition)), ())
+            if "metadata" in capabilities:
+                self.assertEqual(dict(self.backend.metadata(rendition)), fixture.metadata)
+            else:
+                self.assertEqual(dict(self.backend.metadata(rendition)), {})
+        self.each(check)
+
+    def test_retain_refuses_content_that_is_not_the_retained_version(self):
+        from tools.substrate.errors import VERSION_MISMATCH
+        def check(format, fixture):
+            if "retain" in self.backend.capabilities()[format]:
+                version = self.version(fixture.content)  # names the fixture's bytes, not the altered ones
+                with self.assertRaises(ExtractionFailure) as raised:
+                    self.backend.extract(version, fixture.content + b" ", format=format, name=fixture.name)
+                self.assertEqual(raised.exception.code, VERSION_MISMATCH)
+        self.each(check)
+
+    def test_a_refused_input_raises_a_coded_failure(self):
+        def check(format, fixture):
+            if fixture.refused is None:
+                return
+            content, name, code = fixture.refused
+            with self.assertRaises(ExtractionFailure) as raised:
+                self.backend.extract(self.version(content), content, format=format, name=name)
+            self.assertEqual(raised.exception.code, code)
+        self.each(check)
+
+    def test_an_unclaimed_format_is_unsupported(self):
+        from tools.substrate.errors import UNSUPPORTED_FORMAT
+        with self.assertRaises(ExtractionFailure) as raised:
+            self.backend.extract(self.version(b"x"), b"x", format="not-a-format")
+        self.assertEqual(raised.exception.code, UNSUPPORTED_FORMAT)
+        with self.assertRaises(ExtractionFailure):
+            self.backend.available("not-a-format")

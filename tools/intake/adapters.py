@@ -17,6 +17,7 @@ from tools.extraction import convert, docling_adapter as docling
 from tools.extraction import extract
 from tools.extraction import pdf_image, pdf_pages
 from tools.context_index import context_index as index
+from tools.substrate import registry
 from . import standing, standing_events, standing_publication
 from .contracts import IntakeError, identifier, require
 
@@ -137,12 +138,8 @@ def pinned_metadata(intent, checksum):
 
 def extractor_for(format_name):
     """The extraction lifecycle module for ``format_name``: PDF pages, images, the office/RTF
-    document converter or ``extract``."""
-    if format_name in pdf_pages.FORMATS:
-        return pdf_pages
-    if format_name in pdf_image.FORMATS:
-        return pdf_image
-    return convert if format_name in convert.FORMATS else extract
+    document converter or ``extract`` (the ``local`` Extractor backend's ``lifecycle``)."""
+    return registry.extractor("local").lifecycle(format_name)
 
 
 def extract_intent(operation, root, prepared):
