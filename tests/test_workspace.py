@@ -470,6 +470,37 @@ class WorkspaceTests(WorkspaceCase):
             self.assertEqual(index.search(db, "flips", 10, None, root=self.root)["hits"][0]["locator"],
                              prepared["rendition"] + "#line-7")
 
+    def test_markdown_rendition_pages_reassemble_exactly_and_outline_its_headings(self):
+        raw = ("# Runbook\n\n" + "".join(f"Step {n:02d} of the synthetic routine.\n" for n in range(1, 30))
+               + "\n## Contacts\n\nNobody.\n").encode()
+        prepared = self.selected_text(raw, "sources/runbook.md")
+        rendition = prepared["rendition"]
+        with closing(index.readonly(self.db)) as connection:
+            heads = packets.outline(connection, rendition, root=self.root)
+            self.assertEqual([item["title"] for item in heads["sections"]], ["Runbook", "Contacts"])
+            self.assertTrue(all(item["depth"] == 0 for item in heads["sections"]))
+            locator = heads["sections"][0]["locator"]
+            whole = packets.packet(connection, self.config, locator, 60000, root=self.root)
+            expected = "".join(p["text"] for p in whole["pieces"] if "selected-section" in p["reasons"])
+            budget = whole["characters"] - len(expected) + len(expected) // 3 + 300  # context + a third
+            offset, text, count = 0, "", 0
+            while offset is not None:
+                page = packets.packet(connection, self.config, locator, budget, root=self.root, offset=offset)
+                text += "".join(p["text"] for p in page["pieces"] if "selected-section" in p["reasons"])
+                offset, count = page["page"]["next_offset"], count + 1
+            self.assertGreater(count, 1)
+            self.assertEqual(text, expected)
+            # A bare rendition path pages its line records in order.
+            whole = packets.packet(connection, self.config, rendition, 60000, root=self.root)
+            expected = "".join(p["text"] for p in whole["pieces"] if "selected-section" in p["reasons"])
+            budget = whole["characters"] - len(expected) + len(expected) // 3 + 300
+            offset, text = 0, ""
+            while offset is not None:
+                page = packets.packet(connection, self.config, rendition, budget, root=self.root, offset=offset)
+                text += "".join(p["text"] for p in page["pieces"] if "selected-section" in p["reasons"])
+                offset = page["page"]["next_offset"]
+            self.assertEqual(text, expected)
+
     def test_heading_hit_is_not_repeated_by_its_own_line_hits(self):
         prepared = self.selected_text(self.HEADED, "sources/runbook.md")
         with closing(index.readonly(self.db)) as db:

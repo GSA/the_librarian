@@ -74,6 +74,16 @@ def annotate_pieces(connection, pieces, placements):
             piece["contradictions_omitted"] = omitted
 
 
+def annotate_excerpts(excerpts, placements):
+    """The same listing for the excerpts of a section read in pages."""
+    if not placements:
+        return
+    for piece, found in placing.matching_excerpts(excerpts, placements):
+        piece["contradictions"], omitted = _shown(found)
+        if omitted > 0:
+            piece["contradictions_omitted"] = omitted
+
+
 def sections(connection, placements):
     """``{section id: [placement]}`` for the search entries a placement applies to."""
     return placing.sections(connection, placements)
