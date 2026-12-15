@@ -131,7 +131,8 @@ def rebind(root, store, candidates, *, propagate=True):
     ``(source_sha256, origin_key, rendition_sha256)`` and its blob hash must equal the catalog's pin
     (``IntegrityMismatch`` otherwise). A candidate matching no binding or two is refused (all-or-nothing:
     nothing is written). Returns ``{rebound, unchanged, unmatched, unbound}``: the number of handles
-    changed and left alone, the candidates with no binding and the artifacts no candidate named."""
+    changed and left alone, the candidates with no binding and the artifacts no candidate named. A supersession
+    whose handles the backend does not hold yet (a partial re-seed) is listed in ``deferred_supersession``."""
     kind = store.name
 
     def apply(connection, state):
@@ -174,8 +175,9 @@ def rebind(root, store, candidates, *, propagate=True):
         report = catalog_store.commit_identity_map(root, apply)
     except CatalogError as error:
         raise DocumentStoreFailure(BINDING_REFUSED, str(error)) from error
+    report["deferred_supersession"] = []
     if propagate:
-        propagate_supersession(root, store)
+        report["deferred_supersession"] = propagate_supersession(root, store, deferred=True)[1]
     return report
 
 
@@ -185,11 +187,13 @@ def bindings(root, *, backend_kind=None, version_id=None, receipt_ids=None):
         return snapshot.identity_rows(backend_kind=backend_kind, version_id=version_id, receipt_ids=receipt_ids)
 
 
-def propagate_supersession(root, store, artifact_ids=None):
+def propagate_supersession(root, store, artifact_ids=None, *, deferred=False):
     """Tell ``store`` about each catalog supersession between bound originals: for every ``version-of``
     relationship from a bound original to a bound original it replaces (limited to those naming one of
     ``artifact_ids`` when given), ``store.mark_superseded(old handle, new handle)``. The catalog stays the
-    source of truth and the call is idempotent. Returns ``[(old handle, new handle)]``."""
+    source of truth and the call is idempotent. Returns ``[(old handle, new handle)]``. With ``deferred``
+    (a rebind that may be partial) a pair whose old or new handle the store does not hold yet is skipped, not
+    an error, and returns ``(applied, skipped)``."""
     with pins.snapshot(root, write=False) as snapshot:
         rows = [row for row in snapshot.identity_rows(backend_kind=store.name) if row["rendition_path"] is None]
         handle = {row["artifact_id"]: row["backend_version_id"] for row in rows}
@@ -197,9 +201,24 @@ def propagate_supersession(root, store, artifact_ids=None):
     wanted = None if artifact_ids is None else set(artifact_ids)
     pairs = [(handle[parent], handle[child]) for child, olds in sorted(parents.items()) for parent in olds
              if parent in handle and (wanted is None or {child, parent} & wanted)]
+    applied, skipped = [], []
     for old, new in pairs:
+        if deferred and any(not _held(store, handle) for handle in (old, new)):
+            skipped.append((old, new))
+            continue
         store.mark_superseded(old, new)
-    return pairs
+        applied.append((old, new))
+    return (applied, skipped) if deferred else applied
+
+
+def _held(store, handle):
+    try:
+        store.get_version(handle)
+    except DocumentStoreFailure as error:
+        if error.code in (UNKNOWN_VERSION, UNKNOWN_BINDING):
+            return False
+        raise
+    return True
 
 
 def _binding(snapshot, store, version_id):

@@ -496,6 +496,26 @@ class SupersessionTests(MapCase):
         self.assertEqual(reseeded.get_version(new[self.first["artifact_id"]]).superseded_by,
                          new[self.second["artifact_id"]])
 
+    def test_a_partial_reseed_reports_the_unbound_predecessor_and_defers_its_supersession(self):
+        old = self.bind(self.bank, self.first["artifact_id"], ONE, upstream_key=KEY)
+        new = self.bind(self.bank, self.second["artifact_id"], TWO, upstream_key=OTHER_KEY)
+        reseeded = FakeDocBank("B")
+        version = reseeded.put_unchecked(TWO)
+        report = identity_map.rebind(self.root, reseeded, [{
+            "backend_document_id": version.document_id, "backend_version_id": version.version_id,
+            "backend_blob_sha256": version.sha256, "source_sha256": new["source_sha256"],
+            "origin_key": new["origin_key"], "rendition_sha256": None}])
+        self.assertEqual((report["rebound"], report["unbound"]), (1, [self.first["artifact_id"]]))
+        self.assertEqual(report["deferred_supersession"], [(old["backend_version_id"], version.version_id)])
+        # Completing the re-seed propagates the deferred pair.
+        again = reseeded.put_unchecked(ONE)
+        report = identity_map.rebind(self.root, reseeded, [{
+            "backend_document_id": again.document_id, "backend_version_id": again.version_id,
+            "backend_blob_sha256": again.sha256, "source_sha256": old["source_sha256"],
+            "origin_key": old["origin_key"], "rendition_sha256": None}])
+        self.assertEqual(report["deferred_supersession"], [])
+        self.assertEqual(reseeded.get_version(again.version_id).superseded_by, version.version_id)
+
     def test_both_originals_stay_bound_after_the_supersession_is_propagated(self):
         self.bind(self.bank, self.first["artifact_id"], ONE)
         self.bind(self.bank, self.second["artifact_id"], TWO)

@@ -28,8 +28,10 @@ writer lock, the verified daily snapshot, one atomic sealed commit and a read-va
 (`catalog_store.commit_identity_map`), and it travels in catalog snapshots and restores
 (`StorageTests::test_the_map_travels_in_a_catalog_backup_and_restore`). A new catalog is created with the map; an
 older catalog gains it on the first bind and verifies unchanged until then (`absent`). A catalog with only part of
-it, or with a binding that no longer matches its catalog pin, is refused by full inspection, never repaired
-(`test_a_partial_or_altered_map_is_refused_not_repaired`). Selection scope: `pins.Snapshot.identity_rows` and
+it is refused by full inspection, never repaired (`test_a_partial_or_altered_map_is_refused_not_repaired`).
+Inspection checks the map's structure only. A binding whose catalog pin later changes (a re-pin) is not a
+catalog defect: a read of it fails closed and the audit reports it until the artifact is rebound
+(`StorageTests::test_a_repinned_artifact_makes_its_stale_binding_fail_closed_and_show_in_the_audit`). Selection scope: `pins.Snapshot.identity_rows` and
 `identity_map.bindings` take `receipt_ids` and return only those receipts' rows.
 
 ## Join key and hash checks
@@ -71,3 +73,5 @@ unbound artifacts are reported.
 `superseded_receipts`); binding a backend changes neither, and `10ee` pins compare the Librarian `source_sha256`
 (`SupersessionTests`). `propagate_supersession` calls `DocumentStore.mark_superseded(old handle, new handle)` for
 each catalog supersession between bound originals, on bind (either order) and after a rebind. It is idempotent.
+After a partial re-seed, a pair whose handles the backend does not hold yet is listed in the rebind report's
+`deferred_supersession` and propagated by the rebind that completes it.
