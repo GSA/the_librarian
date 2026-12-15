@@ -34,6 +34,7 @@ class Snapshot:
         self.indexed = lookup_shape(connection) == "indexed"
         self._all_sidecars = None
         self._all_versions = None
+        self._all_children = None
 
     def texts(self, record_ids):
         """``{record id: payload text}`` of the current records with these ids; absent ids are omitted."""
@@ -122,6 +123,30 @@ class Snapshot:
                     "SELECT json_extract(v.payload,'$.data.from_id'), "
                     "json_extract(v.payload,'$.data.to_id') FROM versions v WHERE "
                     f"{_lookup_expression('from_id')} IN (SELECT value FROM json_each(?)) "
+                    f"AND {_VERSION_OF}" + store._CurrentRecords.CURRENT + " ORDER BY v.record_id",
+                    (json.dumps(artifact_ids[start:start + CHUNK]),)):
+                found.setdefault(row[0], []).append(row[1])
+        return found
+
+    def version_children(self, artifact_ids):
+        """``{to_id: [from_id]}`` of current ``version-of`` relationships into these artifacts (the inverse of
+        ``version_parents``: the versions that correct each one)."""
+        artifact_ids = list(artifact_ids)
+        found = {}
+        if not self.indexed:
+            if self._all_children is None:
+                self._all_children = {}
+                for row in self.connection.execute(
+                        "SELECT json_extract(v.payload,'$.data.to_id'), "
+                        f"json_extract(v.payload,'$.data.from_id') FROM {_CURRENT} "
+                        f"WHERE {_VERSION_OF} ORDER BY c.record_id"):
+                    self._all_children.setdefault(row[0], []).append(row[1])
+            return {aid: list(self._all_children[aid]) for aid in artifact_ids if aid in self._all_children}
+        for start in range(0, len(artifact_ids), CHUNK):
+            for row in self.connection.execute(
+                    "SELECT json_extract(v.payload,'$.data.to_id'), "
+                    "json_extract(v.payload,'$.data.from_id') FROM versions v WHERE "
+                    f"{_lookup_expression('to_id')} IN (SELECT value FROM json_each(?)) "
                     f"AND {_VERSION_OF}" + store._CurrentRecords.CURRENT + " ORDER BY v.record_id",
                     (json.dumps(artifact_ids[start:start + CHUNK]),)):
                 found.setdefault(row[0], []).append(row[1])

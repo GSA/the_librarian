@@ -87,6 +87,23 @@ documents; a superseded receipt still returns `status: "superseded"`. Omitting t
 unchanged. The CLI takes `get --expected-source-hash=HASH` and repeated
 `get-many --expected-source-hash=LOCATOR=HASH`.
 
+## Document validity (`as_of`)
+
+`status`, `search`, `get` and `get_many` take an optional `as_of` date (`YYYY-MM-DD`; default today in
+UTC). An operator declares a receipt's window and successors append-only with
+`python -m tools.review_events.validity declare --receipt D12 --effective-from 2025-01-01
+--effective-to 2025-12-31 --superseded-by D40 --reason "..."` (or `intake FILE` for a
+`document-validity-v1` file); readers never write. Each document in a result then carries `validity`:
+`state` is `current`, `expired` (`as_of` after `effective_to`) or `not_yet_effective` (`as_of` before
+`effective_from`); both ends are inclusive, and a document with no declaration is `current` with
+`declared: false`. `superseded_by` lists each declared successor (`receipt_id`, `locators`,
+`in_selection`, `state`, at most 16), and an expired document adds `current_successors`: the successors
+in force on `as_of`, following expired ones further along the chain. Expired and not-yet-effective text is
+returned, never hidden, but its confidence is low with the stable reason `expired-document` or
+`not-yet-effective` (so `search` `low_confidence=last|exclude` orders or counts it like other low-confidence
+text). Results echo `as_of` once a store exists or the caller passes it; `status` returns
+`validity.documents` counts by state. A malformed date or an invalid store refuses the read. An
+instance without the store reads exactly as before.
 ## Numeric conflict candidates
 
 `find_conflicts(query, limit?, path?)` (CLI `find-conflicts QUERY [--limit N] [--path P]`) is a read-only,

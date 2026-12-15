@@ -31,6 +31,7 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/inline_data.py",
     "tools/context_index/corrections.py", "tools/context_index/contradictions.py",
     "tools/context_index/proof_cache.py",
+    "tools/context_index/validity.py", "tools/review_events/validity.py",
     "tools/context_index/flags.py", "tools/context_index/forked.py",
     "tools/review_events/__init__.py", "tools/review_events/corrections.py", "tools/review_events/learnings.py",
     "tools/review_events/contradictions.py",
@@ -48,7 +49,7 @@ TOOLKIT_FILES = frozenset({
     "tools/schemas/__init__.py", "tools/schemas/export_schemas.py",
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",
     "tools/schemas/review-events.sql", "tools/schemas/intake.sql", "tools/schemas/corrections.sql",
-    "tools/schemas/learnings.sql", "tools/schemas/contradictions.sql",
+    "tools/schemas/learnings.sql", "tools/schemas/contradictions.sql", "tools/schemas/validity.sql",
 })
 
 
