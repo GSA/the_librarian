@@ -19,6 +19,11 @@ tamper, durability, backup) are kept even where no test pins them, and are
 marked **(untested)** so a test can be added; they are not weakened by being
 restated here.
 
+## Capability docs
+
+Each capability added after this file was split out has its own file in
+`docs/design/`. Add one link line per file, in sorted order by file name.
+
 ## 1. Identity and stores
 
 - **Names.** Checkout `the_librarian`, distribution `the-librarian-mcp`, module
@@ -1490,7 +1495,7 @@ restated here.
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
 - **Implemented ports.** `Backup` (this section), `DocumentStore` and `Extractor` (next sections) have a `local`
-  backend. `Retriever` is declared with no backend; Kata qmpw implements it and may refine its signatures.
+  backend, and `Retriever` has one ([retriever-port.md](retriever-port.md)).
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1512,7 +1517,7 @@ restated here.
   nothing unless applied and honors `store`. A new backend subclasses it the same way.
   Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
   reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
-  value types are declared; only `backup` has a backend), and the existing `tests/test_backups.py`,
+  value types are declared; `backup` and `retriever` have backends), and the existing `tests/test_backups.py`,
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.

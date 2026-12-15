@@ -734,38 +734,76 @@ def literal_query(query):
     return " AND ".join(fts_term(term) for term in query_terms(query))
 
 
-def term_presence(connection, terms, path):
+SOURCE_HASH = re.compile(r"[0-9a-f]{64}")
+MAX_VERSIONS = 1000
+
+
+def check_versions(versions):
+    """``versions`` as a sorted list of source hashes, or None; refuses anything else."""
+    if versions is None:
+        return None
+    if (not isinstance(versions, (list, tuple, set, frozenset)) or len(versions) > MAX_VERSIONS
+            or not all(isinstance(item, str) and SOURCE_HASH.fullmatch(item) for item in versions)):
+        fail(f"versions must be at most {MAX_VERSIONS} SHA-256 source hashes (64 lowercase hexadecimal)")
+    return sorted(set(versions))
+
+
+def validate_scope(connection, path, versions, low_confidence="include"):
+    """Refuse what search refuses, so absence never reports an invalid scope as indexed absence. Returns
+    the checked ``versions`` list (or None)."""
+    if low_confidence not in LOW_CONFIDENCE:
+        fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
+    if path is not None:
+        relative_name(path)
+        if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
+            fail(f"Search path is not in the selection: {path}")
+    return check_versions(versions)
+
+
+def scope_clause(path, versions):
+    """SQL (over ``sections s``, ``documents d``) and parameters narrowing a search to one document and/or
+    to documents whose source hash is listed. The same narrowing serves search and absence."""
+    clause, parameters = "", []
+    if path is not None:
+        clause += " AND s.path=?"
+        parameters.append(path)
+    if versions is not None:
+        clause += " AND d.hash IN (SELECT value FROM json_each(?))"
+        parameters.append(json.dumps(versions))
+    return clause, parameters
+
+
+def term_presence(connection, terms, path, versions=None):
     """Count sections matching each term alone, over the existing index; adds no schema."""
-    restriction = " AND s.path=?" if path is not None else ""
+    restriction, extra = scope_clause(path, versions)
     counts = {}
     for term in dict.fromkeys(terms):
-        parameters = [fts_term(term)] + ([path] if path is not None else [])
         counts[term] = connection.execute(
             "SELECT count(*) FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
-            "WHERE search_fts MATCH ?" + restriction, parameters,
-        ).fetchone()[0]
+            "JOIN documents d ON d.path=s.path WHERE search_fts MATCH ?" + restriction,
+            [fts_term(term), *extra]).fetchone()[0]
     return counts
 
 
-def classify_absence(connection, query, path):
+def classify_absence(connection, query, path, versions=None, low_confidence="include"):
     """Explain a zero-result search without quoting the corpus or claiming a fact is absent."""
-    counts = term_presence(connection, query_terms(query), path)
+    versions = validate_scope(connection, path, versions, low_confidence)
+    counts = term_presence(connection, query_terms(query), path, versions)
     absent = [term for term, count in counts.items() if not count]
     classification = ("absent-corpus" if len(absent) == len(counts)
                       else "absent-partial" if absent else "present-uncombined")
     if len(absent) == len(counts):
         matching_any = 0
     else:
-        restriction = " AND s.path=?" if path is not None else ""
-        parameters = [" OR ".join(fts_term(term) for term in counts)] + ([path] if path is not None else [])
+        restriction, extra = scope_clause(path, versions)
         matching_any = connection.execute(
             "SELECT count(DISTINCT s.id) FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
-            "WHERE search_fts MATCH ?" + restriction, parameters,
-        ).fetchone()[0]
+            "JOIN documents d ON d.path=s.path WHERE search_fts MATCH ?" + restriction,
+            [" OR ".join(fts_term(term) for term in counts), *extra]).fetchone()[0]
     return {
         "classification": classification, "terms": len(counts), "absent_terms": len(absent),
         "sections_matching_any": matching_any,
-        "scope": "selection" if path is None else "path",
+        "scope": "path" if path is not None else "versions" if versions is not None else "selection",
         "caveat": ABSENCE[classification],
     }
 
@@ -817,24 +855,28 @@ def receipt_number(path):
     return int(found.group(1)) if found else -1
 
 
-def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None):
-    """Literal search; ``low_confidence`` keeps low-confidence hits in rank order (``include``),
-    ranks them after every normal hit (``last``) or leaves them out and counts them (``exclude``).
-    ``as_of`` (YYYY-MM-DD, default today UTC) evaluates declared document validity windows: an expired
-    or not-yet-effective document is a low-confidence hit carrying its ``validity``."""
+def lexical_search(connection, query, limit, path, *, root=None, low_confidence="include", versions=None,
+                   as_of=None):
+    """The lexical (FTS5 BM25) lane: ranked section hits with their raw scores, before any envelope.
+
+    Every filter is applied in SQL before ``LIMIT``: ``path`` (one selected document), ``versions``
+    (only documents whose source hash is listed) and ``low_confidence`` (``include`` keeps low-confidence
+    hits in rank order, ``last`` ranks them after every normal hit, ``exclude`` leaves them out and counts
+    them). Returns ``hits`` (the discovery records), parallel ``scores`` (raw ``bm25``, lower is better) and
+    ``versions`` (each hit's document source hash), plus the confidence block, the mode used, the excluded
+    count (``exclude`` only) and ``filtered`` (set when exclusion emptied the result). ``as_of``
+    (YYYY-MM-DD, default today UTC) evaluates declared document validity windows: an expired or
+    not-yet-effective document is a low-confidence hit carrying its ``validity``; the result's ``as_of``
+    is echoed when reads carry validity."""
     if not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
     if low_confidence not in LOW_CONFIDENCE:
         fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
     connection.create_function("receipt_number", 1, receipt_number, deterministic=True)
+    versions = validate_scope(connection, path, versions, low_confidence)
     parameters = [literal_query(query)]
-    restriction = ""
-    if path is not None:
-        relative_name(path)
-        if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
-            fail(f"Search path is not in the selection: {path}")
-        restriction = " AND s.path=?"
-        parameters.append(path)
+    restriction, extra = scope_clause(path, versions)
+    parameters.extend(extra)
     matching = ("FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
                 "JOIN documents d ON d.path=s.path JOIN document_confidence c ON c.path=s.path "
                 "WHERE search_fts MATCH ?" + restriction)
@@ -852,7 +894,8 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     low = ("(c.level='low' OR s.id IN (SELECT value FROM json_each(?)) "
            "OR s.path IN (SELECT value FROM json_each(?)))")
     order = " ORDER BY " + (low + "," if low_confidence == "last" else "")
-    statement = ("SELECT s.*,d.role,c.label AS confidence,snippet(search_fts,1,'','',' … ',36) AS excerpt "
+    statement = ("SELECT s.*,d.role,d.hash AS source_hash,c.label AS confidence,bm25(search_fts) AS raw_score,"
+                 "snippet(search_fts,1,'','',' … ',36) AS excerpt "
                  + matching + (" AND NOT " + low if low_confidence == "exclude" else "")
                  + order + "bm25(search_fts),receipt_number(s.path) DESC,s.path,s.line_start LIMIT ?")
     arguments = [*parameters, *([corrected, changed] if low_confidence != "include" else [])]
@@ -886,22 +929,57 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
                 hit["line_basis"] = "retained-extraction-byte-range-and-json-pointer"
             else:
                 hit["line_basis"] = "extraction-json; source_location identifies original line or XML element"
-    result = envelope(root=root, command="search", query=query, discovery_only=True, caveat=DISCOVERY,
-                      hits=hits, low_confidence=low_confidence,
-                      confidence=confidence.summary(labels))
-    validity.stamp(result)
+    result = {"hits": hits, "scores": [row["raw_score"] for row in rows],
+              "versions": [row["source_hash"] for row in rows], "low_confidence": low_confidence,
+              "confidence": confidence.summary(labels), "excluded": None, "filtered": None,
+              "as_of": validity.as_of.isoformat() if validity.shown() else None}
     if low_confidence == "exclude":
-        result["low_confidence_excluded"] = _passages(connection.execute(
+        result["excluded"] = _passages(connection.execute(
             "SELECT s.path,s.kind,s.line_start,s.line_end " + matching + " AND " + low,
             [*parameters, corrected, changed]).fetchall())
-    if not hits and result.get("low_confidence_excluded"):
+    if not hits and result["excluded"]:
         result["filtered"] = {
             "classification": "low-confidence-excluded",
             "caveat": "Matching sections exist but are all low confidence and were excluded; "
                       "search with low_confidence include or last to read them with their reasons.",
         }
-    elif not hits:
-        result["absence"] = classify_absence(connection, query, path)
+    return result
+
+
+def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None, retriever=None):
+    """The ``search`` command's JSON result, served by the ``Retriever`` port's local backend (Kata qmpw).
+
+    ``low_confidence`` keeps low-confidence hits in rank order (``include``), ranks them after every
+    normal hit (``last``) or leaves them out and counts them (``exclude``). An invalid request raises
+    ``IndexError_``. An empty result that exclusion did not cause carries the lexical absence report.
+    ``retriever`` is the backend to use (the command adapter passes the one it built); by default the registry's
+    ``local`` backend over ``connection``."""
+    from tools.substrate import registry
+    from tools.substrate.errors import RetrieverFailure
+    if retriever is None:
+        retriever = registry.retriever("local", connection=connection, root=root, as_of=as_of)
+    filters = {"path": path, "confidence": low_confidence}
+    try:
+        found = retriever.search(query, limit=limit, filters=filters)
+        absence = None
+        if not found.hits and found.filtered is None:
+            absence = {key: value for key, value in retriever.absence(query, filters=filters).items()
+                       if key != "lane"}  # the legacy result never named the lane; the port does
+    except RetrieverFailure as failure:
+        if isinstance(failure.__cause__, IndexError_):
+            raise failure.__cause__ from None
+        raise
+    result = envelope(root=root, command="search", query=query, discovery_only=True, caveat=DISCOVERY,
+                      hits=[hit.record for hit in found.hits], low_confidence=found.mode,
+                      confidence=found.confidence)
+    if found.as_of is not None:
+        result["as_of"] = found.as_of
+    if found.mode == "exclude":
+        result["low_confidence_excluded"] = found.excluded
+    if found.filtered is not None:
+        result["filtered"] = found.filtered
+    elif absence is not None:
+        result["absence"] = absence
     return result
 
 
