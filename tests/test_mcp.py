@@ -128,7 +128,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {"status", "search", "get", "get_many", "catalog", "review_events", "omission", "learnings",
-                                      "find_conflicts", "contradictions"})
+                                      "find_conflicts", "check_answer", "contradictions"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
@@ -376,6 +376,21 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                                      ("find-conflicts", [], 1))
                     for arguments in ({"query": "override", "limit": 21}, {"query": "override", "limit": 0}):
                         res = await session.call_tool("find_conflicts", arguments)
+                        self.assertTrue(res.is_error, arguments)
+                    # Kata p0m0: check_answer is read-only, pinned and bounded.
+                    res = await session.call_tool("check_answer", {
+                        "answer": 'The guide says "no such sentence exists in this corpus" for $42.',
+                        "citations": [{"locator": hit}]})
+                    self.assertFalse(res.is_error)
+                    checked = json.loads(res.content[0].text)
+                    self.assertEqual((checked["command"], checked["overall"], checked["claims_checked"]),
+                                     ("check-answer", "unsupported", 2))
+                    self.assertEqual(checked["citations"][0]["state"], "current")
+                    for arguments in ({"answer": "", "citations": []},
+                                      {"answer": "A $5 fee.", "citations": [{"locator": hit, "source_hash": "ABC"}]},
+                                      {"answer": "A $5 fee.", "citations": [{"locator": hit}] * 11},
+                                      {"answer": "A $5 fee.", "citations": [], "as_of": "yesterday"}):
+                        res = await session.call_tool("check_answer", arguments)
                         self.assertTrue(res.is_error, arguments)
 
 

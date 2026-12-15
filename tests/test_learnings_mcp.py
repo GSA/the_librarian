@@ -17,7 +17,7 @@ from tools.review_events import learnings
 
 CORPUS = {"type": "corpus", "locator": "documents/guide.md#overview"}
 READ_TOOLS = {"status", "search", "get", "get_many", "catalog", "review_events", "omission", "learnings", "find_conflicts",
-              "contradictions"}
+              "check_answer", "contradictions"}
 
 
 class LearningConfig(unittest.TestCase):

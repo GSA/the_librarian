@@ -14,7 +14,7 @@ from tools.context_index.context_index import (
     search, validate_db_path,
 )
 from tools.context_index import (
-    conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    answer_check, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
@@ -52,6 +52,19 @@ def arguments(argv=None):
     conflict.add_argument("--path")
     conflict.add_argument("--max-output-chars", type=int,
                           help="Limit the complete serialized response, including its final newline")
+    answer = commands.add_parser(
+        "check-answer", help="Check a drafted answer's quotes and figures against the cited locators; "
+                             "read-only, no model")
+    text = answer.add_mutually_exclusive_group(required=True)
+    text.add_argument("--answer", help="The drafted answer text")
+    text.add_argument("--answer-file", type=Path, help="File holding the answer; '-' reads standard input")
+    answer.add_argument("--citation", action="append", default=[], metavar="LOCATOR[=SOURCE_HASH]",
+                        help=f"A cited locator, optionally pinned to the source hash the author read; "
+                             f"repeatable, at most {answer_check.MAX_CITATIONS}")
+    answer.add_argument("--as-of", metavar="YYYY-MM-DD",
+                        help="Evaluate declared document validity windows on this date (default: today, UTC)")
+    answer.add_argument("--max-output-chars", type=int,
+                        help="Limit the complete serialized response, including its final newline")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -189,6 +202,14 @@ def read_evidence_input(path):
     return text
 
 
+def read_answer(args):
+    if args.answer is not None:
+        return args.answer
+    with (sys.stdin if str(args.answer_file) == "-" else open(args.answer_file, encoding="utf-8")) as stream:
+        text = stream.read(answer_check.MAX_ANSWER + 1)
+    return text
+
+
 def main(argv=None):
     connection = None
     try:
@@ -200,6 +221,9 @@ def main(argv=None):
             validate_source_hash(args.expected_source_hash)
         elif args.command == "evidence-check":
             evidence_text = read_evidence_input(args.file)
+        elif args.command == "check-answer":
+            answer_text = read_answer(args)
+            citations = [answer_check.parse_citation(item) for item in args.citation]
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
@@ -269,6 +293,8 @@ def main(argv=None):
                                 low_confidence=args.low_confidence, as_of=args.as_of)
             elif args.command == "find-conflicts":
                 result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
+            elif args.command == "check-answer":
+                result = answer_check.check(connection, answer_text, citations, root=root, as_of=args.as_of)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
                                 expected_source_hash=args.expected_source_hash, as_of=args.as_of)
@@ -292,7 +318,8 @@ def main(argv=None):
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
             max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "find-conflicts") else None),
+                              if args.command in ("get", "get-many", "find-conflicts", "check-answer")
+                              else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT

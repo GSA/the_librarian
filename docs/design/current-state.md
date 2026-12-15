@@ -502,6 +502,18 @@ restated here.
   `::test_untrusted_text_is_quoted_as_data_and_cannot_add_a_conflict_by_itself`,
   `::test_cli_is_read_only_and_refuses_a_stale_index`),
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Answer check** (Kata p0m0). `check-answer` (MCP `check_answer`, `tools/context_index/answer_check.py`)
+  reads a drafted answer and up to 10 cited locators (optionally pinned to a source hash) and looks for each
+  double-quoted span and each unit-bearing figure (the `find-conflicts` quantity extraction, so `$5k` equals
+  `5,000 dollars`) in the cited indexed text only. Each citation's state comes from the `evidence-check`
+  logic (`current`, `corrected`, `stale`, `superseded`, `missing`, `integrity-changed`) plus declared
+  validity (`expired-document`, `not-yet-effective` on `as_of`); only `current` and `corrected` citations
+  support a claim. A claim is `supported`, `unsupported` (with the cited value when a different one is there),
+  `ambiguous` (value under different words, or cited sources disagree) or `stale` (a cited source changed
+  or is not in force). It never writes, calls a model or judges truth, and quoted sentences are
+  `{untrusted_text: ...}`. The module is part of the engine fingerprint (an existing index is rebuilt once).
+  Evidence: `tests/test_answer_check.py` (`Figures`, `Quotes`, `Citations`, `Renditions`, `Cli`),
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the

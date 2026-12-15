@@ -195,3 +195,10 @@ def check(connection, text, root=None):
                     states=dict(sorted(Counter(item["state"] for item in items).items())), items=items,
                     caveat="Evidence is current only when every item is current; re-qualify anything "
                            "built on a stale, superseded, missing, corrected or integrity-changed item.")
+
+
+def pin_state(connection, pin, claims, flagged, root=None):
+    """The ``evidence-check`` state record of one pin (``locator``, ``path``, ``receipt_id``,
+    ``source_hash``); ``claims`` is ``corrections.load(root)`` and ``flagged`` ``flags.load(connection)``.
+    Shared with ``check-answer``."""
+    return _status(connection, pin, claims, flagged, root)
