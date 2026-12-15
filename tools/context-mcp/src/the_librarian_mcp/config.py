@@ -20,15 +20,20 @@ MIN_WRITE_RECEIPT_CHARS = 4000  # mirrors tools.review_events.learnings.MIN_RECE
 TOOLKIT_FILES = frozenset({
     "release-files.json", "config/policy.json", "config/selection.json",
     "tools/__init__.py",
-    "tools/policy.py", "tools/backups.py", "tools/durable.py", "tools/file_identity.py",
+    "tools/policy.py", "tools/backups.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
+    "tools/substrate/values.py", "tools/substrate/ports.py", "tools/substrate/registry.py",
+    "tools/substrate/local_backup.py", "tools/durable.py", "tools/file_identity.py",
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",
     "tools/context_index/cli.py", "tools/context_index/compact_records.py",
+    "tools/context_index/conflicts.py",
     "tools/context_index/renditions.py", "tools/context_index/qualification.py",
     "tools/context_index/packets.py", "tools/context_index/confidence.py",
     "tools/context_index/inline_data.py",
-    "tools/context_index/corrections.py", "tools/context_index/proof_cache.py",
+    "tools/context_index/corrections.py", "tools/context_index/contradictions.py",
+    "tools/context_index/proof_cache.py",
     "tools/context_index/flags.py", "tools/context_index/forked.py",
     "tools/review_events/__init__.py", "tools/review_events/corrections.py", "tools/review_events/learnings.py",
+    "tools/review_events/contradictions.py",
     "tools/review_events/event_history.py",
     "tools/review_events/event_reader.py",
     "tools/review_events/event_store.py", "tools/review_events/review_events.py",
@@ -41,7 +46,7 @@ TOOLKIT_FILES = frozenset({
     "tools/schemas/__init__.py", "tools/schemas/export_schemas.py",
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",
     "tools/schemas/review-events.sql", "tools/schemas/intake.sql", "tools/schemas/corrections.sql",
-    "tools/schemas/learnings.sql",
+    "tools/schemas/learnings.sql", "tools/schemas/contradictions.sql",
 })
 
 
@@ -68,11 +73,13 @@ class Config:
     audit_log: Path | str | None = None
     agent_label: str | None = None
     learning_writes: bool = False
+    correction_writes: bool = False
     expose_catalog: bool = False
 
     context_module: ClassVar[str] = "tools.context_index.context_index"
     event_module: ClassVar[str] = "tools.review_events.event_reader"
     learning_module: ClassVar[str] = "tools.review_events.learnings"
+    contradiction_module: ClassVar[str] = "tools.review_events.contradictions"
     catalog_module: ClassVar[str] = "tools.catalog.catalog_store"
 
     @property
@@ -92,6 +99,7 @@ class Config:
         self._resolve_store_paths()
         self._check_logs()
         self._check_learning_writes()
+        self._check_correction_writes()
         if type(self.expose_catalog) is not bool:
             raise ValueError("expose_catalog must be a boolean")
         self._check_limits()
@@ -116,8 +124,9 @@ class Config:
             if diagnostics.suffix != ".jsonl":
                 raise ValueError("--diagnostics-log must be a .jsonl file")
         if self.audit_log is None:
-            if self.agent_label is not None and not self.learning_writes:
-                raise ValueError("--agent-label only labels an enabled --audit-log or --learning-writes")
+            if self.agent_label is not None and not (self.learning_writes or self.correction_writes):
+                raise ValueError("--agent-label only labels an enabled --audit-log, --learning-writes "
+                                 "or --correction-writes")
             if self.agent_label is not None:
                 audit.label(self.agent_label)
             return
@@ -136,6 +145,15 @@ class Config:
             raise ValueError("--learning-writes requires --agent-label: each learning is attributed to it")
         if self.learning_writes and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
             raise ValueError(f"--learning-writes requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
+                             "so a committed write's receipt can always be returned")
+
+    def _check_correction_writes(self):
+        if type(self.correction_writes) is not bool:
+            raise ValueError("correction_writes must be a boolean")
+        if self.correction_writes and self.agent_label is None:
+            raise ValueError("--correction-writes requires --agent-label: each contradiction is attributed to it")
+        if self.correction_writes and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
+            raise ValueError(f"--correction-writes requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
                              "so a committed write's receipt can always be returned")
 
     @property
@@ -209,6 +227,11 @@ def parser(description: str) -> argparse.ArgumentParser:
     result.add_argument("--learning-writes", action="store_true",
                         help="Opt in to the record_learning tool: agents may append attributed, "
                              "low-confidence agent learnings to the instance's learnings store "
+                             "(requires --agent-label)")
+    result.add_argument("--correction-writes", action="store_true",
+                        help="Opt in to the propose_correction tool: agents may append attributed, "
+                             "unverified contradictions of an indexed claim, each citing a pinned contradicting "
+                             "source and its authority relation, to the instance's contradiction store "
                              "(requires --agent-label)")
     result.add_argument("--expose-catalog", action="store_true",
                         help="Let the catalog and review_events tools read the WHOLE catalog and event "

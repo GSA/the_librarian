@@ -30,7 +30,7 @@ restated here.
 
   | Kind | Stores | Rule of thumb |
   |---|---|---|
-  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
+  | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); agent contradictions (`LRCD`, same pattern, unverified reports against a quoted claim, never source authority) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
   | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
 
@@ -327,6 +327,24 @@ restated here.
   `::IngestMemberTests::test_members_are_ingested_with_archive_provenance_and_rerun_is_idempotent`,
   `::DeleteOriginalTests::test_refused_until_expanded_and_every_member_registered`,
   `::DeleteOriginalTests::test_verified_dry_run_then_apply_records_before_deleting_and_is_idempotent`.
+- **Format coverage is fixture-qualified, not parser-qualified (Kata efa2).** `tools/format_coverage.py`
+  holds a registry of extractors (stdlib text, Gemini, MHTML and ODT readers; the DOCX/XLSX/PPTX/VSDX/RTF and
+  legacy-Office converters; PDF text layer and OCR; image OCR; zip and tar expansion), each bound to its own
+  identity fingerprint, its runtime (`docling`, `libreoffice` or stdlib) and a named synthetic fixture per
+  capability (`detect`, `retain`, `metadata`, `expand`, `text`, `pages`; fixtures in
+  `tools/format_coverage_fixtures.py`). `evaluate` yields `qualified` only when that fixture ran and passed
+  here, now; a runtime-gated capability whose runtime probe fails is `unsupported` and its fixture is not run; a
+  declared capability with no fixture, a failing fixture, or a fixture left unrun (`--skip-slow`, `--no-run`) is
+  `unqualified`; an unclaimed capability is `not_applicable`. A fixture never raises into the report. `report`
+  prints the matrix (`--strict` and `--require-runtime NAME` set the exit code), `status` summarizes the gaps and
+  `librarian-preflight` reports an informational `format_coverage` check that runs no fixture.
+  `docs/format-coverage.md` carries a host-independent table of the fixture behind every claim, and the CI `lint`
+  job fails when it is stale (`docs --check`). The Docling and LibreOffice workflows run the full report with
+  their runtime required. A passing fixture is not an accuracy measurement on real documents. Evidence:
+  `tests/test_format_coverage.py` (`StateTests::test_a_missing_runtime_is_unsupported_and_its_fixture_is_not_run`,
+  `::test_a_capability_declared_without_a_fixture_is_unqualified`,
+  `::test_a_passing_fixture_makes_the_capability_qualified_and_names_the_fixture`,
+  `UnprovisionedRuntimeTests`, `DocsAndCliTests::test_the_checked_in_table_is_the_generated_table`).
 - **Cohort PDFs and images read through a hardened, provisioned runtime.** Without the
   pinned Docling interpreter and models (`pdf_image.status`, preflight
   `pdf_image_runtime`) `.pdf`/`.png`/`.jpg`/`.jpeg` stay `needs-runtime` with code
@@ -471,6 +489,37 @@ restated here.
   `tests/test_workspace.py::WorkspaceTests::test_markdown_rendition_pages_reassemble_exactly_and_outline_its_headings`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`,
   `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
+- **Kata evidence blocks.** `evidence-render LOCATOR...` (1..10 locators, `--max-chars`) prints a
+  markdown block for a Kata issue body or comment: per passage the locator, receipt (`none` for a
+  maintained document), source SHA-256, line range (the retained `source_location` for Docling, whose
+  records are not source lines), the exact quote with its trailing spaces, one `Qualification` line per
+  stored low-confidence reason, integrity flag or claim correction, plus one
+  `<!-- librarian-evidence/v1 {...} -->` pin line. `evidence-check [FILE]` (standard input by default,
+  at most 1 MiB and 50 pins) reads only whole-line pins, so quoted text elsewhere in an issue cannot
+  add one, and reports each as `superseded` (receipt replaced via `correction_of`, with the
+  replacement locator), `missing` (document no longer selected), `stale` (document hash changed, with
+  the replacement locator and no text), `integrity-changed` (the recorded audit flagged a retained
+  file), `corrected` (an open claim correction applies to the passage) or `current`, in that
+  precedence, and lists the passage's current `qualifications`. `--strict` exits 3 unless every item is `current`. Both commands read a fresh index
+  and write nothing; no MCP tool writes to Kata (Kata r9bd).
+  Evidence: `tests/test_evidence.py::DocumentEvidence`, `::RenditionEvidence`.
+- **Numeric conflict candidates** (Kata zwx6). `find-conflicts QUERY` (MCP `find_conflicts`,
+  `tools/context_index/conflicts.py`) reads the literal search hits (at most 20) and, for each
+  sentence containing every query term, extracts money, percentage, duration and dated-with-year
+  quantities, normalizes units within one dimension (one currency; fixed-length durations in seconds;
+  calendar durations in months; business days) and reports a candidate when two sentences from different
+  documents each hold a value the other lacks and share enough surrounding words. Each side carries its
+  locator, source hash, receipt, the hit's confidence, the catalog ingestion time (`source_dates`; the
+  document's own date is not extracted) and the sentence as `{untrusted_text: ...}`. It never writes,
+  calls a model or records a correction, and an empty result is not agreement. The module is part of
+  the engine fingerprint (an existing index is rebuilt once). Evidence: `tests/test_conflicts.py`
+  (`QuantityTests`; `FindConflictsTests::test_different_values_for_the_same_subject_are_one_candidate_with_evidence`,
+  `::test_identical_values_and_formats_are_not_a_conflict`,
+  `::test_each_quantity_type_conflicts_in_its_own_dimension`,
+  `::test_units_that_are_not_comparable_never_conflict`,
+  `::test_untrusted_text_is_quoted_as_data_and_cannot_add_a_conflict_by_itself`,
+  `::test_cli_is_read_only_and_refuses_a_stale_index`),
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
   reported; the standing policy, not the model, decides qualification. Missing
   inspection and out-of-scope receipts block; references to material outside the
@@ -620,6 +669,40 @@ restated here.
   `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
   (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
   corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
+- **Agent contradictions: attributed reports that a pinned source contradicts a quoted claim** (Kata a420).
+  `python -m tools.review_events.contradictions` keeps an append-only store at
+  `<review_events_home>/contradictions/contradictions.sqlite3` (contract `agent-contradiction-v1`, schema
+  `tools/schemas/contradictions.sql`, application ID `LRCD`), built like the learnings store (hash-chained
+  entries and batches, immutable triggers, `synchronous=FULL`, writer lock, daily verified snapshot,
+  `backup`/`verify-backup`/`restore`) and separate from `claim-correction-v1` so that contract hash is
+  unchanged (`tests/test_contradictions.py::Integrity.test_the_target_contract_is_the_claim_correction_contract`).
+  A `contradiction` entry stores the same target as a correction (locator, path, lines, indexed
+  `source_hash`, optional receipt, quoted claim and its `claim_sha256`; `corrections.check_target` validates
+  both) plus `source {kind, ref, observed_at, observed_behavior}` and `authority_relation`. Recording
+  refuses a claim not in the fresh index, a `source_hash` that is not the indexed document's, a stale index
+  and a mismatched `receipt_id` (`Recording`). `ref` must be pinned by kind: a full 40- or 64-hex commit for
+  `code_commit` (a branch is refused), a catalog-registered `D…` receipt for `corpus_document` (which must
+  differ from the contradicted receipt), one identifier otherwise; `observed_at` may not be in the future.
+  A request is idempotent per `request_id`; a repeat of an active contradiction on `(locator,
+  claim_sha256, source.ref)` is not stored and the receipt names the existing one under `duplicates`
+  (the request is still recorded as an empty batch with its duplicate map, so a retry returns the same
+  outcome after the original is closed);
+  one claim holds at most 10 active reports. A later `disposition` entry is `promoted` (names the durable
+  `cor-…` correction), `routed` (names where it went; still active), `rejected` or `retracted`; promoted,
+  rejected and retracted are terminal (`Dispositions`). `promote` locates the claim in the fresh index at
+  the recorded `source_hash`, appends the correction (`kind` correct or dispute, source cited) and then the
+  disposition, each idempotent per `request_id`, so repeating it repairs a failure between the two
+  even after the document changed; a different request cannot promote it again (`Promotion`). Read time (`tools/context_index/contradictions.py`) places each active contradiction
+  with the correction drift rules and lists it as `contradictions` on `get`/`get_many` pieces (any format)
+  and as identifiers on `search` hits; `status` counts them (`Surfacing`). They never change a confidence
+  label, because unverified agent testimony must not move a document out of `low_confidence=exclude`; a
+  promoted correction does that. Model-written text arrives as `{untrusted_text: ...}`. The MCP server
+  lists `contradictions` always and `propose_correction` only with `--correction-writes --agent-label`
+  (at least 4000 output characters); the actor is `agent:<label>` and the tool takes none
+  (`tests/test_contradictions_mcp.py`). `tools.initialize`, `tools.backups` (`--store agent-contradictions`),
+  `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
+  targets named by a Silver ontology or entity ID (`#fqr3`) and surfacing in Silver structured queries
+  (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
 - **Inbox exclusion rules and `deselect`** (Kata bvvc). `cohort classify|ingest|qualify` read an
   optional private `config/intake-exclusions.local.json` (or `--exclusions FILE`;
   `tools/intake/exclusions.py`, version 1, `rules[{id, reason?, globs?, extensions?}]`, first match
@@ -1205,7 +1288,7 @@ restated here.
   removed after the new snapshot verifies; nothing is deleted unless a verified
   snapshot remains in the window; a retention failure never fails the write.
   `python3 -m tools.backups status` and `prune` cover the catalog, the review events and (when it
-  exist) the claim corrections and agent learnings (`--store catalog|review-events|claim-corrections|agent-learnings|all`);
+  exist) the claim corrections, agent learnings and agent contradictions (`--store catalog|review-events|claim-corrections|agent-learnings|agent-contradictions|all`);
   `prune` is a dry run unless `--apply`. The claim-correction and agent-learning stores follow the same rules as the review events:
   `tools.review_events.corrections` has `backup`, `verify-backup` and `restore`, `backup_inventory` and
   `prune`, and `python -m tools.store_audit` replays it and checks its newest backup.
@@ -1250,7 +1333,7 @@ restated here.
 - **Instance backup (Kata t09t).** `python -m tools.instance_backup` (`create`, `verify`, `inspect`) writes one
   portable `<output>.tar.gz` with a `.sha256` file and a body-free `.manifest.json` (all `0600`; output must be
   outside the instance, new, and below no symlink). Stores come first: the catalog, review events, claim
-  corrections and agent learnings (when initialized) through their own `backup` and verification, and the intake ledger through
+  corrections, agent learnings and agent contradictions (when initialized) through their own `backup` and verification, and the intake ledger through
   `Connection.backup` under the ledger writer lock followed by `integrity_check` and `foreign_key_check`;
   live databases, journals and locks are never read as files. They are taken one after another, so the
   manifest records each store's revision rather than claiming one instant. Then every retained file is
@@ -1283,6 +1366,45 @@ restated here.
   `ReadinessTests`, `VerifyTests` for hostile entries, tampered hashes, forged flags and wrong snapshots, and
   `RoundTripTests::test_a_backup_restores_into_a_new_path_and_is_searchable`: extract into a fresh toolkit
   copy, `context_index build`, `initialize --relocate`, `store_audit`, `integrity audit`, `search`).
+
+### Substrate ports and the local Backup backend (Kata abte; umbrella 5zyd)
+
+- **Ports.** `tools/substrate/` declares the seams between The Librarian's own scope (qualification,
+  selection, confidence, corrections, ontology, the curated MCP contract) and the machinery it shares with
+  document-bank style stores. `ports.py` has four runtime-checkable `typing.Protocol`s: `DocumentStore`
+  (put, versions, read, supersede, verify integrity, change feed), `Extractor` (capabilities per format,
+  extract), `Retriever` (search, get, a separate lexical-only `absence`) and `Backup`. `values.py` has the
+  frozen value types they exchange (`Document`, `Version`, `Rendition`, `SearchHit`, `ChangePage`), modeled
+  on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
+  body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
+  unknown name raises `ValueError`).
+- **Only `Backup` is implemented.** `DocumentStore`, `Extractor` and `Retriever` are declared with no
+  backend; Katas 54rw, haa0 and qmpw implement them and may refine their signatures. Nothing calls them yet.
+- **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
+  code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
+  (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
+  `inventory` and `prune(store=..., apply=...)` call each initialized store's own `backup_inventory` and
+  `prune`, so `tools.backups` keeps per-store retention, verification and the optional-store rule
+  (claim corrections and agent learnings are skipped until initialized). An unknown `store` raises
+  `BackupFailure("unknown-store")`. The per-store snapshot mechanics (`daily_snapshot`, `prune`, receipts) stay
+  in `tools/backups.py` and the stores.
+- **Callers.** `python -m tools.backups` (`status`, `prune`) and `python -m tools.instance_backup`
+  (`create`, `verify`, `inspect`) reach the backend through `registry.backup("local")`. Their arguments, JSON output,
+  exit codes and error text are unchanged. Stores still call `tools.backups.daily_snapshot` directly on the write path;
+  that is internal to the local backend and is not part of the port.
+- **No storage change.** No schema, receipt or archive format changed; the schema snapshots are untouched.
+- **Contract tests.** `tests/substrate_contract.py` has `SubstrateContract` (temporary-workspace plumbing) and
+  `BackupContract`, mixins a backend's test module combines with `unittest.TestCase` and completes with
+  `make_backend`, `prepare_instance` and `corrupt`. They check: a created backup verifies and lists its stores;
+  `inspect` does not claim verification; a damaged backup raises `BackupFailure`; `create` never replaces a
+  backup and refuses an output inside the instance; `inventory` lists every initialized store; `prune` changes
+  nothing unless applied and honors `store`. A new backend subclasses it the same way.
+  Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
+  reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
+  value types are declared; only `backup` has a backend), and the existing `tests/test_backups.py`,
+  `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
+- **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
+  `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
 
 ## 5. Catalog validation, writers and cost
 
@@ -1402,8 +1524,8 @@ supersedes the daily full check kept by Kata qwtp (D2).
   backup, as for every snapshot older than the one just written.
 - **Scheduled audit.** `python -m tools.store_audit --root ROOT` replays the catalog
   (`status --audit`), the review events (`status --audit`, which also re-baselines the receipt),
-  the claim corrections and the agent learnings when those stores exist (reported as `claim-corrections` and
-  `agent-learnings`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
+  the claim corrections, agent learnings and agent contradictions when those stores exist (reported as `claim-corrections`,
+  `agent-learnings` and `agent-contradictions`; each replays on every read, so has no receipt) and the intake ledger (`intake audit`),
   verifies the newest backup of every store but the ledger against its receipt (`--no-backups` skips that), and prints one body-free JSON object:
   `ok`, and per store `ok`, the state it verified or the refusal, and the seconds taken. A failing
   store is reported and the others still run; exit status 0 when everything verified, 1 when any
@@ -2128,10 +2250,12 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  eight read-only tools (`status`, `search`, `get`, `get_many`, `outline`, `catalog`, `review_events`,
-  `learnings`); `tests/test_mcp.py` asserts that set and that `record_learning` is refused.
-  `--learning-writes --agent-label` adds the one write tool, which appends to the agent-learning
-  store only (`tests/test_learnings_mcp.py`); there is no tool that edits the corpus, catalog,
+  ten read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`,
+  `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
+  to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
+  adds `propose_correction`, which appends to the agent-contradiction store only
+  (`tests/test_contradictions_mcp.py`); there is no tool that edits the corpus, catalog,
   review events or corrections, and a new write tool would be a change to these tests and a design discussion.
 - **`catalog` and `review_events` stay inside the published selection (Kata azg7).** By default
   the adapter runs `context_index catalog --selected` and `context_index review-events`, which load

@@ -8,7 +8,7 @@ import posixpath
 import re
 from urllib.parse import unquote, urlsplit
 
-from tools.context_index import confidence, corrections, flags as integrity_flags, renditions
+from tools.context_index import confidence, contradictions, corrections, flags as integrity_flags, renditions
 from tools.context_index.context_index import (
     REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
 )
@@ -197,8 +197,10 @@ def _collect(connection, config, targets, docs, rendition_metadata, root, *, max
 
 
 def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
-           expected_source_hash=None, offset=None):
+           expected_source_hash=None, offset=None, disputes=_LOAD):
     """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
+
+    ``disputes`` is the agent-contradiction snapshot, likewise.
 
     ``expected_source_hash`` pins the requested locator's own document: on a mismatch the result is
     a text-free ``status: "stale"`` packet. Context drawn from other documents is not pinned.
@@ -243,12 +245,19 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
     if claims is _LOAD:
         claims = corrections.load(root)
     placements = corrections.place(connection, claims)
+    if disputes is _LOAD:
+        disputes = contradictions.load(root)
+    dispute_placements = contradictions.place(connection, disputes)
     if excerpts is None:
         corrections.annotate_pieces(connection, pieces, placements)
+        contradictions.annotate_pieces(connection, pieces, dispute_placements)
     else:
         marked = {id(piece) for piece, _ in excerpts}
-        corrections.annotate_pieces(connection, [p for p in pieces if id(p) not in marked], placements)
+        rest = [p for p in pieces if id(p) not in marked]
+        corrections.annotate_pieces(connection, rest, placements)
         corrections.annotate_excerpts(excerpts, placements)
+        contradictions.annotate_pieces(connection, rest, dispute_placements)
+        contradictions.annotate_excerpts(excerpts, dispute_placements)
     result = envelope(
         root=root, command="get", requested_locator=requested, locator=requested if whole else selected["locator"],
         caveat="Exact source text with inherited/configured context, not a synthesized or verified answer.",
@@ -608,10 +617,11 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
     requests = []
     characters = 0
     claims = corrections.load(root)
+    disputes = contradictions.load(root)
     labels = []
     for locator in locators:
         original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims,
-                          expected_source_hash=expected_source_hashes.get(locator))
+                          disputes=disputes, expected_source_hash=expected_source_hashes.get(locator))
         projected = compact_packet(original) if format_ == "compact" else original
         if original.get("status") in ("superseded", "stale"):
             requests.append({

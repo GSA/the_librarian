@@ -12,7 +12,7 @@ Preserve original bytes, upstream identity/version, acquisition date, handling r
 
 Use the catalog and review writers with state checks, request identity, correction history, and verified local backups. Keep narrative conclusions in their canonical home with attribution and explicit open questions.
 
-Use search for discovery, then exact qualified reads (`get` / `get_many`) for answers (when a section exceeds the budget, list it with `outline` and read it completely with `get` `offset` until `page.complete`), preserving source locators, hashes, qualifications, and corrections. When a search returns zero hits, report its absence classification:
+Use search for discovery (`find_conflicts` lists candidate numeric disagreements across sources; confirm each with `get` before recording a correction), then exact qualified reads (`get` / `get_many`) for answers (when a section exceeds the budget, list it with `outline` and read it completely with `get` `offset` until `page.complete`), preserving source locators, hashes, qualifications, and corrections. When a search returns zero hits, report its absence classification:
 - `absent-corpus`: query terms are absent from the indexed selection
 - `absent-partial`: only a subset of query terms is indexed
 - `present-uncombined`: all terms are indexed in separate sections

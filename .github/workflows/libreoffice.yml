@@ -17,6 +17,7 @@ on:
       - "tools/extraction/provision_libreoffice.py"
       - "tests/test_office_runtime.py"
       - "tests/test_convert.py"
+      - "tests/test_format_coverage.py"
       - ".github/workflows/libreoffice.yml"
 
 concurrency:
@@ -64,3 +65,7 @@ jobs:
         run: |
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py --pattern 'test_office_runtime.py'
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py --pattern 'test_convert.py'
+      - name: Format coverage (LibreOffice runtime must be supported; legacy Office qualified)
+        run: |
+          .venv/bin/python -m tools.format_coverage report --strict --require-runtime libreoffice > format-coverage.json
+          .venv/bin/python -m unittest tests.test_format_coverage.LibreOfficeFixtureTests -v
