@@ -6,7 +6,7 @@ single-stage requests and whose catalog holds ``--catalog`` upload-shaped regist
 directly, without per-write validation, so large sizes build quickly), then ingests ``--files`` new
 synthetic markdown files through ``tools.intake.cohort_ingest.ingest``. Reports body-free JSON: wall and CPU
 seconds, seconds per file, how many times the whole ledger was validated and what share of the wall
-time that took. Since Kata qwtp a writer no longer validates the ledger in full (see "Intake ledger" in docs/design/current-state.md), so this reports 0 full validations;
+time that took. Since Kata qwtp a writer no longer validates the ledger in full (see "Intake ledger" in docs/design/current-state/catalog-validation-writers-and-cost.md), so this reports 0 full validations;
 the structural check runs about once per
 process, not once per lock acquisition. Synthetic fixtures only; never point it at a real instance.
 
@@ -104,7 +104,7 @@ def main(argv=None):
                              "uploads leave), so the per-file upload planning cost is representative")
     parser.add_argument("--warm", action="store_true",
                         help="validate the catalog once before timing, so the one-off first-of-day replay "
-                             "(see docs/design/current-state.md, Concurrent writers) is not counted in the per-file figures")
+                             "(see docs/design/current-state/catalog-validation-writers-and-cost.md, Concurrent writers) is not counted in the per-file figures")
     parser.add_argument("--profile", action="store_true", help="also report per-function wall and CPU totals")
     parser.add_argument("--label", default="")
     args = parser.parse_args(argv)

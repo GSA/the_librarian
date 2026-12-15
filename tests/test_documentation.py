@@ -61,5 +61,29 @@ class Documentation(unittest.TestCase):
                     self.assertIn(linked.relative_to(ROOT).as_posix(), paths)
 
 
+    def test_current_state_index_links_every_topic_file_in_sorted_order(self):
+        index = (ROOT / "docs/design/current-state.md").read_text()
+        linked = re.findall(r"\]\(current-state/([^)#]+\.md)\)", index)
+        on_disk = sorted(path.name for path in (ROOT / "docs/design/current-state").glob("*.md"))
+        self.assertEqual(linked, on_disk)
+        self.assertEqual(linked, sorted(linked))
+
+    def test_document_anchor_links_resolve_to_a_heading(self):
+        def slug(heading):
+            return re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
+
+        for name, source in dict(package.release_paths(ROOT)).items():
+            if source.suffix != ".md":
+                continue
+            for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", source.read_text()):
+                path, _, anchor = target.partition("#")
+                if "://" in target or not anchor or not path.endswith(".md"):
+                    continue
+                linked = (source.parent / path).resolve()
+                headings = {slug(h) for h in re.findall(r"^#+ (.*)$", linked.read_text(), re.M)}
+                with self.subTest(document=name, target=target):
+                    self.assertIn(anchor, headings)
+
+
 if __name__ == "__main__":
     unittest.main()
