@@ -17,7 +17,8 @@ Columns: `receipt_id`, `artifact_id`, `source_id`, `rendition_path`, `source_sha
 `(receipt_id, backend_kind, artifact_id)` and `(rendition_path, backend_kind)` where the path is not null; lookup
 indexes on `(source_sha256, origin_key)` and `collector_receipt_id`. A `CHECK` requires
 `backend_blob_sha256 = COALESCE(rendition_sha256, source_sha256)`. Triggers make every key column immutable
-(only the two handle columns and the bound-at columns change, by rebind) and refuse deletes.
+(only the two handle columns and the bound-at columns change, by rebind; the three hash columns change only to
+the artifact's current catalog pin, by `repin`) and refuse deletes.
 Evidence: `tests/test_substrate_identity_map.py::StorageTests`.
 
 ## Where it lives in the catalog
@@ -30,7 +31,7 @@ writer lock, the verified daily snapshot, one atomic sealed commit and a read-va
 older catalog gains it on the first bind and verifies unchanged until then (`absent`). A catalog with only part of
 it is refused by full inspection, never repaired (`test_a_partial_or_altered_map_is_refused_not_repaired`).
 Inspection checks the map's structure only. A binding whose catalog pin later changes (a re-pin) is not a
-catalog defect: a read of it fails closed and the audit reports it until the artifact is rebound
+catalog defect: a read of it fails closed and the audit reports it until `repin` recovers it
 (`StorageTests::test_a_repinned_artifact_makes_its_stale_binding_fail_closed_and_show_in_the_audit`). Selection scope: `pins.Snapshot.identity_rows` and
 `identity_map.bindings` take `receipt_ids` and return only those receipts' rows.
 
@@ -66,6 +67,13 @@ updates only the two handle columns. Receipt, source, artifact and rendition ide
 selection manifest and the context index are unchanged, and a version pin answers the same before and after
 (`RebindTests`). Two candidates for one identity are refused with nothing written; unmatched candidates and
 unbound artifacts are reported.
+
+`repin(root, store, candidates)` recovers a binding after a catalog re-pin. Given the artifact and the handle now
+holding its current pinned bytes, it moves the row's hashes and handles to the current pin (refused unless the
+binding is stale and the blob hash is the pin, all or nothing) and leaves every Librarian identity and the catalog
+history unchanged; reads and the audit are clean afterwards
+(`StorageTests::test_a_stale_binding_is_recovered_by_repin_and_the_audit_is_clean`,
+`test_repin_refuses_a_wrong_blob_a_fresh_binding_and_a_hand_edited_hash`).
 
 ## Supersession
 

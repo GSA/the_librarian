@@ -180,6 +180,49 @@ def rebind(root, store, candidates, *, propagate=True):
     return report
 
 
+def repin(root, store, candidates):
+    """Recover bindings whose catalog pin changed (a re-pin) by pointing them at the replacement blob.
+
+    Each candidate is ``{artifact_id, backend_document_id, backend_version_id, backend_blob_sha256}``: the
+    handle that now holds the artifact's current pinned bytes. Only a binding that is stale (its stored hashes
+    differ from the catalog's current pin of that artifact) can be re-pinned, and the replacement's blob hash
+    must equal the current pin (``IntegrityMismatch`` otherwise). The row's hashes and handles follow the
+    pin; receipt, source, artifact and rendition identity and the catalog history are untouched. All or
+    nothing. Returns the repinned rows."""
+    keys = ("artifact_id", "backend_document_id", "backend_version_id", "backend_blob_sha256")
+
+    def apply(connection, state):
+        done = []
+        for candidate in candidates:
+            if not all(isinstance(candidate.get(key), str) for key in keys):
+                raise DocumentStoreFailure(BINDING_REFUSED, "Candidate lacks " + ", ".join(keys))
+            row = connection.execute(
+                "SELECT rowid,* FROM substrate_identity_map WHERE backend_kind=? AND artifact_id=?",
+                (store.name, candidate["artifact_id"])).fetchone()
+            if row is None:
+                raise DocumentStoreFailure(UNKNOWN_BINDING, "No identity map binding for: " + candidate["artifact_id"])
+            pin = _pin(connection, row["artifact_id"])
+            if candidate["backend_blob_sha256"] != pin["blob_sha256"]:
+                raise _mismatch(pin, candidate["backend_blob_sha256"])
+            if (row["source_sha256"], row["rendition_sha256"], row["backend_blob_sha256"]) == (
+                    pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"]):
+                raise DocumentStoreFailure(BINDING_REFUSED, "Binding is not stale (use rebind): " + row["artifact_id"])
+            connection.execute(
+                "UPDATE substrate_identity_map SET source_sha256=?,rendition_sha256=?,backend_blob_sha256=?,"
+                "backend_document_id=?,backend_version_id=?,bound_at_revision=?,bound_at=? WHERE rowid=?",
+                (pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"], candidate["backend_document_id"],
+                 candidate["backend_version_id"], state["revision"], now(), row["rowid"]))
+            done.append(dict(connection.execute(
+                "SELECT * FROM substrate_identity_map WHERE rowid=?", (row["rowid"],)).fetchone()))
+        return done
+    try:
+        rows = catalog_store.commit_identity_map(root, apply)
+    except CatalogError as error:
+        raise DocumentStoreFailure(BINDING_REFUSED, str(error)) from error
+    propagate_supersession(root, store, [row["artifact_id"] for row in rows])
+    return rows
+
+
 def bindings(root, *, backend_kind=None, version_id=None, receipt_ids=None):
     """The identity map rows matching the filters; ``receipt_ids`` limits them to a selection scope."""
     with pins.snapshot(root, write=False) as snapshot:

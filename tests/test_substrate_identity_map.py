@@ -252,6 +252,46 @@ class StorageTests(MapCase):
         [item] = [i for i in integrity.audit(self.root, stores=[self.bank])["items"] if i.get("backend")]
         self.assertEqual((item["problem"], item["expected"], item["found"]), ("hash-differs", sha(TWO), sha(ONE)))
 
+    def repin(self, ids):
+        record = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                      if r["id"] == ids["artifact_id"])
+        record["data"]["sha256"] = sha(TWO)
+        catalog.submit(self.root, [record], actor="test-runner", request_id="repin",
+                       expected_state=self.state()["state_token"], reason="Synthetic re-pin")
+
+    def test_a_stale_binding_is_recovered_by_repin_and_the_audit_is_clean(self):
+        ids = self.put("sub-1", ONE)
+        before = self.bind(self.bank, ids["artifact_id"], ONE)
+        self.repin(ids)
+        new = self.bank.put_unchecked(TWO)
+        candidate = {"artifact_id": ids["artifact_id"], "backend_document_id": new.document_id,
+                     "backend_version_id": new.version_id, "backend_blob_sha256": new.sha256}
+        [row] = identity_map.repin(self.root, self.bank, [candidate])
+        self.assertEqual((row["source_sha256"], row["backend_blob_sha256"], row["backend_version_id"]),
+                         (sha(TWO), sha(TWO), new.version_id))
+        for key in ("receipt_id", "artifact_id", "source_id", "origin_key", "collector_receipt_id"):
+            self.assertEqual(row[key], before[key])
+        self.assertEqual(identity_map.read_verified(self.root, self.bank, new.version_id), TWO)
+        self.assertEqual([i for i in integrity.audit(self.root, stores=[self.bank])["items"] if i.get("backend")], [])
+        catalog.status(self.root, audit=True)
+
+    def test_repin_refuses_a_wrong_blob_a_fresh_binding_and_a_hand_edited_hash(self):
+        ids = self.put("sub-1", ONE)
+        self.bind(self.bank, ids["artifact_id"], ONE)
+        stale = self.bank.put_unchecked(ONE)
+        candidate = {"artifact_id": ids["artifact_id"], "backend_document_id": stale.document_id,
+                     "backend_version_id": stale.version_id, "backend_blob_sha256": stale.sha256}
+        with self.assertRaises(DocumentStoreFailure) as raised:  # not stale yet
+            identity_map.repin(self.root, self.bank, [candidate])
+        self.assertEqual(raised.exception.code, BINDING_REFUSED)
+        self.repin(ids)
+        with self.assertRaises(integrity.IntegrityMismatch):  # replacement is not the current pin
+            identity_map.repin(self.root, self.bank, [candidate])
+        with closing(sqlite3.connect(self.catalog_db())) as connection:  # SQL cannot move hashes off the pin
+            with self.assertRaises(sqlite3.IntegrityError):
+                connection.execute("UPDATE substrate_identity_map SET source_sha256=?,backend_blob_sha256=?",
+                                   ("0" * 64, "0" * 64))
+
     def test_the_map_travels_in_a_catalog_backup_and_restore(self):
         ids = self.put("sub-1", ONE)
         self.bind(self.bank, ids["artifact_id"], ONE)

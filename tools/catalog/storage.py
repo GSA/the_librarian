@@ -79,8 +79,18 @@ REFS_FROM_VERSIONS = ("INSERT OR IGNORE INTO refs SELECT j.value,v.revision,v.or
 # ``catalog_store.commit_identity_map`` creates it on first use.
 _HEX64 = "length({c})=64 AND {c} NOT GLOB '*[^0-9a-f]*'"
 BACKEND_KINDS = ("local", "docbank")
-_FIXED_COLUMNS = ("receipt_id", "artifact_id", "source_id", "rendition_path", "source_sha256", "rendition_sha256",
-                  "collector_receipt_id", "origin_key", "backend_kind", "backend_blob_sha256")
+_FIXED_COLUMNS = ("receipt_id", "artifact_id", "source_id", "rendition_path", "collector_receipt_id", "origin_key",
+                  "backend_kind")
+# A hash column may change only to follow a catalog re-pin (``identity_map.repin``): the new blob hash must be
+# the artifact's current pin and the source hash that of its original (the artifact itself, or its parent).
+_PIN_OF = ("(SELECT json_extract(v.payload,'$.data.sha256') FROM current_records c JOIN versions v "
+           "ON v.revision=c.revision AND v.ordinal=c.ordinal WHERE c.record_id={record})")
+_PARENT = ("(SELECT json_extract(v.payload,'$.data.parent_id') FROM current_records c JOIN versions v "
+           "ON v.revision=c.revision AND v.ordinal=c.ordinal WHERE c.record_id=NEW.artifact_id)")
+_NOT_CURRENT = ("NEW.backend_blob_sha256 IS NOT " + _PIN_OF.format(record="NEW.artifact_id")
+                + " OR NEW.source_sha256 IS NOT CASE WHEN NEW.rendition_path IS NULL THEN NEW.backend_blob_sha256 "
+                + "ELSE " + _PIN_OF.format(record=_PARENT) + " END")
+_PINNED_COLUMNS = ("source_sha256", "rendition_sha256", "backend_blob_sha256")
 IDENTITY_OBJECTS = {
     "substrate_identity_map": ("table", f"""CREATE TABLE substrate_identity_map(
  receipt_id TEXT NOT NULL, artifact_id TEXT NOT NULL, source_id TEXT NOT NULL, rendition_path TEXT,
@@ -110,6 +120,8 @@ IDENTITY_OBJECTS = {
     "substrate_identity_fixed": (
         "trigger", "CREATE TRIGGER substrate_identity_fixed BEFORE UPDATE ON substrate_identity_map WHEN "
                    + " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in _FIXED_COLUMNS)
+                   + " OR ((" + " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in _PINNED_COLUMNS)
+                   + f") AND ({_NOT_CURRENT}))"
                    + " BEGIN SELECT RAISE(ABORT,'identity map keys are immutable'); END"),
     "substrate_identity_kept": (
         "trigger", "CREATE TRIGGER substrate_identity_kept BEFORE DELETE ON substrate_identity_map "
