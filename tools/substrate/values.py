@@ -23,13 +23,28 @@ class Version:
 
 
 @dataclass(frozen=True)
+class Detection:
+    """What a backend decides about bytes from content and name: the format it would read them as, or a
+    short refusal code (``format`` None with a ``refusal``: not readable; both None: not a format it reads)."""
+    format: str | None
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
 class Rendition:
-    """Text or structure derived from one version by a named engine."""
+    """Text or structure derived from one version by a named engine.
+
+    ``format`` is the format the bytes were read as, ``engine`` names the engine and its identity hash,
+    ``sha256`` hashes the canonical encoding of ``payload`` and ``confidence_reasons`` holds the stable codes
+    of ``tools.context_index.confidence`` (``converted-format``, ``machine-ocr``, ...). ``payload`` is the
+    extracted structure itself (document text): it is left out of comparison and of ``repr``.
+    """
     version_id: str
     format: str
     engine: str
     sha256: str
     confidence_reasons: tuple[str, ...] = ()
+    payload: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

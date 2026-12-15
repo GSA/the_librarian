@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS claims (
  correlation_id TEXT NOT NULL, stage_id TEXT NOT NULL, cycle INTEGER NOT NULL, ordinal INTEGER NOT NULL,
  owner TEXT NOT NULL, lease_until REAL NOT NULL, PRIMARY KEY(correlation_id, stage_id),
  FOREIGN KEY(correlation_id,stage_id) REFERENCES stages(correlation_id,stage_id));
+-- Kata e3ja: body-free reason a path is not indexed (an observation of the inbox, not derived from the
+-- requests above: refused files never get one). Additive: a ledger without it gets it from the next writer.
+CREATE TABLE IF NOT EXISTS omissions (
+ system TEXT NOT NULL, path TEXT NOT NULL, disposition TEXT NOT NULL, reason TEXT, receipt_id TEXT,
+ seen INTEGER NOT NULL DEFAULT 1, last_run REAL NOT NULL,
+ PRIMARY KEY(system, path)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS omissions_receipt ON omissions(receipt_id) WHERE receipt_id IS NOT NULL;
 -- Derived (Kata e22r): one row per cohort document, recomputable from the requests above.
 CREATE TABLE docs (
  system TEXT NOT NULL, path TEXT NOT NULL, format TEXT NOT NULL,
