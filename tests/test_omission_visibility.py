@@ -1,7 +1,8 @@
 """Kata d30y: what is durably recorded about a file that is not in the selection.
 
-These tests pin the investigation's findings so the design doc's claims stay true. They describe
-today's behavior; a change that adds an omission lookup should update them and the doc together.
+These tests pin the investigation's findings so the design doc's claims stay true: what the
+receipts, catalog and reader tools alone leave behind. Kata e3ja added the body-free ``omissions`` ledger
+table and the ``omission`` lookup that close the gap; ``tests/test_omission_lookup.py`` covers them.
 """
 import json
 import subprocess
