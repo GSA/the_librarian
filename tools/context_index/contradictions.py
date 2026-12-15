@@ -9,26 +9,19 @@ arrives wrapped as untrusted. Placement follows the claim exactly as corrections
 """
 
 from tools.context_index import corrections as placing
-from tools.context_index.context_index import fail
+from tools.context_index.context_index import overlay_store, read_overlay
 
 SHOWN = 10  # per piece or search hit; the rest are counted, never silently dropped
+LABEL = "Agent-contradiction"
 
 
 def _store():
-    try:
-        from tools.review_events import contradictions
-    except ImportError as error:
-        fail(f"Agent-contradiction store unavailable; install ./tools/context-mcp: {error}")
-    return contradictions
+    return overlay_store("contradictions", LABEL)
 
 
 def load(root):
     """The validated contradiction snapshot, or None without a store; an invalid store refuses the read."""
-    store = _store()
-    try:
-        return store.read(root if root is not None else store.contract.ROOT)
-    except store.contract.ReviewError as error:
-        fail(f"Agent-contradiction store failed validation; no result returned: {error}")
+    return read_overlay("contradictions", LABEL, root)
 
 
 def _entry(store, snapshot, record, drift):
@@ -72,11 +65,6 @@ def annotate_pieces(connection, pieces, placements):
         piece["contradictions"], omitted = _shown(found)
         if omitted > 0:
             piece["contradictions_omitted"] = omitted
-
-
-def sections(connection, placements):
-    """``{section id: [placement]}`` for the search entries a placement applies to."""
-    return placing.sections(connection, placements)
 
 
 def flag_hit(hit, found):

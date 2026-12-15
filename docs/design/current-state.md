@@ -624,6 +624,11 @@ restated here.
   whole document) and `document-missing` (shown only in status).
   `status` reports `claim_corrections` counts including open drifted ones. No store means reads
   are unchanged; an invalid store refuses the read. Evidence: `tests/test_corrections.py`.
+  Claim corrections,
+  agent contradictions and document validity load through one helper (`context_index.read_overlay`,
+  `overlay_store`), so their refusal wording is the same. Every reader opens the index through
+  `context_index.open_index`, which yields the connection and a `stale()` check (read, eval and publication
+  paths use it before and after their work). Evidence: `tests/test_overlay_helpers.py`.
 - **Agent learnings: attributed, low-confidence notes an agent leaves for later agents** (Kata rmkd).
   `python -m tools.review_events.learnings` keeps an append-only store at
   `<review_events_home>/learnings/learnings.sqlite3` (contract `agent-learning-v1`, schema

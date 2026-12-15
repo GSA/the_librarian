@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Local, derived Markdown retrieval. No source writes or remote access."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -127,6 +128,23 @@ def fields(value, expected, description, optional=()):
             or set(value) - set(expected) - set(optional)):
         suffix = f"; optional: {', '.join(optional)}" if optional else ""
         fail(f"{description} must contain exactly these fields: {', '.join(expected)}{suffix}")
+
+
+def overlay_store(module, label):
+    """The read-time overlay store ``tools.review_events.<module>``; ``label`` names it in refusals."""
+    try:
+        return importlib.import_module(f"tools.review_events.{module}")
+    except ImportError as error:
+        fail(f"{label} store unavailable; install ./tools/context-mcp: {error}")
+
+
+def read_overlay(module, label, root):
+    """The validated snapshot of an overlay store, or None without one; an invalid store refuses the read."""
+    store = overlay_store(module, label)
+    try:
+        return store.read(root if root is not None else store.contract.ROOT)
+    except store.contract.ReviewError as error:
+        fail(f"{label} store failed validation; no result returned: {error}")
 
 
 def load_event_reader():
@@ -649,6 +667,16 @@ def has_table(connection, name):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
+@contextmanager
+def open_index(root, manifest, db, config, manifest_hash, expected=None, *, reuse=False):
+    """Open the index read-only and yield ``(connection, stale)``; ``stale()`` is ``freshness`` for the
+    arguments given here, so a reader checks before and after its work with the same call. The connection
+    closes on exit. See ``freshness`` for ``expected`` and ``reuse``."""
+    with closing(readonly(db)) as connection:
+        yield connection, lambda: freshness(connection, root, manifest, db, config, manifest_hash,
+                                            expected, reuse=reuse)
+
+
 def freshness(connection, root, manifest, db, config, manifest_hash, expected=None, *, reuse=False):
     """Reasons the index is stale; ``expected`` is a ``metadata_expected`` the caller just computed.
 
@@ -814,7 +842,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     from tools.context_index import corrections
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))
     from tools.context_index import contradictions
-    disputed = contradictions.sections(connection, contradictions.place(connection, contradictions.load(root)))
+    disputed = corrections.sections(connection, contradictions.place(connection, contradictions.load(root)))
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)

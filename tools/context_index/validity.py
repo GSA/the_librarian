@@ -16,7 +16,9 @@ from datetime import datetime, timezone
 import json
 
 from tools.context_index import confidence
-from tools.context_index.context_index import fail
+from tools.context_index.context_index import fail, overlay_store, read_overlay
+
+LABEL = "Document-validity"
 
 CURRENT, EXPIRED, NOT_YET = "current", "expired", "not_yet_effective"
 STATES = (CURRENT, EXPIRED, NOT_YET)
@@ -26,11 +28,7 @@ _UNSET = object()
 
 
 def _store():
-    try:
-        from tools.review_events import validity
-    except ImportError as error:
-        fail(f"Document-validity store unavailable; install ./tools/context-mcp: {error}")
-    return validity
+    return overlay_store("validity", LABEL)
 
 
 def as_of_date(value=None):
@@ -46,11 +44,7 @@ def as_of_date(value=None):
 
 def load(root):
     """The validated declaration snapshot, or None without a store; an invalid store refuses the read."""
-    store = _store()
-    try:
-        return store.read(root if root is not None else store.contract.ROOT)
-    except store.contract.ReviewError as error:
-        fail(f"Document-validity store failed validation; no result returned: {error}")
+    return read_overlay("validity", LABEL, root)
 
 
 def state_of(record, as_of):

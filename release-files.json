@@ -40,6 +40,7 @@
   "tests/test_contradictions_mcp.py",
   "tests/test_conflicts.py",
   "tests/test_corrections.py",
+  "tests/test_overlay_helpers.py",
   "tests/test_evidence.py",
   "tests/test_corrections_backups.py",
   "tests/test_validity.py",
