@@ -19,6 +19,7 @@ from tools.substrate import registry
 from tools.substrate.errors import ExtractionFailure
 from tools.substrate.local_extractor import CAPABILITIES, LocalExtractor
 from tools.substrate.ports import CAPABILITIES as PORT_CAPABILITIES, Extractor
+from tools.substrate.values import Rendition
 
 GEMINI = b"Summary\nDecided things.\nTranscript\nAlex: hello there\n"
 DC = "http://purl.org/dc/elements/1.1/"
@@ -173,6 +174,34 @@ class LocalExtractorSpecifics(unittest.TestCase):
         with self.assertRaises(ExtractionFailure) as raised:
             self.backend.extract(version, content, format="text", name="big.txt")
         self.assertEqual(raised.exception.code, "over-limit")
+
+    def test_text_keeps_the_terminators_of_the_source_and_ocr_lines_are_separated(self):
+        version = lambda raw: ExtractorContract.version(self, raw)
+        for raw in (b"plain words", b"a\r\nb\rc\n", b"a\n\nb"):
+            with self.subTest(raw=raw):
+                rendition = self.backend.extract(version(raw), raw, format="text", name="a.txt")
+                self.assertEqual(self.backend.text(rendition), raw.decode())
+        ocr = pdf_image.ocr_payload({**ocr_report(), "conversion": {**ocr_report()["conversion"], "document": {
+            "body": {"children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}]}, "furniture": {"children": []},
+            "texts": [{"text": "one", "prov": [{"page_no": 1}]}, {"text": "two", "prov": [{"page_no": 1}]}]}}}, "image")
+        rendition = Rendition("v", "image", "e", "0" * 64, (), ocr)
+        self.assertEqual(self.backend.text(rendition), "one\ntwo\n")
+
+    def test_a_page_without_text_is_still_a_page_of_the_rendition(self):
+        blank = {"conversion": {"document": {"body": {"children": []}, "furniture": {"children": []}},
+                                "pages": [{"page_no": 1, "textless": True}], "confidence": {}, "warnings": []},
+                 "runtime": {}, "profile": {"version": "t"}, "assets": {}}
+        rendition = Rendition("v", "image", "e", "0" * 64, (), pdf_image.ocr_payload(blank, "image"))
+        self.assertEqual((self.backend.text(rendition), self.backend.pages(rendition)), ("", (1,)))
+
+    def test_a_refused_mime_document_has_the_same_code_in_detect_and_extract(self):
+        raw = message(html_part(), image_part(), close=False).replace(b"text/html", b"text/plain")
+        detected = self.backend.detect(raw, name="export.doc")
+        self.assertIsNone(detected.format)
+        self.assertTrue(detected.refusal)
+        with self.assertRaises(ExtractionFailure) as raised:
+            self.backend.extract(ExtractorContract.version(self, raw), raw, format="mhtml", name="export.doc")
+        self.assertEqual(raised.exception.code, detected.refusal)
 
     def test_a_failure_keeps_its_code_across_a_process_boundary(self):
         import pickle

@@ -162,7 +162,9 @@ class LocalExtractor:
         except ExtractionFailure:
             raise
         except extract.ExtractionError as error:  # includes conversion refusals and failed PDF/image reads
-            raise ExtractionFailure(getattr(error, "code", EXTRACTION_REFUSED), str(error)) from error
+            cause = error.__cause__  # a MIME refusal keeps the code ``detect`` reports for the same bytes
+            code = cause.code if isinstance(cause, mhtml.MhtmlError) else getattr(error, "code", EXTRACTION_REFUSED)
+            raise ExtractionFailure(code, str(error)) from error
         except bounded.BoundedError as error:
             raise ExtractionFailure(error.code, str(error)) from error
 
@@ -194,11 +196,14 @@ class LocalExtractor:
         if rendition.format == "odt":
             return "\n".join(node["paragraph_text"] for node in payload["nodes"]
                              if node["member"] == "content.xml" and "paragraph_text" in node)
-        return "".join(line["text"] if line["text"].endswith(("\n", "\r")) else line["text"] + "\n"
-                       for line in payload["lines"])
+        # Text, transcript, MIME and converted records keep their own line terminators; the PDF and OCR
+        # records are bare lines, so a newline is added to them only.
+        bare = payload["format"] in ("pdf-text", "ocr", "pdf-pages")
+        return "".join(line["text"] + "\n" if bare else line["text"] for line in payload["lines"])
 
     def pages(self, rendition):
-        return tuple(sorted({line["page"] for line in rendition.payload.get("lines", ()) if "page" in line}))
+        """The page numbers of the rendition's own page inventory, so a page without text is still listed."""
+        return tuple(sorted(entry["page"] for entry in rendition.payload.get("pages", ())))
 
     def metadata(self, rendition):
         if rendition.format != "odt":
