@@ -17,7 +17,7 @@ import urllib.request
 from mcp import ClientSession
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
-from tests.support import clone_release
+from tests.support import READ_TOOLS, clone_release
 from the_librarian_mcp import remote
 
 TOKEN = "t" * 40
@@ -231,8 +231,7 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 names = {tool.name for tool in (await session.list_tools()).tools}
-                self.assertEqual(names, {"status", "search", "get", "get_many", "catalog",
-                                         "review_events", "learnings", "find_conflicts", "contradictions"})
+                self.assertEqual(names, READ_TOOLS)
                 for tool, arguments in (("status", {}), ("search", {"query": "documentation"}),
                                         ("catalog", {}), ("catalog", {"summary": True}),
                                         ("review_events", {"scope": "x"}), ("learnings", {}),

@@ -99,8 +99,7 @@ class Config:
             raise ValueError("--root must identify a complete trusted toolkit clone")
         self._resolve_store_paths()
         self._check_logs()
-        self._check_learning_writes()
-        self._check_correction_writes()
+        self._check_writes()
         if type(self.expose_catalog) is not bool:
             raise ValueError("expose_catalog must be a boolean")
         self._check_limits()
@@ -139,23 +138,17 @@ class Config:
         if audit.log_path(self.root, Path(self.audit_log)) == diagnostics:
             raise ValueError("--audit-log must not be the body-free --diagnostics-log")
 
-    def _check_learning_writes(self):
-        if type(self.learning_writes) is not bool:
-            raise ValueError("learning_writes must be a boolean")
-        if self.learning_writes and self.agent_label is None:
-            raise ValueError("--learning-writes requires --agent-label: each learning is attributed to it")
-        if self.learning_writes and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
-            raise ValueError(f"--learning-writes requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
-                             "so a committed write's receipt can always be returned")
-
-    def _check_correction_writes(self):
-        if type(self.correction_writes) is not bool:
-            raise ValueError("correction_writes must be a boolean")
-        if self.correction_writes and self.agent_label is None:
-            raise ValueError("--correction-writes requires --agent-label: each contradiction is attributed to it")
-        if self.correction_writes and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
-            raise ValueError(f"--correction-writes requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
-                             "so a committed write's receipt can always be returned")
+    def _check_writes(self):
+        for flag, noun in (("learning_writes", "learning"), ("correction_writes", "contradiction")):
+            enabled = getattr(self, flag)
+            option = "--" + flag.replace("_", "-")
+            if type(enabled) is not bool:
+                raise ValueError(f"{flag} must be a boolean")
+            if enabled and self.agent_label is None:
+                raise ValueError(f"{option} requires --agent-label: each {noun} is attributed to it")
+            if enabled and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
+                raise ValueError(f"{option} requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
+                                 "so a committed write's receipt can always be returned")
 
     @property
     def learning_actor(self) -> str:

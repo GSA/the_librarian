@@ -2315,13 +2315,16 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  eight read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
-  `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  nine read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  `learnings`, `find_conflicts`, `contradictions`); the MCP tests share one hand-written set in
+  `tests/support.py` (`READ_TOOLS`, never derived from `server.py`), `tests/test_mcp.py` asserts it and that `record_learning` and
   `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
   to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
   adds `propose_correction`, which appends to the agent-contradiction store only
   (`tests/test_contradictions_mcp.py`); there is no tool that edits the corpus, catalog,
   review events or corrections, and a new write tool would be a change to these tests and a design discussion.
+  Each tool body builds its reader options with `flags(...)`, and `Reader.command_line` routes a command to its
+  reader module from the `SEPARATE_CLIS` and `CONTEXT_COMMANDS` tables (`tests.test_mcp.Routing`).
 - **`catalog` and `review_events` stay inside the published selection (Kata azg7).** By default
   the adapter runs `context_index catalog --selected` and `context_index review-events`, which load
   the manifest, refuse a stale index (checked before and after the read) and pass the receipt IDs of

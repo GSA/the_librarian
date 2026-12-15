@@ -13,8 +13,34 @@ ROOT = Path(__file__).resolve().parents[1]
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from tests.support import clone_release
+from tests.support import READ_TOOLS, clone_release
+from mcp.server.mcpserver.exceptions import ToolError
 from the_librarian_mcp.config import TOOLKIT_FILES, Config, parser
+from the_librarian_mcp.server import Reader
+
+
+class Routing(unittest.TestCase):
+    def line(self, command, **options):
+        reader = Reader(Config(root=ROOT, **options))
+        return reader.command_line(command, ["--x"], 5000)[3:]
+
+    def test_each_command_runs_its_own_reader_module(self):
+        root = ["--root", str(ROOT)]
+        context = ["tools.context_index.context_index", *root, "--manifest", str(Config(root=ROOT).manifest),
+                   "--db", str(Config(root=ROOT).db)]
+        self.assertEqual(self.line("search"), [*context, "search", "--x"])
+        self.assertEqual(self.line("review-events"), [*context, "review-events", "--x"])
+        self.assertEqual(self.line("review-events", expose_catalog=True),
+                         ["tools.review_events.event_reader", *root, "query", "--x"])
+        for command, module, verb in (("learnings", "learnings", "list"), ("record-learning", "learnings", "record"),
+                                      ("contradictions", "contradictions", "list"),
+                                      ("propose-correction", "contradictions", "propose")):
+            self.assertEqual(self.line(command), [f"tools.review_events.{module}", *root, "--max-chars=5000",
+                                                  verb, "--x"])
+
+    def test_an_unknown_command_is_refused(self):
+        with self.assertRaisesRegex(ToolError, "Only the configured read operations"):
+            self.line("record")
 
 
 class MCPConfig(unittest.TestCase):
@@ -126,9 +152,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = await session.list_tools()
-                    self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings",
-                                      "find_conflicts", "contradictions"})
+                    self.assertEqual({t.name for t in tools.tools}, READ_TOOLS)
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
