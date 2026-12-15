@@ -46,8 +46,9 @@ class LocalRetriever:
                             excluded=found["excluded"], filtered=found["filtered"])
 
     def absence(self, query, *, filters=None):
-        path, versions, _ = self._filters(filters)
-        report = self._refusable(lambda: _index().classify_absence(self.connection, query, path, versions))
+        path, versions, mode = self._filters(filters)
+        report = self._refusable(lambda: _index().classify_absence(
+            self.connection, query, path, versions, mode))
         return {**report, "lane": LEXICAL}
 
     def get(self, locator, *, max_chars=30000, format="full", expected_source_hash=None):

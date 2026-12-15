@@ -207,6 +207,15 @@ class RetrieverContract(SubstrateContract):
         scoped = self.backend.absence(self.case["common_query"], filters={"path": self.case["path"]})
         self.assertEqual(scoped["scope"], "path")
 
+    def test_absence_refuses_what_search_refuses_instead_of_reporting_absence(self):
+        for filters in ({"versions": "0" * 64}, {"versions": ["nope"]}, {"path": "documents/not-selected.md"},
+                        {"confidence": "hide"}, {"semantic": True}):
+            with self.subTest(filters=filters):
+                with self.assertRaises(RetrieverFailure):
+                    self.backend.search(self.case["common_query"], limit=5, filters=filters)
+                with self.assertRaises(RetrieverFailure):
+                    self.backend.absence(self.case["common_query"], filters=filters)
+
     def test_get_returns_exact_pieces_and_a_pinned_read_of_a_changed_version_is_stale(self):
         packet = self.backend.get(self.case["locator"])
         self.assertTrue(packet["pieces"])

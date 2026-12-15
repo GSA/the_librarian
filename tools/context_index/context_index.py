@@ -720,6 +720,18 @@ def check_versions(versions):
     return sorted(set(versions))
 
 
+def validate_scope(connection, path, versions, low_confidence="include"):
+    """Refuse what search refuses, so absence never reports an invalid scope as indexed absence. Returns
+    the checked ``versions`` list (or None)."""
+    if low_confidence not in LOW_CONFIDENCE:
+        fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
+    if path is not None:
+        relative_name(path)
+        if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
+            fail(f"Search path is not in the selection: {path}")
+    return check_versions(versions)
+
+
 def scope_clause(path, versions):
     """SQL (over ``sections s``, ``documents d``) and parameters narrowing a search to one document and/or
     to documents whose source hash is listed. The same narrowing serves search and absence."""
@@ -745,8 +757,9 @@ def term_presence(connection, terms, path, versions=None):
     return counts
 
 
-def classify_absence(connection, query, path, versions=None):
+def classify_absence(connection, query, path, versions=None, low_confidence="include"):
     """Explain a zero-result search without quoting the corpus or claiming a fact is absent."""
+    versions = validate_scope(connection, path, versions, low_confidence)
     counts = term_presence(connection, query_terms(query), path, versions)
     absent = [term for term, count in counts.items() if not count]
     classification = ("absent-corpus" if len(absent) == len(counts)
@@ -828,12 +841,8 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     if low_confidence not in LOW_CONFIDENCE:
         fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
     connection.create_function("receipt_number", 1, receipt_number, deterministic=True)
-    versions = check_versions(versions)
+    versions = validate_scope(connection, path, versions, low_confidence)
     parameters = [literal_query(query)]
-    if path is not None:
-        relative_name(path)
-        if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
-            fail(f"Search path is not in the selection: {path}")
     restriction, extra = scope_clause(path, versions)
     parameters.extend(extra)
     matching = ("FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
