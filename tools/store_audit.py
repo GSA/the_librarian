@@ -54,8 +54,7 @@ def audit(root, *, backups=True):
     """The report for the instance at ``root``: one entry per store, ``ok`` only if all verified."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings
-    from tools.review_events import contradictions, corrections, event_store as events, learnings, validity
+    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings, validity
 
     def catalog_check():
         state = catalog.status(root, audit=True)

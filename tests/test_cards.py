@@ -1,7 +1,7 @@
 """Operator-approved answer cards: an append-only store, matched only while every quote still resolves (Kata a199)."""
 
 from contextlib import closing, redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -13,7 +13,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from tools import backups, store_audit
+from tools import store_audit
 from tools.context_index import cards as reading, cli, context_index as index, flags
 from tools.review_events import cards, corrections, event_store as events, learnings
 from tools.review_events.review_events import ReviewError

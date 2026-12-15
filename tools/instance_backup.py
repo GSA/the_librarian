@@ -140,7 +140,7 @@ def _snapshot_stores(root, staging):
     """``(entries, sources)``: one descriptor per store and the file to archive at each store path."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-from tools.review_events import cards, contradictions, corrections, event_store as events, learnings, validity
+    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings, validity
 
     entries, sources = [], {}
     _authority(root, sources, entries, "catalog", catalog.locations, catalog.backup, catalog.verify_backup)
