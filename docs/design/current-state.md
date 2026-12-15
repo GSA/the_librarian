@@ -511,7 +511,8 @@ restated here.
   support a claim. A claim is `supported`, `unsupported` (with the cited value when a different one is there),
   `ambiguous` (value under different words, or cited sources disagree) or `stale` (a cited source changed
   or is not in force). It never writes, calls a model or judges truth, and quoted sentences are
-  `{untrusted_text: ...}`. The module is part of the engine fingerprint (an existing index is rebuilt once).
+  `{untrusted_text: ...}`. It runs at read time and changes no
+  index content, so it is not part of the engine fingerprint.
   Evidence: `tests/test_answer_check.py` (`Figures`, `Quotes`, `Citations`, `Renditions`, `Cli`),
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Standing review.** A model reply is recorded as findings exactly as
