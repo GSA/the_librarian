@@ -436,6 +436,13 @@ distributions may omit it, in which case that file ends `legacy-conversion-faile
 the next action. Nothing here is required: with no runtime the files stay `needs-reader` with code
 `needs-converter-runtime`, and the next `ingest` or `qualify` after provisioning converts them.
 
+### Which formats are proven here
+
+`python -m tools.format_coverage report` runs a synthetic fixture on each extractor and prints a
+matrix of `qualified`, `unqualified`, `unsupported` and `not_applicable` capabilities for this runtime; a
+missing Docling or LibreOffice runtime reads `unsupported`. See
+[docs/format-coverage.md](../../docs/format-coverage.md).
+
 ### Security model
 
 Every conversion runs in a throwaway directory under the extraction home that holds a read-only copy

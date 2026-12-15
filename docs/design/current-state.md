@@ -327,6 +327,24 @@ restated here.
   `::IngestMemberTests::test_members_are_ingested_with_archive_provenance_and_rerun_is_idempotent`,
   `::DeleteOriginalTests::test_refused_until_expanded_and_every_member_registered`,
   `::DeleteOriginalTests::test_verified_dry_run_then_apply_records_before_deleting_and_is_idempotent`.
+- **Format coverage is fixture-qualified, not parser-qualified (Kata efa2).** `tools/format_coverage.py`
+  holds a registry of extractors (stdlib text, Gemini, MHTML and ODT readers; the DOCX/XLSX/PPTX/VSDX/RTF and
+  legacy-Office converters; PDF text layer and OCR; image OCR; zip and tar expansion), each bound to its own
+  identity fingerprint, its runtime (`docling`, `libreoffice` or stdlib) and a named synthetic fixture per
+  capability (`detect`, `retain`, `metadata`, `expand`, `text`, `pages`; fixtures in
+  `tools/format_coverage_fixtures.py`). `evaluate` yields `qualified` only when that fixture ran and passed
+  here, now; a runtime-gated capability whose runtime probe fails is `unsupported` and its fixture is not run; a
+  declared capability with no fixture, a failing fixture, or a fixture left unrun (`--skip-slow`, `--no-run`) is
+  `unqualified`; an unclaimed capability is `not_applicable`. A fixture never raises into the report. `report`
+  prints the matrix (`--strict` and `--require-runtime NAME` set the exit code), `status` summarizes the gaps and
+  `librarian-preflight` reports an informational `format_coverage` check that runs no fixture.
+  `docs/format-coverage.md` carries a host-independent table of the fixture behind every claim, and the CI `lint`
+  job fails when it is stale (`docs --check`). The Docling and LibreOffice workflows run the full report with
+  their runtime required. A passing fixture is not an accuracy measurement on real documents. Evidence:
+  `tests/test_format_coverage.py` (`StateTests::test_a_missing_runtime_is_unsupported_and_its_fixture_is_not_run`,
+  `::test_a_capability_declared_without_a_fixture_is_unqualified`,
+  `::test_a_passing_fixture_makes_the_capability_qualified_and_names_the_fixture`,
+  `UnprovisionedRuntimeTests`, `DocsAndCliTests::test_the_checked_in_table_is_the_generated_table`).
 - **Cohort PDFs and images read through a hardened, provisioned runtime.** Without the
   pinned Docling interpreter and models (`pdf_image.status`, preflight
   `pdf_image_runtime`) `.pdf`/`.png`/`.jpg`/`.jpeg` stay `needs-runtime` with code
