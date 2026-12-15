@@ -3,7 +3,7 @@
 
 Reads trust the persisted validation receipts and never replay the whole history (Kata 91h5), so
 this is the one routine that does: the catalog, the review events, the claim corrections, the agent
-learnings and the document validity declarations (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
+learnings, the answer cards and the document validity declarations (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
 backup of each store but the ledger is checked against its receipt. A refusal is reported, not raised, so one
 damaged store never hides another.
 The only writes are the receipts that record the new baseline after a store passes, and a store

@@ -53,6 +53,8 @@ AUTHORITY = (
           optional=True, init_by_default=True),
     Store("document-validity", _REVIEW + "validity", _REVIEW + "validity", "validity.sql", "records",
           optional=True),
+    Store("answer-cards", _REVIEW + "cards", _REVIEW + "cards", "cards.sql", "entries",
+          optional=True, init_by_default=True),
     Store("agent-contradictions", _REVIEW + "contradictions", _REVIEW + "contradictions", "contradictions.sql",
           "entries", optional=True, init_by_default=True),
 )

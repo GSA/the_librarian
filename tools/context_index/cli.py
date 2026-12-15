@@ -14,7 +14,7 @@ from tools.context_index.context_index import (
     search, validate_db_path,
 )
 from tools.context_index import (
-    conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
     compact_packet, outline, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
@@ -87,6 +87,10 @@ def arguments(argv=None):
     many.add_argument("--as-of", metavar="YYYY-MM-DD",
                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
                            "expired and not-yet-effective text is marked low confidence, never hidden")
+    cards_command = commands.add_parser(
+        "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
+    cards_command.add_argument("question")
+    cards_command.add_argument("--limit", type=int, default=cards.MAX_LIMIT)
     render = commands.add_parser(
         "evidence-render", help="Print a cited, version-bound evidence block for a Kata issue or comment")
     render.add_argument("locators", nargs="*")
@@ -213,6 +217,9 @@ def main(argv=None):
             fail(f"Corpus root is not a directory: {root}")
         if args.command == "review-events":
             sys.stdout.write(review_events(root, args))
+            return 0
+        if args.command == "match-cards":
+            sys.stdout.write(render_result(cards.match(root, args.question, args.limit, args.manifest, args.db)))
             return 0
         if args.command == "omission":
             from tools import omission_lookup

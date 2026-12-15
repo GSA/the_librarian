@@ -705,6 +705,36 @@ restated here.
   `tools.backups` (`--store agent-learnings`) and `tools.store_audit` cover it when it exists
   (`tests/test_learnings.py::Backups`, `::Audit`). Post-1.0, not implemented: automatic promotion into
   corrections or curated context, linking, voting, and per-caller authorization over remote MCP.
+- **Operator-approved answer cards, re-verified against live sources on every read** (Kata a199).
+  `python -m tools.review_events.cards` keeps an append-only store at
+  `<review_events_home>/cards/cards.sqlite3` (contract `answer-card-v1`, schema `tools/schemas/cards.sql`,
+  application ID `LRAC`; the same hash-chained entries and batches, immutable triggers,
+  `synchronous=FULL`, writer lock, daily verified snapshot and `backup`/`verify-backup`/`restore` as the
+  agent learnings; it is separate for the same reasons, and recording changes no index, catalog or review
+  event, so no rebuild follows: `tests/test_cards.py::Recording`). A `card` entry holds a question, an
+  answer (bounded text) and 1 to 5 quoted claims, each located in the fresh index at proposal (locator,
+  path, source hash, optional receipt, exact quote and its whitespace-collapsed SHA-256), plus an optional
+  `learning_id`. Proposing needs a fresh index and quotes found in the indexed text; `--from-learning`
+  accepts only an `accepted` agent learning (`tests/test_cards.py::Recording`). A later `decision` entry
+  approves or retires a card (`proposed` to `approved` or `retired`, `approved` to `retired`; `retired` is
+  final); approval is refused when the card does not verify against the live index at that moment, and
+  the approver and time are the decision's actor and time. A card is never edited.
+  The MCP tool `match_cards(question, limit<=10)` (CLI `context_index match-cards`) is read-only and
+  refuses a stale index. It considers approved cards only, ranks by literal term overlap (stop words
+  removed; equal term sets score 1, otherwise at least two shared terms and Jaccard 0.5), newer card
+  first on ties, and re-verifies each candidate against the live index (`tools/context_index/cards.py`):
+  the document is still selected with the recorded source hash (`document-missing`, `source-changed`),
+  the locator is still indexed (`locator-missing`), it still contains the quote (`quote-not-found`),
+  no open claim correction disputes the quoted text (`open-correction`, with its IDs; a resolved one
+  does not) and no recorded integrity audit flags the document (`integrity-changed`). Only a card with
+  no reasons is `matched` and returned with its answer, approver and quoted locators and hashes; any
+  other is returned under `stale` with its reasons and without its answer; no candidate is
+  `no_match`, which is never evidence that nothing is known (`tests/test_cards.py::Matching`,
+  `tests/test_cards_mcp.py`). A card is a vetted summary, not evidence: readers read each quoted locator
+  with `get` and cite it. Card text is never indexed, so search, `get` and the FTS table cannot return it
+  (`test_card_text_is_never_indexed_searched_or_returned_by_get`). `tools.initialize` creates the empty
+  store; `tools.backups` (`--store answer-cards`), `tools.store_audit` and `tools.instance_backup` cover it
+  when it exists (`tests/test_cards.py::Backups`, `tests/test_instance_backup.py`).
 - **Agent contradictions: attributed reports that a pinned source contradicts a quoted claim** (Kata a420).
   `python -m tools.review_events.contradictions` keeps an append-only store at
   `<review_events_home>/contradictions/contradictions.sqlite3` (contract `agent-contradiction-v1`, schema
@@ -2423,8 +2453,8 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  eleven read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
-  `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  twelve read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
+  `learnings`, `contradictions`, `match_cards`); `tests/test_mcp.py` asserts that set and that `record_learning` and
   `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
   to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
   adds `propose_correction`, which appends to the agent-contradiction store only
