@@ -43,7 +43,7 @@ from tools.context_index import context_index as index
 from tools.durable import fsync_directory
 from tools.review_events import event_history, event_reader
 from tools.review_events import event_store as events
-from . import agent_copies, docs, selection_manifest, standing_publication, store
+from . import agent_copies, docs, omissions, selection_manifest, standing_publication, store
 from .contracts import IntakeError, require
 
 LOG = "deselections.jsonl"
@@ -462,6 +462,8 @@ def deselect(root, manifest, *, actor=None, receipts=(), rules=None, rule_ids=()
             # (publication refuses them) and never selected again by a later qualify.
             made = _supersessions(root, plan["entries"], actor, reason)
             _append_events(root, made, actor)
+            with c:
+                omissions.record_deselected(c, plan["entries"])
             selection_manifest.forget(path)
             raw["renditions"] = [e for e in selected if e["path"] not in removing]
             data = (json.dumps(raw, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()

@@ -58,6 +58,21 @@ no freshness check on `catalog`, and the same untrusted-text wrapping. `status` 
 `expose_catalog`, and every audit record carries it. Clients that listed unselected receipts through
 `catalog` must now ask the operator for this flag.
 
+## Why is a path not indexed? (`omission`)
+
+`omission(path | receipt, system?)` reads the intake ledger read-only and answers one inbox path or one
+receipt: `indexed`; `not-indexed` with a `disposition` (`excluded`, `needs-reader`, `needs-runtime`,
+`unreadable`, `empty`, `over-limit`, `skipped-asset`, `skipped-artifact`, `unsafe-path`, `failed`,
+`changed-since-intake`, `not-processed`, `pending-review`, `rejected`, `deferred`, `exception`,
+`deselected`, `not-selected`) and a body-free `reason` code (rule id, refusal or review code); or
+`unknown`, which means intake recorded nothing and is not the same as `not-indexed`. `inbox_file:
+missing` marks a path a later ingest run no longer found (moved or deleted). It lists nothing and holds
+no document text. By default the answer carries no system label, receipt ID or ledger state, and a
+`duplicate-of:<receipt>` reason names the receipt only when that receipt is selected; `--expose-catalog`
+adds them (an inbox path the caller did not supply is wrapped as `{untrusted_text: ...}`). It refuses a
+stale index. An instance upgraded from a ledger without the `omissions` table gets it from the next intake
+writer; until then the tool reports `unavailable`, and a path not seen since reports `unknown`.
+
 ## Version-pinned reads
 
 `get` takes an optional `expected_source_hash` (the 64-character SHA-256 `source_hash` an earlier read
@@ -109,6 +124,33 @@ the document's own date is not extracted) and `quote`, the sentence wrapped as `
 Candidates are not verdicts: read each locator with `get`, weigh what each source covers and its
 authority, and record a correction only when you confirm one. An empty result never shows that the
 sources agree; no hits returns the usual `absence` classification.
+## Section outline and paged reads
+
+`outline(locator)` lists the headings under a document path or one section, with no source text. Each
+entry has `locator` (read it with `get`), `title`, `kind`, `depth` (0 is the requested locator),
+`parent_locator`, `line_start`/`line_end`, `characters` (the section's complete text, with its
+subsections) and `own_characters` (its lead-in before the first subsection). The response carries the
+document `source_hash`. A rendition (extracted document) lists its heading spans at depth 0. A locator of
+a superseded receipt returns `status: "superseded"` with `replacement_locator`, and no headings. The CLI
+is `outline LOCATOR [--max-output-chars N]`; a result over the budget is refused, never truncated.
+
+`get` takes an optional `offset` to read a section that does not fit `max_chars` in pages. Start at 0 and
+pass each response's `page.next_offset` until `page.complete` is `true`. A page holds whole physical lines
+of the requested text, starting at `offset`, plus every piece of required context (document introduction,
+ancestor lead-ins, table headers, configured context, and the reference-link definitions that page's own
+text needs), all within `max_chars`. Context repeats on each page; it is never shared or cut. `page` gives
+`offset`, `next_offset` (`null` on the last page), `complete`, `total_characters` (the whole requested
+text), `characters` (this page's text) and `context_characters`. Concatenating the `selected-section`
+pieces of every page reproduces the section exactly; each piece's `line_start`/`line_end` locate its lines.
+
+Each page carries its own pieces' confidence and claim corrections. A correction marks the page whose lines
+hold its claim, and both pages when a page boundary cuts the claim; a drifted correction marks every page.
+`max_chars` and `max_output_chars` still refuse rather than truncate: a budget too small for the context
+plus one line fails with the characters needed. An `offset` that is not a `next_offset` a previous page
+returned (not on a line boundary, or past the end) is refused. Without `offset`, `get` is unchanged.
+Pass `expected_source_hash` on every page: a document edited between pages returns `status: "stale"`
+instead of mixed text, and a superseded locator still returns `status: "superseded"`. `get_many` does not
+page.
 
 ## Full-text audit log
 
@@ -168,7 +210,7 @@ observed only as a bare count; no locator is recorded, so the log cannot say
 which records were read and is not a basis for pruning selection. No
 search-to-read ratio is reported, because that number cannot distinguish an
 unconvincing search excerpt from a question the search result already answered.
-`status`, `catalog` and `review-events` write nothing. Query text, locators,
+`status`, `outline`, `catalog` and `review-events` write nothing. Query text, locators,
 excerpts, prompts and model output are not representable in a record, so they
 cannot be written. A logging failure refuses the result rather than returning
 it silently.

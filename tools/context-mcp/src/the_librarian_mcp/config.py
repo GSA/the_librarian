@@ -20,7 +20,7 @@ MIN_WRITE_RECEIPT_CHARS = 4000  # mirrors tools.review_events.learnings.MIN_RECE
 TOOLKIT_FILES = frozenset({
     "release-files.json", "config/policy.json", "config/selection.json",
     "tools/__init__.py",
-    "tools/policy.py", "tools/backups.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
+    "tools/policy.py", "tools/backups.py", "tools/stores.py", "tools/substrate/__init__.py", "tools/substrate/errors.py",
     "tools/substrate/values.py", "tools/substrate/ports.py", "tools/substrate/registry.py",
     "tools/substrate/local_backup.py", "tools/durable.py", "tools/file_identity.py",
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",
@@ -43,6 +43,8 @@ TOOLKIT_FILES = frozenset({
     "tools/catalog/contracts.py", "tools/catalog/storage.py", "tools/catalog/backups.py",
     "tools/catalog/pins.py",
     "tools/catalog/cli.py",
+    "tools/omission_lookup.py", "tools/intake/__init__.py", "tools/intake/omissions.py", "tools/intake/store.py", "tools/intake/docs.py",
+    "tools/intake/contracts.py", "tools/validation_scope.py",
     "tools/diagnostics/__init__.py", "tools/diagnostics/retrieval_log.py",
     "tools/schemas/__init__.py", "tools/schemas/export_schemas.py",
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",

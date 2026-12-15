@@ -231,8 +231,8 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()
                 names = {tool.name for tool in (await session.list_tools()).tools}
-                self.assertEqual(names, {"status", "search", "get", "get_many", "catalog",
-                                         "review_events", "learnings", "find_conflicts", "contradictions"})
+                self.assertEqual(names, {"status", "search", "get", "get_many", "outline", "catalog",
+                                         "review_events", "omission", "learnings", "find_conflicts", "contradictions"})
                 for tool, arguments in (("status", {}), ("search", {"query": "documentation"}),
                                         ("catalog", {}), ("catalog", {"summary": True}),
                                         ("review_events", {"scope": "x"}), ("learnings", {}),

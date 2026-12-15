@@ -67,6 +67,16 @@ def annotate_pieces(connection, pieces, placements):
             piece["contradictions_omitted"] = omitted
 
 
+def annotate_excerpts(excerpts, placements):
+    """The same listing for the excerpts of a section read in pages."""
+    if not placements:
+        return
+    for piece, found in placing.matching_excerpts(excerpts, placements):
+        piece["contradictions"], omitted = _shown(found)
+        if omitted > 0:
+            piece["contradictions_omitted"] = omitted
+
+
 def flag_hit(hit, found):
     """A search hit's contradiction flag: identifiers only; read the locator with get for the detail."""
     if found:

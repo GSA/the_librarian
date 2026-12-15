@@ -471,6 +471,24 @@ restated here.
   unchanged (Kata 10ee).
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Section outline and complete-section paging (Kata rv07).** `outline LOCATOR` (MCP `outline`)
+  lists the headings under a document or section with locator, depth, parent, line range and sizes
+  (`characters` with subsections, `own_characters` for the lead-in), read from the index sections table,
+  so every listed locator resolves with `get`. A rendition lists its heading spans (depth 0). `get
+  --offset N` (MCP `offset`) returns one page: the longest run of whole physical lines of the requested
+  text from character offset `N` whose text plus its complete required context fits `--max-chars`
+  (found by binary search, since context only grows with the lines taken). The `page` block reports
+  `offset`, `next_offset`, `complete`, `total_characters`, `characters`, `context_characters`. Pages
+  reassemble the section exactly; context is fitted per page and never truncated, and a budget below
+  context plus one line, an offset not on a line boundary or past the end, and an over-budget output are
+  refused. Corrections are placed against the whole section and shown on each page whose lines hold the
+  claim's words, so a claim cut by a boundary marks both pages. A pin or superseded locator is resolved
+  before paging (same code as `get`), so a stale or superseded read returns its text-free status.
+  Omitting `offset` leaves `get` unchanged. Docling records are single units (no physical lines).
+  Evidence: `tests/test_paging.py` (`Outline`, `Paging`, `PagingCorrections`),
+  `tests/test_workspace.py::WorkspaceTests::test_markdown_rendition_pages_reassemble_exactly_and_outline_its_headings`,
+  `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`,
+  `tests/test_mcp.py::MCPSupersession::test_mcp_reports_superseded_and_replacement_locators_across_v1_v2_v3_chain`.
 - **Kata evidence blocks.** `evidence-render LOCATOR...` (1..10 locators, `--max-chars`) prints a
   markdown block for a Kata issue body or comment: per passage the locator, receipt (`none` for a
   maintained document), source SHA-256, line range (the retained `source_location` for Docling, whose
@@ -1405,8 +1423,8 @@ restated here.
   on node / content-version / rendition but owned here. `errors.py` has one `SubstrateFailure` (a short
   body-free `code`) and `BackupFailure`. `registry.py` names backends (`registry.backup("local")`; an
   unknown name raises `ValueError`).
-- **Implemented ports.** `Backup` (this section) and `DocumentStore` (next section). `Extractor` and `Retriever`
-  are declared with no backend; Katas haa0 and qmpw implement them and may refine their signatures.
+- **Implemented ports.** `Backup` (this section), `DocumentStore` and `Extractor` (next sections) have a `local`
+  backend. `Retriever` is declared with no backend; Kata qmpw implements it and may refine its signatures.
 - **Local Backup backend.** `tools/substrate/local_backup.py` (`LocalBackup`, name `local`) wraps the existing
   code without changing it: `create`, `verify` and `inspect` call `tools.instance_backup`
   (an `InstanceBackupError` becomes a `BackupFailure` with the same `code` and the original as `__cause__`);
@@ -1432,6 +1450,22 @@ restated here.
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
+
+### Authority-store descriptor table (Kata dv2n)
+
+- **One table.** `tools/stores.py` lists each authority store once (`AUTHORITY`, a tuple of `Store` rows): name,
+  module, schema module and snapshot file, the `status` count key, `optional`, `init_by_default`, and how its
+  snapshots verify. `tools.backups --store` choices, the local backup backend, `tools.instance_backup` (store
+  entries and application ids), `tools.store_audit`, `tools.initialize` and `tools.schemas.export_schemas` read it.
+  The intake ledger and the derived index are not authority stores and stay where they were. A new authority store
+  is one row plus its module.
+- **Init split.** `init_by_default` is explicit: the catalog, review events, agent learnings and agent
+  contradictions are created by `tools.initialize`; claim corrections and document validity appear on first use.
+- **No behavior change.** The audit still reports a store whose location is unusable instead of skipping it, and
+  an audit error stays distinct from an absent store. Evidence: `tests/test_stores.py`, `tests/test_store_audit.py`,
+  `tests/test_backups.py`, `tests/test_instance_backup.py`, `tests/test_substrate_local_backup.py`,
+  `tests/test_authority_store_upgrade_paths.py`. `tools/stores.py` is in `release-files.json` and the MCP
+  `TOOLKIT_FILES` because `tools/backups.py` imports it.
 
 ### DocumentStore port and the local backend (Kata 54rw; umbrella 5zyd)
 
@@ -1475,6 +1509,44 @@ restated here.
   digest-mismatch rejection, dedup, re-ingest as a superseded chain, a move/rename, supersession rules,
   integrity-changed (via a `tamper` hook), unknown identifiers and the cursor rules. Evidence:
   `tests/test_substrate_local_document_store.py` (the contract plus local specifics and the three callers).
+
+### Extractor port and the local backend (Kata haa0; umbrella 5zyd)
+
+- **Port.** `Extractor` (`tools/substrate/ports.py`) has `capabilities()` (format -> the subset of `detect`,
+  `retain`, `metadata`, `text`, `pages` it claims), `available(format)` (None, or the short code why it cannot
+  run here: `needs-converter-runtime`, `needs-converter-sandbox`, `docling-not-provisioned`, `root-required`),
+  `detect(content, name=)` (a `Detection`: the format, or a refusal code), `engine(format)`,
+  `extract(version, content, format=, name=)` -> `Rendition`, and `text`, `pages`, `metadata` that read a
+  rendition. `Rendition` carries the format, the engine identity (the extractor hash the extraction envelope
+  already pins as `extractor.sha256`), the SHA-256 of its canonically encoded payload, the confidence reason
+  codes (`converted-format` for office/RTF/PDF text layers, `machine-ocr` for OCR; computed by
+  `confidence.for_rendition`, so they cannot drift) and the payload itself. A refusal raises
+  `ExtractionFailure` whose `code` is the engine's own stable code (`container-invalid`, `needs-converter-runtime`,
+  `extract-pixel-limit`, ...) or `unsupported-format`, `version-mismatch` (the bytes are not the retained
+  version, so `retain` fails closed), `over-limit` or `root-required`.
+- **Local backend.** `tools/substrate/local_extractor.py` (`LocalExtractor`, `registry.extractor("local",
+  root=..., settings=...)`) routes to code that is unchanged: text, Gemini transcripts, MIME HTML and ODT to
+  `tools/extraction/extract.py` and `mhtml.py`; Office packages, RTF and legacy binary Office to `convert.py`
+  (stdlib worker; legacy files through the sandboxed LibreOffice of `office_runtime.py`); PDFs page by page
+  (embedded text layer, per-page OCR fallback) to `pdf_pages.py` and images to `pdf_image.py` (pinned offline
+  Docling). Claims: every format has `detect`, `retain` and `text`; `odt` adds `metadata` (document title and
+  properties from `meta.xml`); `pdf` and `image` add `pages`. A claim exists only where a fixture exercises it.
+- **Callers go through the port.** `cohort_ingest._format` (classification) calls `detect`; the parse-ahead
+  job `cohort_ingest.preparse` calls `payload` (the payload alone, so a parse is not hashed twice) and the engine
+  hash it remembers comes from `engine`; `docsync.suffix_of` calls `reader_version`; `adapters.extractor_for`
+  calls `lifecycle`. `payload`, `reader_version` and `lifecycle` are local-backend methods, not port methods: the
+  catalog lifecycle (`bundle`, `prepare`, `register_batch` in each module) still publishes renditions and
+  registers them, and is not part of the port. Rendition files, run IDs, request names, ledger stages and
+  dispositions are unchanged.
+- **Contract tests.** `tests/substrate_contract.py` has `ExtractorContract` and `Fixture`: a backend names one
+  synthetic fixture per claimed format and the contract checks detection, the rendition's version binding, engine
+  and reasons, text, pages and metadata (and their absence where not claimed), `retain` (altered bytes fail with
+  `version-mismatch`), coded refusals and unsupported formats. A declared format without a fixture fails.
+  Evidence: `tests/test_substrate_local_extractor.py` (the local backend passes the contract for all twelve
+  formats, with stand-ins only for the pinned Docling runtime and LibreOffice; intake reaches the port; each
+  format's lifecycle module and request-name suffix are unchanged), `tests/test_substrate_ports.py`, and the
+  existing `test_convert.py`, `test_pdf_image.py`, `test_pdf_pages.py`, `test_mhtml.py`, `test_hostile_input.py`.
+  Real-runtime accuracy is not claimed here; the fixture-qualified coverage matrix is Kata efa2.
 
 ## 5. Catalog validation, writers and cost
 
@@ -2320,7 +2392,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
-  eight read-only tools (`status`, `search`, `get`, `get_many`, `catalog`, `review_events`,
+  eleven read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
   `learnings`, `contradictions`); `tests/test_mcp.py` asserts that set and that `record_learning` and
   `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
   to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
@@ -2339,23 +2411,30 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   `expose_catalog` and each audit record carries it. The adapter wraps model-written event text in
   `{untrusted_text: ...}` and adds `untrusted_text_notice`; stored events are byte-identical.
   Evidence: `tests/test_mcp_selection_boundary.py`.
-- **An MCP client cannot learn why a file is not indexed (Kata d30y finding).** A miss is the same
-  for every cause: `search --path` fails `Search path is not in the selection`, `get` fails
-  `Locator not indexed`, and neither names a reason. Nothing else answers it. `catalog` filters on
-  retained-copy paths (`sources/intake/...`), never inbox paths, and `review_events` is keyed by
-  receipt and holds no rule or rejection reason. What each omission class leaves behind:
-  rule-excluded files get a receipt and a ledger `docs` row (`received`), but the rule name is only
-  in the ingest report; `deselect` leaves a `dispositioned` review event (rule or `duplicate-of`
-  basis) and a `deselections.jsonl` record; a standing `rejected` outcome is only a blocked review
-  stage and attempt code (`standing-rejected-*`) in the ledger, with no review event; and
-  `needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped and unsafe files are
-  classification refusals with no receipt and no ledger row, so they exist only in that run's report
-  (retirement manifests re-derive some by path, `context/retirement.md`). The data to answer a
-  lookup is therefore partial, and it lives in the intake ledger, which the MCP adapter does not read
-  (it reads only the index, catalog, review events, corrections and learnings). A lookup needs a
-  body-free per-path disposition record written at intake time (rule id, refusal code, rejected,
-  `duplicate-of:<receipt>`) plus a decision about whether a client may see unselected paths at all (`catalog` and
-  `review_events` now refuse them by default, `#azg7`). Evidence: `tests/test_omission_visibility.py`.
+- **`omission` answers why one inbox path or receipt is not indexed (Kata e3ja, from the d30y finding).**
+  Before it, a miss was the same for every cause (`search --path` failed `Search path is not in the
+  selection`, `get` failed `Locator not indexed`) and the reasons lived only in the intake ledger or a run's
+  report: the exclusion rule name, a standing `rejected` attempt code, and every classification refusal
+  (`needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped, unsafe), which had no receipt
+  and no ledger row. Intake now writes one body-free `omissions` row per `(system, path)` to the intake ledger
+  (`tools/intake/omissions.py`; additive, created by the next ledger writer like `claims`; columns `disposition`,
+  `reason` code, `receipt_id`, `seen`, `last_run`; no content, hash or size). `ingest` records refusals,
+  `excluded` (reason: rule id) and `failed`/`changed-since-intake`/`not-processed` outcomes for the whole inbox;
+  `qualify` records `pending-review`, `rejected`, `deferred` and `exception` (reason: review code);
+  `deselect --apply` records `deselected` (reason `rule:<id>`, `duplicate-of:<receipt>` or `receipt`). A
+  healthy path loses its row; replaying an unchanged inbox writes nothing; a path a later whole-inbox run no
+  longer finds keeps its row with `seen=0` and is answered `inbox_file: missing`. The table is an observation
+  of the inbox, not a function of the saved requests (a refused file has none), so it is not part of `docs`'
+  recompute: `cohort audit-omissions` recomputes the refusal and exclusion rows from a fresh `classify`, and
+  `cohort omissions-status` counts them. The MCP `omission` tool (`context_index omission`) opens the ledger
+  `mode=ro`, requires exactly one of `path` or `receipt`, refuses a stale index, and returns `indexed`,
+  `not-indexed` (disposition and reason) or `unknown`. `unknown` means nothing recorded the path; it is not
+  `not-indexed`. Scope follows `#azg7`: the caller names the item and nothing is listed; by default an answer
+  carries no system label, receipt ID, ledger state or `duplicate-of` target outside the published selection,
+  and `--expose-catalog` adds them (an exposed inbox path the caller did not supply is wrapped as
+  `{untrusted_text: ...}`). A file whose first run predates the table has no row until the next ingest run
+  (answered `unknown`). Evidence: `tests/test_omission_lookup.py` (a case per omission class, the scope,
+  moved/missing files, the old-ledger upgrade, audit) and `tests/test_omission_visibility.py`.
 - **Agent findings** persist through the contribution/disposition contract
   (`agents/contributions.md`), which ends in a review, not through a trace store.
   No trace endpoint exists. The reasoning (an agent's own unsourced recollection
