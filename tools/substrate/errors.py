@@ -7,6 +7,14 @@ VERSION_MISMATCH = "version-mismatch"
 EXTRACTION_REFUSED = "extraction-refused"
 ROOT_REQUIRED = "root-required"
 
+DIGEST_MISMATCH = "digest-mismatch"
+INTEGRITY_MISMATCH = "integrity-mismatch"
+SUPERSESSION_REFUSED = "supersession-refused"
+UNKNOWN_VERSION = "unknown-version"
+UNKNOWN_DOCUMENT = "unknown-document"
+CURSOR_EXPIRED = "cursor-expired"
+INVALID_PROVENANCE = "invalid-provenance"
+
 
 class SubstrateFailure(Exception):
     """A refusal by a backend. ``code`` is a short body-free string; the message never holds source text."""
@@ -26,3 +34,8 @@ class BackupFailure(SubstrateFailure):
 class ExtractionFailure(SubstrateFailure):
     """An ``Extractor`` backend refused or could not read the content; ``code`` is the engine's own stable
     refusal code (for example ``needs-converter-runtime`` or ``extract-timeout``) or one of the codes above."""
+
+
+class DocumentStoreFailure(SubstrateFailure):
+    """A ``DocumentStore`` backend refused an operation. A refusal that came from intake keeps the
+    intake code (for example ``submission_conflict`` or ``unsupported_type``)."""

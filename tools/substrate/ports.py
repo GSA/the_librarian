@@ -1,8 +1,8 @@
 """The substrate ports as typed, runtime-checkable Protocols.
 
-``Backup`` (``tools.substrate.local_backup``) and ``Extractor`` (``tools.substrate.local_extractor``) have a
-``local`` backend today. ``DocumentStore`` and ``Retriever`` are declared so their Katas (54rw, qmpw) implement
-the same names; their signatures may be refined there. Every method is body-free by contract: results hold hashes, counts and identifiers, never
+``Backup`` (``tools.substrate.local_backup``), ``DocumentStore`` (``tools.substrate.local_document_store``) and
+``Extractor`` (``tools.substrate.local_extractor``) have ``local`` backends today. ``Retriever`` is declared so its
+Kata (qmpw) implements the same names; its signatures may be refined there. Every method is body-free by contract: results hold hashes, counts and identifiers, never
 source document text, except ``SearchHit.excerpt`` and extraction output, which are the point of those ports.
 """
 from pathlib import Path
@@ -13,23 +13,42 @@ from tools.substrate.values import ChangePage, Detection, Rendition, SearchHit, 
 
 @runtime_checkable
 class DocumentStore(Protocol):
-    """Retained bytes, versions and their catalog records."""
+    """Retained bytes, versions and their catalog records.
+
+    A version is one immutable byte content named by its SHA-256; a document is the chain of versions
+    that supersede one another. A refusal raises ``tools.substrate.errors.DocumentStoreFailure`` with a
+    short code. ``provenance`` is a mapping of the backend's declared fields; the local backend takes
+    ``submission_id``, ``name``, ``format``, ``actor``, ``reason`` and optionally ``supersedes`` (a version
+    ID, making the new version its successor) and ``origin_kind``/``origin_system``/``origin_locator``/
+    ``origin_version``.
+    """
 
     name: str
 
-    def put(self, content: bytes, *, expected_sha256: str, provenance: Mapping[str, Any]) -> Version: ...
+    def put(self, content: bytes, *, expected_sha256: str, provenance: Mapping[str, Any]) -> Version:
+        """Retain ``content`` only when its SHA-256 equals ``expected_sha256``; putting the same document
+        again returns the same version."""
 
-    def versions(self, document_id: str) -> Sequence[Version]: ...
+    def versions(self, document_id: str) -> Sequence[Version]:
+        """Every version of the document, oldest first."""
 
     def get_version(self, version_id: str) -> Version: ...
 
-    def read(self, version_id: str) -> bytes: ...
+    def read(self, version_id: str) -> bytes:
+        """The retained bytes, after checking them against the recorded hash."""
 
-    def mark_superseded(self, version_id: str, superseded_by: str) -> Version: ...
+    def mark_superseded(self, version_id: str, superseded_by: str) -> Version:
+        """Record that ``superseded_by`` replaces ``version_id``; repeating it changes nothing."""
 
-    def verify_integrity(self, version_id: str) -> bool: ...
+    def verify_integrity(self, version_id: str) -> bool:
+        """True when the retained bytes still match the recorded hash; never raises for a mismatch."""
 
-    def changes(self, cursor: str | None = None) -> ChangePage: ...
+    def changes(self, cursor: str | None = None, *, limit: int = 1000) -> ChangePage:
+        """Version IDs written or superseded since ``cursor`` (None: from the beginning). A cursor the
+        store cannot resume from raises ``cursor-expired``; it never silently restarts."""
+
+    def audit_integrity(self, *, workers: int = 4, limit: int = 1000) -> Mapping[str, Any]:
+        """Re-hash every retained file and report each mismatch; read-only."""
 
 
 CAPABILITIES = ("detect", "retain", "metadata", "text", "pages")

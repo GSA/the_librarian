@@ -789,9 +789,11 @@ def receipt_number(path):
     return int(found.group(1)) if found else -1
 
 
-def search(connection, query, limit, path, *, root=None, low_confidence="include"):
+def search(connection, query, limit, path, *, root=None, low_confidence="include", as_of=None):
     """Literal search; ``low_confidence`` keeps low-confidence hits in rank order (``include``),
-    ranks them after every normal hit (``last``) or leaves them out and counts them (``exclude``)."""
+    ranks them after every normal hit (``last``) or leaves them out and counts them (``exclude``).
+    ``as_of`` (YYYY-MM-DD, default today UTC) evaluates declared document validity windows: an expired
+    or not-yet-effective document is a low-confidence hit carrying its ``validity``."""
     if not 1 <= limit <= 50:
         fail("--limit must be between 1 and 50")
     if low_confidence not in LOW_CONFIDENCE:
@@ -811,10 +813,14 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     # Sections carrying an open claim correction are low confidence at read time, like low documents.
     from tools.context_index import corrections
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))
+    from tools.context_index import contradictions
+    disputed = contradictions.sections(connection, contradictions.place(connection, contradictions.load(root)))
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)
-    changed = json.dumps(sorted(flagged.documents))
+    from tools.context_index import validity as document_validity
+    validity = document_validity.read(connection, root, as_of)
+    changed = json.dumps(sorted({*flagged.documents, *validity.not_current_paths()}))
     low = ("(c.level='low' OR s.id IN (SELECT value FROM json_each(?)) "
            "OR s.path IN (SELECT value FROM json_each(?)))")
     order = " ORDER BY " + (low + "," if low_confidence == "last" else "")
@@ -830,8 +836,11 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
             "role": row["role"], "line_start": row["line_start"], "line_end": row["line_end"],
             "excerpt": row["excerpt"][:600], "caveat": DISCOVERY,
         }
-        label = flagged.apply(row["path"], json.loads(row["confidence"]))
+        label = validity.apply(row["path"], flagged.apply(row["path"], json.loads(row["confidence"])))
         labels.append(corrections.flag_hit(hit, label, placed.get(row["id"])))
+        if validity.shown():
+            hit["validity"] = validity.view(row["path"])
+        contradictions.flag_hit(hit, disputed.get(row["id"]))
         origin = confidence.origin_label(label)
         if origin is not None:
             hit["origin"] = origin
@@ -852,6 +861,7 @@ def search(connection, query, limit, path, *, root=None, low_confidence="include
     result = envelope(root=root, command="search", query=query, discovery_only=True, caveat=DISCOVERY,
                       hits=hits, low_confidence=low_confidence,
                       confidence=confidence.summary(labels))
+    validity.stamp(result)
     if low_confidence == "exclude":
         result["low_confidence_excluded"] = _passages(connection.execute(
             "SELECT s.path,s.kind,s.line_start,s.line_end " + matching + " AND " + low,

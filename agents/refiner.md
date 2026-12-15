@@ -11,6 +11,7 @@ Return one bounded refinement packet containing:
 - Material unknowns classified as artifact investigations, business decisions, reversible technical choices, or execution prerequisites
 - Readiness by activity (design, implementation, execution)
 - Exact evidence locators, hashes, and qualifications
+- Optionally, for each Kata issue, a version-bound evidence block from `python -m tools.context_index.cli evidence-render LOCATOR...`; paste it into the issue body or a comment yourself. Later, `evidence-check FILE` (or standard input) reports each item as `current`, `stale`, `superseded`, `missing`, `corrected` or `integrity-changed`. Both commands only read; the Librarian never writes to Kata.
 
 When local Kata task creation is authorized:
 - Map every original acceptance criterion to the resulting Kata spec/task IDs and verification steps

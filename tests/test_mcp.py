@@ -127,10 +127,12 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     await session.initialize()
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
-                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings", "find_conflicts"})
+                                     {"status", "search", "get", "get_many", "catalog", "review_events", "learnings",
+                                      "find_conflicts", "contradictions"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),
+                        ("contradictions", {}),
                     ):
                         response = await session.call_tool(tool, arguments)
                         self.assertFalse(response.is_error, response)
@@ -144,6 +146,8 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     response = await session.call_tool("record_learning", {
                         "kind": "finding", "summary": "x", "basis": "observed", "request_id": "req-1"})
                     self.assertTrue(response.is_error)  # writes are opt-in
+                    response = await session.call_tool("propose_correction", {})
+                    self.assertTrue(response.is_error)
                     response = await session.call_tool("catalog", {"summary": True})
                     self.assertFalse(response.is_error, response)
                     summary = json.loads(response.content[0].text)
@@ -352,6 +356,18 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(requests[1]["packet"]["pieces"])
                     res = await session.call_tool("get", {"locator": hit, "expected_source_hash": "ABC"})
                     self.assertTrue(res.is_error)
+                    # Kata 252m: as_of is accepted by every read tool; no declaration means current.
+                    for tool, arguments in (("search", {"query": "override"}), ("get", {"locator": hit}),
+                                            ("get_many", {"locators": [hit]})):
+                        res = await session.call_tool(tool, {**arguments, "as_of": "2025-02-01"})
+                        self.assertFalse(res.is_error, tool)
+                        self.assertEqual(json.loads(res.content[0].text)["as_of"], "2025-02-01", tool)
+                    res = await session.call_tool("status", {"as_of": "2025-02-01"})
+                    self.assertEqual(json.loads(res.content[0].text)["validity"], {"store": "absent"})
+                    for tool, arguments in (("search", {"query": "override"}), ("get", {"locator": hit}),
+                                            ("get_many", {"locators": [hit]}), ("status", {})):
+                        res = await session.call_tool(tool, {**arguments, "as_of": "yesterday"})
+                        self.assertTrue(res.is_error, tool)
                     # Kata zwx6: candidate numeric conflicts are read-only and bounded.
                     res = await session.call_tool("find_conflicts", {"query": "override"})
                     self.assertFalse(res.is_error)

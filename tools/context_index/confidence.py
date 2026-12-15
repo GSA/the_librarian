@@ -11,7 +11,8 @@ to correct it. Every reason has a stable code; the seams that add one are:
 - ``origin_reasons``: an origin a submission declares (``agent_generated`` in its sidecar);
 - ``with_reason``: adds a reason to an existing label at read time (``open-correction``; and
   ``integrity-changed``, a document-level reason from the recorded integrity audit, ``flags.py``,
-  that the index never stores).
+  that the index never stores; ``expired-document`` and ``not-yet-effective``, document-level reasons
+  from the declared validity window evaluated against ``as_of``, ``tools/context_index/validity.py``).
 """
 
 import hashlib
@@ -65,6 +66,19 @@ REASONS = {
         "and its failure code.",
         "Check the missing pages in the original file, or confirm via a newer document, meeting "
         "transcript or answered question."),
+    "expired-document": (
+        "The document's declared validity window had ended on the as_of date of this read (effective_to "
+        "is before as_of). The text is published unchanged, not withheld, but it may no longer be in "
+        "force; the details give the window and any declared successor receipts.",
+        "Read the successor named in the validity block (current_successors), or confirm the text is "
+        "still in force via a newer document, meeting transcript or answered question; an operator can "
+        "correct a wrong window with a later declaration (python -m tools.review_events.validity declare)."),
+    "not-yet-effective": (
+        "The document's declared validity window had not begun on the as_of date of this read "
+        "(effective_from is after as_of). The text is published unchanged, not withheld, but it was not "
+        "yet in force on that date.",
+        "Read the document that is in force on as_of, or repeat the read with a later as_of; an operator "
+        "can correct a wrong window with a later declaration (python -m tools.review_events.validity declare)."),
     "integrity-changed": (
         "The last integrity audit found a retained file behind this document (its extraction, original or "
         "submission sidecar) different from the hash recorded at ingest. The indexed text is the text "

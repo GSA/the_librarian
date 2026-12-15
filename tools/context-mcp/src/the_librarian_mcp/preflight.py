@@ -90,6 +90,24 @@ def legacy_converter_runtime(config: Config) -> dict:
     return check
 
 
+def format_coverage(config: Config) -> dict:
+    """Informational: which extractors this environment can read with and which have no passing fixture here.
+
+    Runs no fixture (``--no-run``), so it is cheap: it reports runtime availability and leaves the rest
+    ``fixture-not-run``. ``python -m tools.format_coverage report`` runs the fixtures.
+    """
+    check = run_check(
+        "format_coverage",
+        module_command(config, "tools.format_coverage", "status", "--no-run", "--root", str(config.root)),
+        config, "Run python -m tools.format_coverage report and resolve its diagnostic.",
+    )
+    if check["ok"]:
+        result = check["result"]
+        check["unsupported"] = result.get("unsupported", [])
+        check["action"] = result.get("action")
+    return check
+
+
 START_ACTION = (
     "Start the server the way the client configuration does and read its stderr; after an upgrade, "
     "reinstall the adapter into the instance .venv (pip install ./tools/context-mcp) and re-run this check.")
@@ -216,6 +234,7 @@ def preflight(config: Config, *, refresh_index: bool = False, verify_start: bool
     ))
     checks.append(pdf_image_runtime(config))
     checks.append(legacy_converter_runtime(config))
+    checks.append(format_coverage(config))
     if verify_start:
         checks.append(fresh_start(config, command=server_command, client_timeout=client_timeout))
     return {

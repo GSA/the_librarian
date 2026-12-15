@@ -10,13 +10,16 @@ A backend's test module mixes a contract class into ``unittest.TestCase`` and fi
 The contract classes are mixins, not test cases, so importing them here never runs them on their own.
 Every case works in temporary workspaces that ``SubstrateContract`` creates and removes. No contract
 reads source document text, and no case depends on a backend's file layout except through the hooks.
-``ExtractorContract`` (Kata haa0) takes a ``Fixture`` per format a backend claims. Sibling Katas add the contracts
-for the other ports next to these.
+``DocumentStoreContract`` covers the document store (Kata 54rw). ``ExtractorContract`` (Kata haa0) takes a
+``Fixture`` per format a backend claims. Sibling Katas add the contracts for the other ports next to these.
 """
+import hashlib
 from pathlib import Path
 import tempfile
 
-from tools.substrate.errors import BackupFailure, ExtractionFailure, OUTPUT_EXISTS, OUTPUT_INSIDE_INSTANCE
+from tools.substrate.errors import (
+    BackupFailure, CURSOR_EXPIRED, DIGEST_MISMATCH, DocumentStoreFailure, ExtractionFailure,
+    INTEGRITY_MISMATCH, OUTPUT_EXISTS, OUTPUT_INSIDE_INSTANCE, SUPERSESSION_REFUSED, UNKNOWN_DOCUMENT, UNKNOWN_VERSION)
 
 
 class SubstrateContract:
@@ -101,6 +104,168 @@ class BackupContract(SubstrateContract):
 
     def test_prune_of_one_store_reports_only_that_store(self):
         self.assertEqual(set(self.backend.prune(self.root, store="catalog")), {"catalog"})
+
+
+class DocumentStoreContract(SubstrateContract):
+    """Behavior every ``DocumentStore`` backend must show.
+
+    Hooks: ``provenance(key, supersedes=None)`` returns a provenance mapping that makes the backend store
+    ``content`` as the document named ``key`` (a short unique string; ``supersedes`` is a version ID), and
+    ``tamper(version)`` damages the retained bytes of ``version`` so that integrity checks must fail.
+    The contract uses synthetic bytes only.
+    """
+
+    def provenance(self, key, supersedes=None):
+        raise NotImplementedError
+
+    def tamper(self, version):
+        raise NotImplementedError
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.make_backend()
+
+    def put(self, key, content, *, supersedes=None, expected=None):
+        digest = hashlib.sha256(content).hexdigest() if expected is None else expected
+        return self.store.put(content, expected_sha256=digest, provenance=self.provenance(key, supersedes))
+
+    def feed(self):
+        """Every version ID in the change feed, read from the beginning in pages of one."""
+        seen, cursor = [], None
+        while True:
+            page = self.store.changes(cursor, limit=1)
+            if not page.changes:
+                return seen
+            seen.extend(page.changes)
+            cursor = page.cursor
+
+    def test_put_returns_a_version_that_reads_back_and_verifies(self):
+        version = self.put("alpha", b"synthetic alpha one\n")
+        self.assertEqual(version.sha256, hashlib.sha256(b"synthetic alpha one\n").hexdigest())
+        self.assertEqual(version.size, len(b"synthetic alpha one\n"))
+        self.assertIsNone(version.superseded_by)
+        self.assertEqual(self.store.get_version(version.version_id), version)
+        self.assertEqual(self.store.read(version.version_id), b"synthetic alpha one\n")
+        self.assertIs(self.store.verify_integrity(version.version_id), True)
+        self.assertEqual(self.store.versions(version.document_id), [version])
+
+    def test_a_digest_mismatch_is_rejected_and_stores_nothing(self):
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.put("alpha", b"synthetic alpha one\n", expected=hashlib.sha256(b"other").hexdigest())
+        self.assertEqual(raised.exception.code, DIGEST_MISMATCH)
+        self.assertEqual(self.store.changes(None).changes, ())
+
+    def test_putting_the_same_document_twice_is_one_version(self):
+        first = self.put("alpha", b"synthetic alpha one\n")
+        again = self.put("alpha", b"synthetic alpha one\n")
+        self.assertEqual(again, first)
+        self.assertEqual(len(self.store.versions(first.document_id)), 1)
+        self.assertEqual(self.feed(), [first.version_id])
+
+    def test_a_reingest_with_new_bytes_supersedes_the_earlier_version(self):
+        first = self.put("alpha", b"synthetic alpha one\n")
+        second = self.put("alpha-2", b"synthetic alpha two\n", supersedes=first.version_id)
+        self.assertEqual(second.document_id, first.document_id)
+        self.assertIsNone(second.superseded_by)
+        chain = self.store.versions(first.document_id)
+        self.assertEqual([v.version_id for v in chain], [first.version_id, second.version_id])
+        self.assertEqual(chain[0].superseded_by, second.version_id)
+        self.assertEqual(self.store.read(first.version_id), b"synthetic alpha one\n")
+        self.assertEqual(self.store.read(second.version_id), b"synthetic alpha two\n")
+
+    def test_a_chain_of_three_keeps_its_order_and_one_document_identity(self):
+        a = self.put("alpha", b"synthetic one\n")
+        b = self.put("alpha-2", b"synthetic two\n", supersedes=a.version_id)
+        c = self.put("alpha-3", b"synthetic three\n", supersedes=b.version_id)
+        chain = self.store.versions(c.document_id)
+        self.assertEqual([v.version_id for v in chain], [a.version_id, b.version_id, c.version_id])
+        self.assertEqual({v.document_id for v in chain}, {a.document_id})
+        self.assertEqual([v.superseded_by for v in chain], [b.version_id, c.version_id, None])
+
+    def test_the_same_bytes_under_another_name_are_a_separate_document_and_leave_the_first_intact(self):
+        first = self.put("alpha", b"synthetic shared bytes\n")
+        moved = self.put("moved-alpha", b"synthetic shared bytes\n")
+        self.assertNotEqual(moved.version_id, first.version_id)
+        self.assertNotEqual(moved.document_id, first.document_id)
+        self.assertEqual(moved.sha256, first.sha256)
+        for version in (first, moved):
+            self.assertIs(self.store.verify_integrity(version.version_id), True)
+            self.assertIsNone(self.store.get_version(version.version_id).superseded_by)
+
+    def test_supersession_is_idempotent_and_a_version_is_superseded_only_once(self):
+        a = self.put("alpha", b"synthetic one\n")
+        b = self.put("alpha-2", b"synthetic two\n", supersedes=a.version_id)
+        c = self.put("alpha-3", b"synthetic three\n", supersedes=b.version_id)
+        self.assertEqual(self.store.mark_superseded(a.version_id, b.version_id).superseded_by, b.version_id)
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.mark_superseded(a.version_id, c.version_id)  # a already has a successor
+        self.assertEqual(raised.exception.code, SUPERSESSION_REFUSED)
+        self.assertEqual([v.superseded_by for v in self.store.versions(a.document_id)],
+                         [b.version_id, c.version_id, None])
+
+    def test_versions_of_different_documents_cannot_supersede_each_other(self):
+        old = self.put("alpha", b"synthetic old\n")
+        other = self.put("beta", b"synthetic other\n")
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.mark_superseded(old.version_id, other.version_id)
+        self.assertEqual(raised.exception.code, SUPERSESSION_REFUSED)
+        self.assertIsNone(self.store.get_version(old.version_id).superseded_by)
+
+    def test_supersession_refuses_a_cycle_a_self_link_and_an_unknown_version(self):
+        old = self.put("alpha", b"synthetic old\n")
+        new = self.put("alpha-2", b"synthetic new\n", supersedes=old.version_id)
+        cases = ((new.version_id, old.version_id, SUPERSESSION_REFUSED),
+                 (old.version_id, old.version_id, SUPERSESSION_REFUSED),
+                 (old.version_id, "A-missing-version", UNKNOWN_VERSION))
+        for old_id, new_id, code in cases:
+            with self.subTest(old=old_id, new=new_id), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.mark_superseded(old_id, new_id)
+            self.assertEqual(raised.exception.code, code)
+
+    def test_changed_retained_bytes_fail_integrity_and_are_never_read_back(self):
+        damaged = self.put("alpha", b"synthetic alpha one\n")
+        intact = self.put("beta", b"synthetic beta one\n")
+        self.tamper(damaged)
+        self.assertIs(self.store.verify_integrity(damaged.version_id), False)
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.read(damaged.version_id)
+        self.assertEqual(raised.exception.code, INTEGRITY_MISMATCH)
+        self.assertIs(self.store.verify_integrity(intact.version_id), True)
+        self.assertEqual(self.store.read(intact.version_id), b"synthetic beta one\n")
+
+    def test_unknown_versions_and_documents_are_refused_with_a_code(self):
+        for call, code in ((lambda: self.store.get_version("A-missing"), UNKNOWN_VERSION),
+                           (lambda: self.store.read("A-missing"), UNKNOWN_VERSION),
+                           (lambda: self.store.verify_integrity("A-missing"), UNKNOWN_VERSION),
+                           (lambda: self.store.versions("A-missing"), UNKNOWN_DOCUMENT)):
+            with self.subTest(code=code), self.assertRaises(DocumentStoreFailure) as raised:
+                call()
+            self.assertEqual(raised.exception.code, code)
+
+    def test_the_change_feed_lists_each_change_once_and_resumes_from_its_cursor(self):
+        self.assertEqual(self.store.changes(None).changes, ())
+        first = self.put("alpha", b"synthetic one\n")
+        page = self.store.changes(None)
+        self.assertEqual(page.changes, (first.version_id,))
+        self.assertEqual(self.store.changes(page.cursor).changes, ())
+        second = self.put("alpha-2", b"synthetic two\n", supersedes=first.version_id)
+        later = self.store.changes(page.cursor)
+        self.assertIn(second.version_id, later.changes)
+        self.assertIn(first.version_id, later.changes)  # its superseded_by changed
+        self.assertEqual(self.store.changes(later.cursor).changes, ())
+
+    def test_the_change_feed_pages_without_loss_or_repeats(self):
+        made = [self.put(f"doc-{n}", f"synthetic {n}\n".encode()).version_id for n in range(3)]
+        self.assertEqual(self.feed(), made)
+
+    def test_a_cursor_from_another_store_or_malformed_is_expired_not_silently_restarted(self):
+        self.put("alpha", b"synthetic one\n")
+        cursor = self.store.changes(None).cursor
+        elsewhere = self.make_backend()
+        for bad in (cursor, "not-a-cursor"):
+            with self.subTest(cursor=bad), self.assertRaises(DocumentStoreFailure) as raised:
+                elsewhere.changes(bad)
+            self.assertEqual(raised.exception.code, CURSOR_EXPIRED)
 
 
 class Fixture:

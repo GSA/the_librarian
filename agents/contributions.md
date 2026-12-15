@@ -35,7 +35,9 @@ Use one bounded block per contradiction or retrieval gap and keep task-only impl
   unavailable when none exists>
 ```
 
-An agent whose MCP server has `--learning-writes` can record a contradiction or retrieval gap directly with `record_learning` (`kind`: `correction_candidate`, `conflict`, or `retrieval_gap`; include the `authority_relation` and pinned contradicting ref in `detail` and `citations`; dedicated contradiction-and-authority enforcement is tracked in `the_librarian#a420`). That entry is an unverified, low-confidence `agent-learning` in the instance's learnings
+An agent whose MCP server has `--correction-writes` reports a concrete contradiction with `propose_correction`: the exact quoted `claim` and the `source_hash` that `get` returned, a pinned contradicting `source` (`code_commit` as `repo@<40-hex commit>:path#Lstart-Lend`, `cloud_runtime`, `collector_receipt`, `corpus_document` as `D…#anchor`, or `human_answer`), what you observed and when, and the `authority_relation` (`implementation-diverges-from-spec`, `supersedes-stale-doc`, `spec-supersedes-legacy-code` or `peer-conflict`). Check `contradictions(locator=...)` first; a repeat of an active report is not stored again. The report is an unverified `agent-contradiction` shown beside the claim; an operator promotes it into a durable claim correction, routes it to a work item, rejects it or retracts it. Do not use it for opinions or topics merely missing from the corpus.
+
+An agent whose MCP server has `--learning-writes` can record a retrieval gap (an explicit search that found no coverage) or a conflict it cannot pin to one claim directly with `record_learning` (`kind`: `retrieval_gap`, `conflict` or `correction_candidate`). That entry is an unverified, low-confidence `agent-learning` in the instance's learnings
 store, not a registered submission: maintenance reviews it, answers with a disposition entry (`accepted`,
 `superseded`, `rejected`, `retracted`) and, if it holds up, promotes it into `claim-corrections` or saves the narrative through the
 steps below. Use the block for anything that needs a receipt or a handoff outside the instance.
