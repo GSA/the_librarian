@@ -19,6 +19,11 @@ tamper, durability, backup) are kept even where no test pins them, and are
 marked **(untested)** so a test can be added; they are not weakened by being
 restated here.
 
+## Capability docs
+
+Each capability added after this file was split out has its own file in
+`docs/design/`. Add one link line per file, in sorted order by file name.
+
 ## 1. Identity and stores
 
 - **Names.** Checkout `the_librarian`, distribution `the-librarian-mcp`, module
