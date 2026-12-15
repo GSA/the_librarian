@@ -172,6 +172,15 @@ librarian-audit --root <root> report [--log PATH]
 
 See the [current-state design](../../docs/design/current-state.md) (observation).
 
+## Answer cards
+
+`match_cards(question, limit)` is read-only. It matches approved, operator-vetted answer cards and
+re-verifies every quoted source against the live index before returning one: `matches` hold cards whose
+quotes all still resolve in unchanged sources with no open correction; `stale` holds cards with reasons
+(`source-changed`, `quote-not-found`, `open-correction`, ...) and no answer text; `no_match` is not
+evidence of absence. A card is a summary: read its quoted locators with `get` and cite those. Operators
+manage cards with `python -m tools.review_events.cards`; see the [toolkit README](../../README.md#answer-cards).
+
 ## Agent learnings
 
 `learnings` is always listed and reads the instance's agent-learning store (`tools.review_events.learnings`),

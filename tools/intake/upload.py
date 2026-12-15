@@ -32,6 +32,16 @@ VERSION = 1
 # Version 2 adds ``origin.agent_generated`` and is written only when it is declared, so a version 1
 # descriptor (and its sidecar) stays byte-identical and idempotent resubmission is unaffected.
 AGENT_VERSION = 2
+# Version 3 adds ``origin.collector`` (a ``collector.batch/v1`` event's receipt, handling, effective time and
+# scan completeness); it is written only for a Collector evidence batch (``tools/intake/evidence.py``).
+COLLECTOR_VERSION = 3
+RECEIPT_ID = re.compile(r"rcpt-[a-f0-9]{24}")
+COLLECTOR_ID = re.compile(r"coll-[a-f0-9]{24}")
+UPSTREAM_KEY = re.compile(r"[a-f0-9]{24}")
+TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+COLLECTOR_FIELDS = {"profile", "producer", "seq", "receipt_id", "correction_of", "upstream_key",
+                    "upstream_id", "role", "classification", "observed_at", "upstream_effective_at",
+                    "scan_completeness", "handling", "bindings"}
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 COMMIT = re.compile(r"[a-f0-9]{7,64}")
 DROP_MARKER = ".librarian-drop"
@@ -62,7 +72,8 @@ NOTICE = ("A committed receipt registers retained bytes only; it is not extracti
 def validate_descriptor(value):
     fields(value, {"version", "submission_id", "correction_of", "format", "name",
                    "actor", "reason", "origin", "expected_sha256"})
-    require(type(value["version"]) is int and value["version"] in (VERSION, AGENT_VERSION), "invalid_descriptor")
+    require(type(value["version"]) is int and value["version"] in (VERSION, AGENT_VERSION, COLLECTOR_VERSION),
+            "invalid_descriptor")
     identifier(value["submission_id"])
     require(len(value["submission_id"]) <= 100, "invalid_descriptor")
     if value["correction_of"] is not None:
@@ -77,9 +88,14 @@ def validate_descriptor(value):
     text(value["reason"], 500)
     origin = value["origin"]
     names = {"kind", "system", "locator", "version"}
-    fields(origin, names | ({"agent_generated"} if value["version"] == AGENT_VERSION else set()))
+    extra = {AGENT_VERSION: {"agent_generated"}, COLLECTOR_VERSION: {"collector"}}.get(value["version"], set())
+    fields(origin, names | extra)
     if value["version"] == AGENT_VERSION:
         agent_declaration(origin["agent_generated"])
+    elif value["version"] == COLLECTOR_VERSION:
+        # A Collector artifact always has a declared remote identity (its receipt origin).
+        require(origin["kind"] == "declared-remote", "invalid_origin")
+        collector_declaration(origin["collector"])
     if origin["kind"] == "operator-supplied":
         # Without a declaration there is no remote identity to record.
         require(origin["system"] is None and origin["locator"] is None
@@ -122,18 +138,62 @@ def agent_declaration(value):
         raise IntakeError("invalid_origin") from error
 
 
+def collector_declaration(value):
+    """The ``collector`` origin declaration of a Collector evidence batch event: the exact receipt, its
+    revision link, handling, observed vs upstream effective time and scan completeness."""
+    try:
+        fields(value, COLLECTOR_FIELDS)
+        text(value["profile"], 200)
+        require(isinstance(value["producer"], str) and COLLECTOR_ID.fullmatch(value["producer"]))
+        require(type(value["seq"]) is int and value["seq"] >= 1)
+        require(isinstance(value["receipt_id"], str) and RECEIPT_ID.fullmatch(value["receipt_id"]))
+        require(value["correction_of"] is None or (
+            isinstance(value["correction_of"], str) and RECEIPT_ID.fullmatch(value["correction_of"])))
+        require(isinstance(value["upstream_key"], str) and UPSTREAM_KEY.fullmatch(value["upstream_key"]))
+        text(value["upstream_id"], 500)
+        text(value["role"], 100)
+        require(value["classification"] in ("initial", "identical", "trivial", "material"))
+        require(isinstance(value["observed_at"], str) and TIMESTAMP.fullmatch(value["observed_at"]))
+        require(value["upstream_effective_at"] is None or (
+            isinstance(value["upstream_effective_at"], str) and TIMESTAMP.fullmatch(value["upstream_effective_at"])))
+        require(value["scan_completeness"] in ("complete", "partial"))
+        bindings = value["bindings"]
+        require(isinstance(bindings, list) and 1 <= len(bindings) <= 1000)
+        for binding in bindings:
+            fields(binding, {"role", "attachment_id", "sha256", "byte_length", "retained"})
+            text(binding["role"], 100)
+            if binding["attachment_id"] is not None:
+                text(binding["attachment_id"], 200)
+            sha(binding["sha256"])
+            require(type(binding["byte_length"]) is int and binding["byte_length"] >= 0
+                    and type(binding["retained"]) is bool)
+        handling = value["handling"]
+        fields(handling, {"cui", "markings", "source_scope"})
+        require(type(handling["cui"]) is bool and handling["source_scope"] in ("restricted", "internal", "public"))
+        require(isinstance(handling["markings"], list) and len(handling["markings"]) <= 20)
+        for marking in handling["markings"]:
+            text(marking, 100)
+    except IntakeError as error:
+        raise IntakeError("invalid_origin") from error
+
+
 def descriptor(*, submission_id, format_name, name, actor, reason, correction_of=None,
                origin_system=None, origin_locator=None, origin_version=None, expected_sha256=None,
-               origin_kind=None, agent_generated=None):
+               origin_kind=None, agent_generated=None, collector=None):
     """A validated descriptor; ``agent_generated`` (``{generator, generated_on, source_commit}``)
-    declares agent-written content and makes it a version 2 descriptor."""
+    declares agent-written content and makes it a version 2 descriptor, and ``collector``
+    (``collector_declaration``) a Collector evidence batch event and a version 3 descriptor."""
+    require(agent_generated is None or collector is None, "invalid_origin")
     declared = any(v is not None for v in (origin_system, origin_locator, origin_version))
     kind = origin_kind or ("declared-remote" if declared else "operator-supplied")
     origin = {"kind": kind, "system": origin_system, "locator": origin_locator, "version": origin_version}
     if agent_generated is not None:
         origin["agent_generated"] = agent_generated
+    if collector is not None:
+        origin["collector"] = collector
     return validate_descriptor({
-        "version": VERSION if agent_generated is None else AGENT_VERSION,
+        "version": (COLLECTOR_VERSION if collector is not None
+                    else VERSION if agent_generated is None else AGENT_VERSION),
         "submission_id": submission_id, "correction_of": correction_of,
         "format": format_name, "name": name, "actor": actor, "reason": reason,
         "origin": origin, "expected_sha256": expected_sha256})

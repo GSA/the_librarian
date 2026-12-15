@@ -91,6 +91,7 @@ path that matches your source:
 | --- | --- | --- |
 | **Read-only inbox folder** (recommended; pairs with `collector export cohort-inbox`) | `tools.intake.cohort qualify` | One resumable command ingests, extracts, model-reviews against your standing policy, selects, and publishes what qualifies |
 | **Marked drop folder** (pairs with `collector export librarian-drop`) | `tools.intake.cli drop-scan` / `drop-submit` | Registers files and provenance descriptors; follow with extraction, review, selection, and index refresh |
+| **Collector evidence batch** (pairs with `collector export evidence-batch`) | `tools.intake.evidence ingest` / `qualify` | Registers Jira, ServiceNow and CMDB records with exact hash and receipt bindings, then (with `qualify`) reviews, selects and publishes them; the newest revision replaces older ones |
 | **Single local file** | `tools.intake.cli submit-file` | Stages and registers one file in the catalog; follow with extraction, selection, and index refresh |
 | **Agent-generated Markdown tree** | `tools.intake.cohort qualify --agent-origin FILE` | Qualifies like an inbox cohort, but marks every published item low-confidence `agent-generated` |
 
@@ -174,6 +175,29 @@ Exposed MCP tools:
 - `omission(path | receipt, system?)` — why one inbox path or receipt is not indexed: `indexed`, `not-indexed` (disposition such as `excluded`, `needs-reader`, `empty`, `rejected`, `deselected`, with a reason code) or `unknown` (nothing recorded it; not the same as not indexed). Body-free, a point lookup that lists nothing, scoped to the published selection (no system label, receipt ID or unselected duplicate target unless the server has `--expose-catalog`), refuses a stale index. Records come from intake runs (`ingest`, `qualify`, `deselect`); `cohort omissions-status` and `cohort audit-omissions` inspect them.
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
 - `contradictions(...)` and opt-in `propose_correction(...)` — read or report attributed `agent-contradiction` records (below).
+- `match_cards(question, limit)` — match a recurring question to operator-approved answer cards (below).
+
+### Answer cards
+
+An answer card is a vetted question and answer that an operator approved, with the exact quotes it rests
+on. Agents call `match_cards` before a fresh search. A card comes back as `matched` only if, at that moment,
+every quoted source is still selected with the recorded hash, still contains the quote, has no open claim
+correction and no integrity flag. Otherwise it comes back as `stale` with reasons and without its answer,
+and no card is `no_match`; both mean you should use `search` and `get`. A card is a summary, not evidence:
+read each quoted locator with `get` and cite the source. Card text is never indexed or searched. Operators
+manage cards with `python -m tools.review_events.cards` (`init`, `propose`, `approve`, `retire`, `list`,
+`backup`, `restore`):
+
+```sh
+.venv/bin/python -m tools.review_events.cards propose --actor operator-1 --request-id req-1 \
+  --question "How long are backups kept?" --answer "Thirty days." \
+  --claim '{"locator":"documents/policy.md#retention","quote":"Backups are kept for 30 days"}'
+.venv/bin/python -m tools.review_events.cards approve CARD_ID --reason "Checked." --actor operator-2 --request-id req-2
+```
+
+`propose --from-learning LEARNING_ID` promotes an `accepted` agent learning (its summary becomes the
+answer, or the question for a `question` learning). Approval is refused when the card does not verify
+against the current index.
 
 ### Agent learnings
 
@@ -258,10 +282,11 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.extraction.provision_libreoffice` / `python -m tools.extraction.office_runtime` | Provision (`install`, `install-system`, `verify`) and inspect (`status`) the sandboxed LibreOffice runtime |
 | `python -m tools.review_events.event_store` / `python -m tools.review_events.event_reader` | Append, audit, query, export, and back up review events |
 | `python -m tools.review_events.corrections` | Record, resolve, list, and back up quoted claim corrections |
+| `python -m tools.review_events.cards` | Propose, approve and retire operator-approved answer cards (`list`, backups) |
 | `python -m tools.review_events.validity` | Declare, clear, list and back up document validity windows and successor receipts (`effective_from`, `effective_to`, `superseded_by`) |
 | `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
-| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `outline`, `catalog`, `evidence-render`, `evidence-check` |
+| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `outline`, `match-cards`, `catalog`, `evidence-render`, `evidence-check` |
 | `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
 | `python -m tools.store_audit` | Replay and verify all authority stores, the intake ledger, and newest backups |
 | `python -m tools.backups` / `python -m tools.instance_backup` | Inspect/prune daily store snapshots, or `create`/`verify`/`inspect` a portable whole-instance archive |

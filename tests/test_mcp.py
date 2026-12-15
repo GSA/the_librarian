@@ -1,5 +1,6 @@
 """Exercise actual stdio MCP against an empty independent copy."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -26,8 +27,34 @@ class MCPConfig(unittest.TestCase):
         self.assertEqual(config.diagnostics_path, ROOT / "tools/diagnostics/retrieval_log.py")
         self.assertLessEqual(TOOLKIT_FILES, set(json.loads((ROOT / "release-files.json").read_text())))
 
+    def test_toolkit_files_include_every_module_they_import_at_top_level(self):
+        """A trusted clone is checked only for TOOLKIT_FILES, so each tools.* module they import must be listed."""
+        def modules(node):
+            if isinstance(node, ast.Import):
+                return [alias.name for alias in node.names]
+            if node.level or not node.module:
+                return []
+            return [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+
+        missing = set()
+        for name in sorted(TOOLKIT_FILES):
+            if not name.endswith(".py"):
+                continue
+            tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                for module in modules(node):
+                    if not module.startswith("tools."):
+                        continue
+                    path = module.replace(".", "/")
+                    for candidate in (path + ".py", path + "/__init__.py"):
+                        if (ROOT / candidate).is_file() and candidate not in TOOLKIT_FILES:
+                            missing.add((name, candidate))
+        self.assertEqual(sorted(missing), [])
+
     def test_incomplete_clone_missing_new_dependencies_is_rejected(self):
-        for missing in ("tools/context_index/cli.py", "tools/catalog/contracts.py",
+        for missing in ("tools/signed_json.py", "tools/context_index/cli.py", "tools/catalog/contracts.py",
                         "tools/schemas/corrections.sql", "tools/schemas/intake.sql"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve() / "kit"
@@ -128,7 +155,7 @@ class MCP(unittest.IsolatedAsyncioTestCase):
                     tools = await session.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "omission", "learnings",
-                                      "find_conflicts", "contradictions"})
+                                      "find_conflicts", "contradictions", "match_cards"})
                     for tool, arguments in (
                         ("status", {}), ("search", {"query": "documentation"}),
                         ("catalog", {}), ("review_events", {"scope": "documentation"}), ("learnings", {}),

@@ -13,6 +13,8 @@ Coding and analysis agents should **not** submit open-ended summaries of whateve
    - `peer-conflict`: Comparable-authority sources disagree and require human/maintenance disposition.
 2. **Explicit retrieval gap (`retrieval problem`)**: A verified system component, external feed, CMDB item, or business workflow encountered in code/tickets has zero qualified coverage in `the_librarian` (`absent-corpus`).
 
+For a recurring question, call `match_cards(question)` first when available: a `matched` card is an operator-vetted answer whose quoted sources were just re-verified (still read and cite those sources with `get`); `stale` or `no_match` means search as usual. An accepted learning that proves to be a repeatable answer can be promoted by an operator with `python -m tools.review_events.cards propose --from-learning`.
+
 Check `learnings(locator=...)` first when available so repeated runs do not submit duplicate unreviewed entries for the same claim and source.
 
 ## Contribution

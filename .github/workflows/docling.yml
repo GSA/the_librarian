@@ -12,6 +12,7 @@ on:
       - "tools/extraction/**"
       - "tools/intake/cohort_runtime.py"
       - "tests/test_pdf_*.py"
+      - "tests/test_docling_worker.py"
       - "tests/test_format_coverage.py"
       - "docs/format-coverage.md"
       - "tests/pdf_fixtures.py"
@@ -65,7 +66,7 @@ jobs:
           DOCLING_ARTIFACTS_PATH: ${{ github.workspace }}/tools/extraction/.local/models
         run: |
           tools/extraction/.local/venv-docling/bin/python -W error::ResourceWarning \
-            .github/scripts/run_tests.py --start tools/extraction --pattern 'test_docling_worker.py'
+            .github/scripts/run_tests.py --pattern 'test_docling_worker.py'
       - name: Format coverage (Docling runtime must be supported; every capability qualified)
         run: |
           .venv/bin/python -m tools.format_coverage report --strict --require-runtime docling > format-coverage.json

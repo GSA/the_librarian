@@ -542,6 +542,15 @@ def _process(root, inbox, entry, system, actor, heads=None):
         raise  # retried by _settled, never reported as a receipt refusal
     except IntakeError as error:
         return _receipt_refused(error)
+    return finish(root, entry, ack, known, actor, heads)
+
+
+def finish(root, entry, ack, known, actor, heads=None):
+    """Record an acknowledged receipt on ``entry`` and extract it; return the entry's outcome.
+
+    ``known`` is the ``upload.known_requests`` result read before the submission (may be empty).
+    Shared with other sources that submit through ``upload`` (Collector evidence batches).
+    """
     _acknowledged(entry, ack)
     receipt = (upload.settled_summary(known, ack["correlation_id"])
                or store.inspect(root, ack["correlation_id"]))["stages"][0]
@@ -1048,7 +1057,7 @@ def _process_all(root, inbox, todo, system, actor, batch_size, stats, concurrenc
     chunks = [todo[i:i + batch_size] for i in range(0, len(todo), batch_size)]
     pool = pool or parse_pool.Workers(1)
     ahead = None  # last job of the chunk queued ahead
-    # Room for this chunk's parses and the next chunk's (still bounded by ``extract._KEEP_BYTES`` of source).
+    # Room for this chunk's parses and the next chunk's (still bounded by ``parse_memo.KEEP_BYTES`` of source).
     with extract.keeping_parsed(2 * batch_size), validation_scope.scoped():
         if pool.parallel and chunks:
             ahead = _parse_ahead(root, inbox, chunks[0], pool, failed)
