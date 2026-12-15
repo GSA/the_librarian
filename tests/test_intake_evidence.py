@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import unittest
+import unittest.mock
 
 from tests import evidence_fixtures as fx
 from tests.test_intake_cohort import QualifyCase
@@ -174,6 +175,34 @@ class IngestTests(EvidenceCase):
         self.assertEqual(report["counts"]["qualification"], {"pending-review": 1})
         self.assertEqual(report["counts"]["retired_revisions"], 0)
         self.assertEqual(self.selected(), kept)
+
+    def test_a_replacement_held_by_a_full_manifest_is_counted_and_keeps_the_older_revision(self):
+        from tools.context_index import renditions
+        self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z")])
+        self.qualify()
+        kept = self.selected()
+        self.stage([fx.jira_event(2, 5, "EX-101", "Done", "2027-01-08T09:00:00Z", correction_of=1,
+                                  description="Resolved: retries no longer duplicate the invoice line.")])
+        with unittest.mock.patch.object(renditions, "MAX_SELECTIONS", 1):
+            report, _ = self.qualify()
+        self.assertEqual((report["counts"]["replacements_held_for_capacity"], report["counts"]["retired_revisions"]),
+                         (1, 0))
+        self.assertEqual(self.selected(), kept)
+
+    def test_a_blob_changed_after_validation_withholds_acknowledgment(self):
+        manifest = self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z")])
+        target = self.batch / next(f for f in manifest["events"][0]["files"]
+                                   if f["role"] == "rendition:normalized-ticket")["path"]
+        real = evidence.load
+
+        def load_then_change(*args, **kwargs):
+            loaded = real(*args, **kwargs)
+            target.write_bytes(b"{}\n")
+            return loaded
+        with unittest.mock.patch.object(evidence, "load", load_then_change):
+            report = self.ingest()
+        self.assertEqual(report["counts"]["outcome"]["changed-since-intake"], 1)
+        self.assertIsNone(report["counts"]["acknowledge"])
 
     def test_a_partial_scan_publishes_low_confidence_with_its_own_reason(self):
         self.stage([

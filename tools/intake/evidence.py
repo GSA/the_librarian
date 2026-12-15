@@ -20,7 +20,9 @@ because the Collector staged it.
   ``version-of`` chain. When a newer revision qualifies, the older selected ones are deselected (with
   evidence) before publication, so retrieval serves the latest and reports the older as superseded.
 * **Partial scans are low confidence.** An event with ``scan_completeness`` ``partial`` gives its documents the
-  ``partial-scan`` confidence reason; nothing is dropped.
+  ``partial-scan`` confidence reason; nothing is dropped. A selection manifest at capacity holds a
+  replacement pending, keeps the older revision selected and counts it in
+  ``replacements_held_for_capacity``; free room with ``cohort deselect`` and rerun.
 * **Replay.** Identities derive from the receipt, never from the batch or the clock, so replaying a batch (or
   an overlapping one) changes nothing. The report names the sequence to acknowledge
   (``collector changes ack``) only when every event is durably registered; the Collector keeps its cursor.
@@ -291,7 +293,8 @@ def ingest(root, directory, *, profile, audience, actor, allow_cui=False):
         for file in chosen:
             entries.append(_register(root, directory, manifest, event, file, actor, heads))
     counts = cohort_ingest._counts([], entries)
-    failed = [e for e in entries if e["outcome"] == "failed"]
+    # Anything but an extracted file (failed, or changed since the batch was read) blocks acknowledgment.
+    failed = [e for e in entries if e["outcome"] != "extracted"]
     counts.update(
         batch_id=manifest["batch_id"], window=manifest["window"], events=len(manifest["events"]),
         events_without_text=unplanned, files_skipped=dict(sorted(skipped.items())),
@@ -327,6 +330,10 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
             report["counts"]["retired_revisions"] = result["counts"]["deselect"]
     done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire, **options)
     done["counts"].setdefault("retired_revisions", 0)
+    # A manifest at capacity holds a replacement pending (``selection-capacity``) and keeps the older
+    # revision selected; it is counted so the operator can free room (``cohort deselect``) and rerun.
+    done["counts"]["replacements_held_for_capacity"] = sum(
+        e.get("review_code") == "selection-capacity" and bool(e.get("supersedes")) for e in done["entries"])
     return done
 
 
@@ -372,7 +379,7 @@ def main(argv=None):
         if key in report:
             summary[key] = report[key]
     print(json.dumps(summary, sort_keys=True))
-    return 1 if report["counts"]["outcome"]["failed"] or report["counts"].get("transport_errors") else 0
+    return 1 if report["counts"]["acknowledge"] is None or report["counts"].get("transport_errors") else 0
 
 
 if __name__ == "__main__":
