@@ -19,6 +19,7 @@
   "config/agent-origin.example.json",
   "config/intake-exclusions.example.json",
   "docs/design/current-state.md",
+  "docs/design/retriever-port.md",
   "release-files.json",
   "tests/test_workspace.py",
   "tests/test_packaging.py",
