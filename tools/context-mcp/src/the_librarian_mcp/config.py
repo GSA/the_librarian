@@ -44,6 +44,8 @@ TOOLKIT_FILES = frozenset({
     "tools/catalog/contracts.py", "tools/catalog/storage.py", "tools/catalog/backups.py",
     "tools/catalog/pins.py",
     "tools/catalog/cli.py",
+    "tools/omission_lookup.py", "tools/intake/__init__.py", "tools/intake/omissions.py", "tools/intake/store.py", "tools/intake/docs.py",
+    "tools/intake/contracts.py", "tools/validation_scope.py",
     "tools/diagnostics/__init__.py", "tools/diagnostics/retrieval_log.py",
     "tools/schemas/__init__.py", "tools/schemas/export_schemas.py",
     "tools/schemas/catalog.sql", "tools/schemas/context-index.sql",
