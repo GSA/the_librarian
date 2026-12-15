@@ -14,7 +14,7 @@ from tools.context_index.context_index import (
     search, validate_db_path,
 )
 from tools.context_index import (
-    cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
 from tools.context_index.packets import (
     render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
@@ -55,6 +55,7 @@ def arguments(argv=None):
     conflict.add_argument("--path")
     conflict.add_argument("--max-output-chars", type=int,
                           help="Limit the complete serialized response, including its final newline")
+    answer_check.add_parser(commands)
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -211,6 +212,8 @@ def main(argv=None):
             validate_source_hash(args.expected_source_hash)
         elif args.command == "evidence-check":
             evidence_text = read_evidence_input(args.file)
+        elif args.command == "check-answer":
+            answer_text, citations = answer_check.read_inputs(args)
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
@@ -287,6 +290,8 @@ def main(argv=None):
                                     retriever=retriever)
                 elif args.command == "find-conflicts":
                     result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
+                elif args.command == "check-answer":
+                    result = answer_check.check(connection, answer_text, citations, root=root, as_of=args.as_of)
                 elif args.command == "get":
                     result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
                                            expected_source_hash=args.expected_source_hash, offset=args.offset)
@@ -309,7 +314,8 @@ def main(argv=None):
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
             max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "outline", "find-conflicts") else None),
+                              if args.command in ("get", "get-many", "outline", "find-conflicts",
+                                                  "check-answer") else None),
         ))
         if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
             return evidence.NOT_CURRENT_EXIT

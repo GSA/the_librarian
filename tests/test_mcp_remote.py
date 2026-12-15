@@ -232,7 +232,7 @@ class LiveServer(unittest.IsolatedAsyncioTestCase):
                 await session.initialize()
                 names = {tool.name for tool in (await session.list_tools()).tools}
                 self.assertEqual(names, {"status", "search", "get", "get_many", "outline", "catalog",
-                                         "review_events", "omission", "learnings", "find_conflicts", "contradictions", "match_cards"})
+                                         "review_events", "omission", "learnings", "find_conflicts", "contradictions", "match_cards", "check_answer"})
                 for tool, arguments in (("status", {}), ("search", {"query": "documentation"}),
                                         ("catalog", {}), ("catalog", {"summary": True}),
                                         ("review_events", {"scope": "x"}), ("learnings", {}),
