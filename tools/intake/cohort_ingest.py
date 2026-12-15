@@ -16,7 +16,8 @@ from urllib.parse import quote
 
 from tools import policy, validation_scope
 from tools.catalog import catalog_store as catalog
-from tools.extraction import convert, extract, mhtml, pdf_image
+from tools.extraction import convert, extract, pdf_image
+from tools.substrate import registry
 from tools.durable import sha256_file
 from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, omissions,
                parse_pool, runner, store, upload)
@@ -71,46 +72,16 @@ def submission(relative, system, fmt=None, content_sha256=None, parent=None):
             "locator": quote(relative, safe="/")}
 
 
-def _mime(raw):
-    try:
-        mhtml.payload(raw)
-    except mhtml.MhtmlError as error:
-        return None, error.code
-    except Exception:  # noqa: BLE001 - the reader contains its own faults; this is the last guard
-        return None, "mime-malformed"
-    return "mhtml", None
-
-
 def _format(path, raw, root, settings=None):
     """Return (format, refusal code); MIME content wins over any text suffix.
 
-    Content decides: office packages, compound files and RTF go to the converter, other strict
-    UTF-8 text is admitted as text whatever its suffix. A text-suffixed file the text reader
-    already admits keeps that format, so earlier intake identities are unchanged.
+    The ``Extractor`` port decides (``tools/substrate/local_extractor.py``): content decides, office packages,
+    compound files and RTF go to the converter, other strict UTF-8 text is admitted as text whatever its
+    suffix. A text-suffixed file the text reader already admits keeps that format, so earlier intake
+    identities are unchanged.
     """
-    suffix = path.suffix.lower()
-    if suffix == ".odt":
-        return "odt", None
-    if suffix not in extract.TEXT_SUFFIXES or convert.text_refusal(raw) is not None:
-        fmt, code = convert.admission(raw, suffix)
-        if fmt is not None or code is not None:
-            return fmt, code
-        if suffix not in extract.TEXT_SUFFIXES:
-            code = convert.text_refusal(raw)
-            if code is None and mhtml.recognised(raw):
-                return _mime(raw)
-            return (None, code) if code else ("text", None)
-    if suffix in extract.TEXT_SUFFIXES and mhtml.recognised(raw):
-        return _mime(raw)
-    if suffix == ".txt":
-        try:
-            extract.gemini(raw, root, settings)
-            return "gemini-txt", None
-        except (extract.ExtractionError, UnicodeDecodeError):
-            return "text", None
-    if suffix in extract.TEXT_SUFFIXES:
-        return "text", None
-    return None, None
+    detected = registry.extractor("local", root=root, settings=settings).detect(raw, name=path.name)
+    return detected.format, detected.refusal
 
 
 def _stat(info):
@@ -1026,7 +997,8 @@ def _pool(parse_workers, batch_size):
 
 def preparse(format_name, raw, settings):
     """``(SHA-256, payload)`` of a source read as ``format_name``; runs in a parse worker."""
-    return hashlib.sha256(raw).hexdigest(), extract.parse_payload(format_name, raw, None, settings)
+    payload = registry.extractor("local", settings=settings).payload(format_name, raw)
+    return hashlib.sha256(raw).hexdigest(), payload
 
 
 def _parse_ahead(root, inbox, chunk, pool, failed):
@@ -1049,7 +1021,7 @@ def _parse_ahead(root, inbox, chunk, pool, failed):
             raw = upload.read_file(source_path(inbox, entry), upload.FORMATS[fmt][1])
             settings = settings or policy.for_root(root)[0]
             if fmt not in identity:
-                identity[fmt] = extract.fingerprint(root, fmt)
+                identity[fmt] = registry.extractor("local", root=root).engine(fmt)
         except (IntakeError, OSError):
             continue  # the ledger stages report a missing or changed source as they always did
 
