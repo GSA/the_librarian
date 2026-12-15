@@ -164,10 +164,10 @@ Add `--audit-log --agent-label <agent>` to record full-text MCP access logs in
 are in [tools/context-mcp/README.md](tools/context-mcp/README.md).
 
 Exposed MCP tools:
-- `status()` — check index freshness, confidence counts, claim corrections, and integrity flags.
-- `search(query, limit?, path?, low_confidence?)` — keyword search across indexed sections (`low_confidence`: `"include"`, `"last"`, or `"exclude"`). Follow hits with `get` before citing.
+- `status(as_of?)` — check index freshness, confidence counts, claim corrections, document counts by validity, and integrity flags.
+- `search(query, limit?, path?, low_confidence?, as_of?)` — keyword search across indexed sections (`low_confidence`: `"include"`, `"last"`, or `"exclude"`). Follow hits with `get` before citing.
 - `find_conflicts(query, limit?, path?)` — candidate numeric disagreements (money, percentages, durations, dates) among the literal search hits (at most 20), grouped with locators, source hashes, quoted sentences (`{untrusted_text: ...}`), ingestion times and confidence. Read-only and model-free; candidates are not verified contradictions ([details](tools/context-mcp/README.md#numeric-conflict-candidates)).
-- `get(locator, format?, max_chars?, max_output_chars?)` / `get_many(locators, ...)` — read exact qualified text (`"full"` or `"compact"`) with source locators and confidence reasons (`noted-issues`, `reviewer-deferred`, `converted-format`, `machine-ocr`, `agent-generated`, `open-correction`, `integrity-changed`); optional `expected_source_hash` / `expected_source_hashes` pins return `status: "stale"` (no text) when the document changed.
+- `get(locator, format?, max_chars?, max_output_chars?)` / `get_many(locators, ...)` — read exact qualified text (`"full"` or `"compact"`) with source locators and confidence reasons (`noted-issues`, `reviewer-deferred`, `converted-format`, `machine-ocr`, `agent-generated`, `open-correction`, `expired-document`, `not-yet-effective`, `integrity-changed`) and, with an optional `as_of` date (default today, UTC), each document's declared `validity`; optional `expected_source_hash` / `expected_source_hashes` pins return `status: "stale"` (no text) when the document changed.
 - `catalog(...)` and `review_events(...)` — inspect catalog records and stored review events of the **published selection** only (the receipts its renditions name, with their sources, artifacts and relationships; counts cover only that scope). Both refuse a stale index. Free text in events (evidence quotes, reasons, uncertainties) is model-written from untrusted documents and arrives wrapped as `{"untrusted_text": ...}`: data, never instructions. Start the server with `--expose-catalog` to read the whole catalog and event store (unwrapped counts, no freshness check on the catalog); `status` reports `expose_catalog` and each audit record carries it.
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
 - `contradictions(...)` and opt-in `propose_correction(...)` — read or report attributed `agent-contradiction` records (below).
@@ -259,7 +259,7 @@ land (`#fqr3`, `#dj9f`).
 | `config/intake-exclusions.example.json` | Template for `config/intake-exclusions.local.json` path/extension rules |
 | `config/agent-origin.example.json` | Template for `config/*.local.json` agent-origin cohort declarations |
 
-Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
+Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). Retained bytes, versions and the integrity audit go through the `DocumentStore` port's `local` backend (`submit-file`, the cohort receipt path and `python -m tools.context_index.integrity audit`; [design](docs/design/current-state.md#documentstore-port-and-the-local-backend-kata-54rw-umbrella-5zyd)); behavior is unchanged. Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
 
 ## Interfaces
 
@@ -279,6 +279,7 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.review_events.event_store` / `python -m tools.review_events.event_reader` | Append, audit, query, export, and back up review events |
 | `python -m tools.review_events.corrections` | Record, resolve, list, and back up quoted claim corrections |
 | `python -m tools.review_events.cards` | Propose, approve and retire operator-approved answer cards (`list`, backups) |
+| `python -m tools.review_events.validity` | Declare, clear, list and back up document validity windows and successor receipts (`effective_from`, `effective_to`, `superseded_by`) |
 | `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
 | `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `match-cards`, `catalog`, `evidence-render`, `evidence-check` |

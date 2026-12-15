@@ -3,7 +3,7 @@
 
 Reads trust the persisted validation receipts and never replay the whole history (Kata 91h5), so
 this is the one routine that does: the catalog, the review events, the claim corrections, the agent
-learnings and the answer cards (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
+learnings, the answer cards and the document validity declarations (when those stores exist) and the intake ledger are each replayed in full, and the newest verified
 backup of each store but the ledger is checked against its receipt. A refusal is reported, not raised, so one
 damaged store never hides another.
 The only writes are the receipts that record the new baseline after a store passes, and a store
@@ -55,6 +55,7 @@ def audit(root, *, backups=True):
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
     from tools.review_events import cards, contradictions, corrections, event_store as events, learnings
+    from tools.review_events import contradictions, corrections, event_store as events, learnings, validity
 
     def catalog_check():
         state = catalog.status(root, audit=True)
@@ -94,6 +95,14 @@ def audit(root, *, backups=True):
             result.update(_newest(cards.locations(root)[2], cards.verified_snapshot))
         return result
 
+    def validity_check():
+        # validity.read replays the whole store on every call; there is no receipt to bypass.
+        state = validity.status(root)
+        result = {"revision": state["revision"], "records": state["records"], "state_token": state["state_token"]}
+        if backups:
+            result.update(_newest(validity.locations(root)[2], validity.verified_snapshot))
+        return result
+
     def contradictions_check():
         # contradictions.read replays the whole store on every call; there is no receipt to bypass.
         state = contradictions.status(root)
@@ -125,6 +134,12 @@ def audit(root, *, backups=True):
         carded = True
     if carded:
         stores.append(_run("answer-cards", cards_check))
+    try:
+        declared = validity.locations(root)[1].exists()
+    except Exception:
+        declared = True
+    if declared:
+        stores.append(_run("document-validity", validity_check))
     try:
         disputed = contradictions.locations(root)[1].exists()
     except Exception:

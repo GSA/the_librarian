@@ -8,14 +8,15 @@ from pathlib import Path
 from tools import backups, instance_backup
 from tools.substrate.errors import BackupFailure
 
-OPTIONAL = ("claim-corrections", "agent-learnings", "agent-contradictions", "answer-cards")  # an instance that never initialized them has none
+OPTIONAL = ("claim-corrections", "agent-learnings", "agent-contradictions", "document-validity", "answer-cards")  # an instance that never initialized them has none
 
 
 def _modules():
     from tools.catalog import catalog_store
-    from tools.review_events import cards, contradictions, corrections, event_store, learnings
+    from tools.review_events import cards, contradictions, corrections, event_store, learnings, validity
     return {"catalog": catalog_store, "review-events": event_store, "claim-corrections": corrections,
-            "agent-learnings": learnings, "agent-contradictions": contradictions, "answer-cards": cards}
+            "agent-learnings": learnings, "agent-contradictions": contradictions, "document-validity": validity,
+            "answer-cards": cards}
 
 
 def _initialized(root):
