@@ -26,6 +26,7 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/__init__.py", "tools/context_index/context_index.py",
     "tools/context_index/cli.py", "tools/context_index/compact_records.py",
     "tools/context_index/conflicts.py",
+    "tools/context_index/answer_check.py",
     "tools/context_index/renditions.py", "tools/context_index/qualification.py",
     "tools/context_index/packets.py", "tools/context_index/confidence.py",
     "tools/context_index/inline_data.py",
