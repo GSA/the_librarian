@@ -24,6 +24,8 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
+- [review-store-base.md](review-store-base.md): the shared SQLite base of the correction, learning and contradiction stores
+
 ## 1. Identity and stores
 
 - **Names.** Checkout `the_librarian`, distribution `the-librarian-mcp`, module
