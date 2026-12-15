@@ -44,6 +44,22 @@ def read(number, attempts=1, texts=None):
             "render": {"scale": 3.0}, "method": {"kind": "docling-ocr"}, "attempts": attempts}
 
 
+class SharedRegistrationTests(unittest.TestCase):
+    """``pdf_pages`` registers through the one ``pdf_image`` path; only the module hooks differ."""
+
+    def test_page_renditions_use_the_shared_lifecycle(self):
+        for name in ("registration_records", "_recipe", "_finish"):
+            self.assertFalse(hasattr(pdf_pages, name), name)
+        with mock.patch.object(pdf_image, "register_batch", return_value=["done"]) as shared:
+            self.assertEqual(pdf_pages.register_batch("root", [], rebase=False), ["done"])
+        shared.assert_called_once_with("root", [], rebase=False, module=pdf_pages.MODULE)
+        self.assertIs(pdf_pages.MODULE, sys.modules[pdf_pages.__name__])
+
+    def test_records_are_worded_by_rendition_format(self):
+        self.assertEqual(pdf_image.RENDITION_WHAT["pdf-pages"], "PDF text layer and machine OCR, page by page")
+        self.assertEqual(pdf_image.RENDITION_WHAT["pdf-text"], "embedded PDF text layer")
+
+
 class RoutingTests(unittest.TestCase):
     def test_each_page_keeps_its_text_layer_or_goes_to_ocr(self):
         pages = [text_page(1), scan_page(2), {"page": 3, "text": "Short caption", "image_objects": 0},

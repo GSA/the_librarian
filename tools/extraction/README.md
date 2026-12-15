@@ -253,6 +253,9 @@ and keep their labels. The `pdf-pages` identity hashes `pdf_pages.py`,
 `pdf_page_worker.py`, `pdf_image.py` (shared helpers), the lock, the Docling code
 and profile, the thresholds, render settings and limits, and the instance policy;
 the image identity is unchanged. Changing any of them is a new run.
+`pdf_pages` prepares and registers through the `pdf_image` lifecycle
+(`prepare`, `register_batch`, `run`, with the record wording per rendition
+format), so both write the same records, paths and hashes.
 
 **PDF hardening and retry.** The inventory and every OCR page are separate
 units, each in its own child process (`python -m tools.extraction.pdf_pages unit`)

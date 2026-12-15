@@ -17,7 +17,6 @@ Machine conversion is not review, qualification or indexing.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -479,9 +478,10 @@ def unchanged(root, value):
 # Conversion failures of this process, by (receipt, run) -> (code, message), consumed by the ledger
 # stage that follows a failed ahead-of-time conversion (as in ``pdf_image``).
 _FAILED = {}
+MODULE = sys.modules[__name__]
 
 
-def _payload(root, value, paths=None, limits=None, units=None):
+def _payload(root, value, format_name=None, paths=None, limits=None, units=None):
     key = (value["source"]["receipt_id"], value["run_id"])
     if key in _FAILED:
         raise ConversionFailed(*_FAILED.pop(key))
@@ -497,26 +497,8 @@ def _payload(root, value, paths=None, limits=None, units=None):
 
 
 def prepare(root, receipt, format_name, prepared=None, paths=None, limits=None):
-    """Convert (unless published) and publish one rendition; returns the extract-style result."""
-    root = catalog.safe_path(root)
-    state, original, path, value = prepared or bundle(root, receipt, format_name)
-    require(value["source"]["receipt_id"] == receipt and path.is_relative_to(root),
-            "Prepared bundle is for a different receipt or root")
-    if value["payload"] is None:
-        value = _payload(root, value, paths, limits)
-    data = extract.encoded(value)
-    require(len(data) <= pdf_image.MAX_RESULT, "Complete rendition exceeds output limit")
-    with catalog.writer_lock(root / HOME):
-        catalog.private_directory(path.parent.parent)
-        catalog.private_directory(path.parent)
-        unchanged(root, value)
-        created = extract.publish(path, data)
-        unchanged(root, value)
-    return {"command": "prepare", "receipt_id": receipt, "run_id": value["run_id"],
-            "rendition": path.relative_to(root).as_posix(), "created": created,
-            "source_sha256": value["source"]["sha256"], "rendition_sha256": digest(data),
-            "catalog_state": state, "boundary": extract.BOUNDARY, "warnings": value["payload"]["warnings"],
-            "kind": value["payload"]["method"]["kind"]}
+    """``pdf_image.prepare`` for page renditions."""
+    return pdf_image.prepare(root, receipt, format_name, prepared, paths, limits, module=MODULE)
 
 
 def prepare_many(root, requests, concurrency=DEFAULT_CONCURRENCY, paths=None, limits=None):
@@ -536,7 +518,7 @@ def prepare_many(root, requests, concurrency=DEFAULT_CONCURRENCY, paths=None, li
             ThreadPoolExecutor(max_workers=concurrency) as documents:
         def one(receipt):
             try:
-                return _payload(root, bundles[receipt][1][3], paths, limits, units)
+                return _payload(root, bundles[receipt][1][3], None, paths, limits, units)
             except pdf_image.PREPARE_ERRORS as error:
                 return error
         converted = dict(zip(todo, documents.map(one, todo)))
@@ -556,158 +538,15 @@ def forget_failures():
     _FAILED.clear()
 
 
-def registration_records(root, original, path, value):
-    relative = path.relative_to(root).as_posix()
-    ref = extract.reference(relative, digest(extract.encoded(value)))
-    what = "PDF text layer and machine OCR, page by page"
-    parent = deepcopy(original)
-    data = parent["data"]
-    data.update(sha256=value["source"]["sha256"], hash_basis="observed", bytes=value["source"]["bytes"],
-                extraction="existing-rendition", coverage="deferred",
-                reason="Text rendition (" + what + ") exists; visual content is not reproduced. "
-                       "Review/indexing remain separate.")
-    if ref not in data["provenance"]:
-        data["provenance"].append(ref)
-    identifier = "A-extract-" + value["run_id"]
-    child = {"id": identifier, "kind": "artifact", "data": {
-        "path": relative, "parent_id": original["id"], "receipt_id": value["source"]["receipt_id"],
-        "role": "generated-rendition", "audience": data["audience"], "coverage": "deferred",
-        "reason": "Machine text rendition (" + what + "); inherits source restrictions; not reviewed, "
-                  "indexed or independent evidence.",
-        "presence": "present", "sha256": ref["sha256"], "hash_basis": "observed",
-        "bytes": len(extract.encoded(value)), "extraction": "not-required",
-        "handling_refs": deepcopy(data["handling_refs"]),
-        "provenance": [extract.reference(value["source"]["path"], value["source"]["sha256"]), ref],
-    }}
-    relation = {"id": "R-extract-" + value["run_id"], "kind": "relationship", "data": {
-        "from_id": identifier, "to_id": original["id"], "relation": "rendition-of",
-        "scope": "Machine text-only rendition (" + what + "); not visual equivalence, independent "
-                 "evidence, review or acceptance.",
-        "basis": "reported", "provenance": [ref],
-    }}
-    return [parent, child, relation]
-
-
-def _recipe(root, original, path, value, state, actor, marker):
-    """The registration to submit, or the one an earlier attempt saved beside the rendition."""
-    recipe = {"actor": actor, "request_id": "extract-" + value["source"]["receipt_id"] + "-" + value["run_id"],
-              "reason": "Explicit machine-extraction registration; no review, index or intake-stage change.",
-              "records": registration_records(root, original, path, value)}
-    catalog.validate_records(recipe["records"])
-    saved_path = path.parent / "registration.json"
-    if not saved_path.exists():
-        extract.publish(saved_path, extract.encoded(recipe))
-        return recipe
-    saved = catalog.decode(catalog.private_file(saved_path).read_text())
-    require(set(saved) == set(recipe) and all(saved[k] == recipe[k] for k in ("actor", "request_id", "reason")),
-            "Saved registration differs in actor, request or reason")
-    catalog.validate_records(saved["records"])
-    if saved != recipe:
-        history = catalog.read_records(root, kind="artifact", path=value["source"]["path"],
-                                       include_history=True, limit=1, expected_state=state["state_token"])
-        require(catalog.marker_present(root, marker)
-                or any(version["request_id"] == recipe["request_id"] for record in history["records"]
-                       if record["id"] == original["id"] for version in record["versions"]),
-                "Uncommitted registration metadata drift; preserve the saved request and reconcile")
-    return saved
-
-
-def _finish(root, path, value, recipe, outcome):
-    try:
-        completion = path.parent / "completion.json"
-        if not completion.exists():
-            extract.publish(completion, extract.encoded(outcome))
-        else:
-            saved = catalog.decode(catalog.private_file(completion).read_text())
-            require(saved["request_id"] == recipe["request_id"]
-                    and saved["committed_state"] == outcome["committed_state"],
-                    "Committed registration differs from saved completion")
-        unchanged(root, value)
-    except (extract.ExtractionError, catalog.CatalogError, OSError, ValueError, KeyError) as error:
-        raise extract.ExtractionError("Catalog registration committed, but completion/final check failed; "
-                                      "preserve registration.json and retry the same request: " + str(error)) from error
-
-
 def register_batch(root, items, *, rebase=True):
-    """``extract.register_batch`` for PDF page renditions: one catalog revision for the batch.
-
-    Each item needs its published rendition (``prepared`` from ``bundle``); the source and extractor
-    are re-checked under the extraction lock before and after its saved registration is read.
-    """
-    root = catalog.safe_path(root)
-    errors = pdf_image.REGISTER_ERRORS
-    outcomes = [None] * len(items)
-    with catalog.writer_lock(root / HOME):
-        ready = []
-        for index, item in enumerate(items):
-            try:
-                state, original, path, value = item["prepared"]
-                require(value["source"]["receipt_id"] == item["receipt"] and path.is_relative_to(root),
-                        "Prepared bundle is for a different receipt or root")
-                require(value["payload"] is not None and path.exists(),
-                        "Prepared rendition missing; run prepare for this source/extractor version")
-                raw = extract.encoded(value)
-                require(catalog.private_file(path).read_bytes() == raw,
-                        "Rendition differs from the prepared one; preserve it and investigate")
-                require(item["actor"] is not None and item["expected_state"] is not None,
-                        "Registration requires actor and explicit expected catalog state")
-                unchanged(root, value)
-                marker = "A-extract-" + value["run_id"]
-                recipe = _recipe(root, original, path, value, state, item["actor"], marker)
-                unchanged(root, value)
-            except errors as error:
-                outcomes[index] = error
-                continue
-            result = {"command": "register", "receipt_id": item["receipt"], "run_id": value["run_id"],
-                      "rendition": path.relative_to(root).as_posix(), "created": False,
-                      "source_sha256": value["source"]["sha256"], "rendition_sha256": digest(raw),
-                      "catalog_state": state, "boundary": extract.BOUNDARY,
-                      "warnings": value["payload"]["warnings"]}
-            ready.append((index, item, path, value, recipe, result, marker))
-        groups = {}
-        for entry in ready:
-            groups.setdefault((entry[4]["actor"], entry[4]["reason"]), []).append(entry)
-        for (actor, reason), entries in groups.items():
-            members = [{"marker": marker, "records": recipe["records"], "expected_state": item["expected_state"]}
-                       for _, item, _, _, recipe, _, marker in entries]
-            try:
-                submitted = catalog.submit_batch(root, members, actor=actor, reason=reason, rebase=rebase)
-            except errors as error:
-                for entry in entries:
-                    outcomes[entry[0]] = error
-                continue
-            for (index, item, path, value, recipe, result, _), member in zip(entries, submitted["members"]):
-                if member["status"] == "refused":
-                    outcomes[index] = member["error"]
-                    continue
-                outcome = {"command": "submit", "idempotent": member["status"] == "present",
-                           **member["committed_state"], "state": member["committed_state"],
-                           "request_id": recipe["request_id"], "committed_revision": member["committed_revision"],
-                           "committed_state": member["committed_state"], "backup": None, "retention": None}
-                try:
-                    _finish(root, path, value, recipe, outcome)
-                except errors as error:
-                    outcomes[index] = error
-                    continue
-                result.update(catalog_state=outcome["state"], registered=True, idempotent=outcome["idempotent"],
-                              request_id=recipe["request_id"], committed_revision=member["committed_revision"])
-                outcomes[index] = result
-    return outcomes
+    """``pdf_image.register_batch`` for page renditions: one catalog revision for the batch."""
+    return pdf_image.register_batch(root, items, rebase=rebase, module=MODULE)
 
 
 def run(root, command, receipt, format_name, actor=None, expected_state=None, rebase=False, prepared=None):
-    """``extract.run`` for PDF page renditions: ``prepare`` converts and publishes, ``register`` commits."""
-    root = catalog.safe_path(root)
-    if command == "prepare":
-        return prepare(root, receipt, format_name, prepared)
-    require(command == "register", "Unsupported PDF page extraction command")
-    prepared = prepared or bundle(root, receipt, format_name)
-    outcome = register_batch(root, [{"receipt": receipt, "format_name": format_name, "actor": actor,
-                                     "expected_state": expected_state, "prepared": prepared}],
-                             rebase=rebase)[0]
-    if isinstance(outcome, Exception):
-        raise outcome
-    return outcome
+    """``pdf_image.run`` for page renditions: ``prepare`` converts and publishes, ``register`` commits."""
+    return pdf_image.run(root, command, receipt, format_name, actor, expected_state, rebase, prepared,
+                         module=MODULE)
 
 
 def main(argv=None):
