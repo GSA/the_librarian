@@ -327,6 +327,24 @@ restated here.
   `::IngestMemberTests::test_members_are_ingested_with_archive_provenance_and_rerun_is_idempotent`,
   `::DeleteOriginalTests::test_refused_until_expanded_and_every_member_registered`,
   `::DeleteOriginalTests::test_verified_dry_run_then_apply_records_before_deleting_and_is_idempotent`.
+- **Format coverage is fixture-qualified, not parser-qualified (Kata efa2).** `tools/format_coverage.py`
+  holds a registry of extractors (stdlib text, Gemini, MHTML and ODT readers; the DOCX/XLSX/PPTX/VSDX/RTF and
+  legacy-Office converters; PDF text layer and OCR; image OCR; zip and tar expansion), each bound to its own
+  identity fingerprint, its runtime (`docling`, `libreoffice` or stdlib) and a named synthetic fixture per
+  capability (`detect`, `retain`, `metadata`, `expand`, `text`, `pages`; fixtures in
+  `tools/format_coverage_fixtures.py`). `evaluate` yields `qualified` only when that fixture ran and passed
+  here, now; a runtime-gated capability whose runtime probe fails is `unsupported` and its fixture is not run; a
+  declared capability with no fixture, a failing fixture, or a fixture left unrun (`--skip-slow`, `--no-run`) is
+  `unqualified`; an unclaimed capability is `not_applicable`. A fixture never raises into the report. `report`
+  prints the matrix (`--strict` and `--require-runtime NAME` set the exit code), `status` summarizes the gaps and
+  `librarian-preflight` reports an informational `format_coverage` check that runs no fixture.
+  `docs/format-coverage.md` carries a host-independent table of the fixture behind every claim, and the CI `lint`
+  job fails when it is stale (`docs --check`). The Docling and LibreOffice workflows run the full report with
+  their runtime required. A passing fixture is not an accuracy measurement on real documents. Evidence:
+  `tests/test_format_coverage.py` (`StateTests::test_a_missing_runtime_is_unsupported_and_its_fixture_is_not_run`,
+  `::test_a_capability_declared_without_a_fixture_is_unqualified`,
+  `::test_a_passing_fixture_makes_the_capability_qualified_and_names_the_fixture`,
+  `UnprovisionedRuntimeTests`, `DocsAndCliTests::test_the_checked_in_table_is_the_generated_table`).
 - **Cohort PDFs and images read through a hardened, provisioned runtime.** Without the
   pinned Docling interpreter and models (`pdf_image.status`, preflight
   `pdf_image_runtime`) `.pdf`/`.png`/`.jpg`/`.jpeg` stay `needs-runtime` with code
@@ -453,6 +471,20 @@ restated here.
   unchanged (Kata 10ee).
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
+- **Kata evidence blocks.** `evidence-render LOCATOR...` (1..10 locators, `--max-chars`) prints a
+  markdown block for a Kata issue body or comment: per passage the locator, receipt (`none` for a
+  maintained document), source SHA-256, line range (the retained `source_location` for Docling, whose
+  records are not source lines), the exact quote with its trailing spaces, one `Qualification` line per
+  stored low-confidence reason, integrity flag or claim correction, plus one
+  `<!-- librarian-evidence/v1 {...} -->` pin line. `evidence-check [FILE]` (standard input by default,
+  at most 1 MiB and 50 pins) reads only whole-line pins, so quoted text elsewhere in an issue cannot
+  add one, and reports each as `superseded` (receipt replaced via `correction_of`, with the
+  replacement locator), `missing` (document no longer selected), `stale` (document hash changed, with
+  the replacement locator and no text), `integrity-changed` (the recorded audit flagged a retained
+  file), `corrected` (an open claim correction applies to the passage) or `current`, in that
+  precedence, and lists the passage's current `qualifications`. `--strict` exits 3 unless every item is `current`. Both commands read a fresh index
+  and write nothing; no MCP tool writes to Kata (Kata r9bd).
+  Evidence: `tests/test_evidence.py::DocumentEvidence`, `::RenditionEvidence`.
 - **Numeric conflict candidates** (Kata zwx6). `find-conflicts QUERY` (MCP `find_conflicts`,
   `tools/context_index/conflicts.py`) reads the literal search hits (at most 20) and, for each
   sentence containing every query term, extracts money, percentage, duration and dated-with-year

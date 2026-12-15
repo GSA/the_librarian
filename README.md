@@ -251,13 +251,14 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.catalog.inventory` | List unregistered/registered files under a configured root (metadata only) |
 | `python -m tools.extraction.extract` | Text, Gemini transcript, MHTML, and ODT extraction (`prepare`, `verify`, `register`) |
 | `python -m tools.extraction.docling_extract` | Optional PDF and image extraction (`inspect`, `prepare`, `verify`, `register`) |
+| `python -m tools.format_coverage` | Fixture-qualified format-coverage matrix (`report`, `status`, `docs --check`); see [docs/format-coverage.md](docs/format-coverage.md) |
 | `python -m tools.extraction.provision_libreoffice` / `python -m tools.extraction.office_runtime` | Provision (`install`, `install-system`, `verify`) and inspect (`status`) the sandboxed LibreOffice runtime |
 | `python -m tools.review_events.event_store` / `python -m tools.review_events.event_reader` | Append, audit, query, export, and back up review events |
 | `python -m tools.review_events.corrections` | Record, resolve, list, and back up quoted claim corrections |
 | `python -m tools.review_events.validity` | Declare, clear, list and back up document validity windows and successor receipts (`effective_from`, `effective_to`, `superseded_by`) |
 | `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
-| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `catalog` |
+| `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `get`, `get-many`, `catalog`, `evidence-render`, `evidence-check` |
 | `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
 | `python -m tools.store_audit` | Replay and verify all authority stores, the intake ledger, and newest backups |
 | `python -m tools.backups` / `python -m tools.instance_backup` | Inspect/prune daily store snapshots, or `create`/`verify`/`inspect` a portable whole-instance archive |
