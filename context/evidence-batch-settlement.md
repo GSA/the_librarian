@@ -12,6 +12,7 @@ cursor may move. Synthetic examples only. Background: [intake](intake.md#collect
 | --- | --- |
 | `transport-errors` | a review call failed (`counts.transport_errors`) |
 | `selection-capacity` | the selection manifest was full, or a replacement was held for capacity |
+| `publication-failed` | publication did not succeed (`counts.published` is 0), for example another cohort's selections still cite an older standing-policy version |
 | `parts-deferred` | `--max-parts` left a rendition unreviewed |
 | `not-in-receipts` | `--receipts` left an extracted entry unreviewed |
 
@@ -29,6 +30,8 @@ A replay changes nothing that is already settled.
 - A revision that does not qualify never writes an omission row for a path an older selected revision (or
   another qualified revision of the same path) still serves, so the omission lookup does not answer a false
   `not-indexed`.
+- Replaying only an older window after a newer revision qualified (in a separate batch) keeps the older
+  revision `superseded`: the ledger's correction chain shows a selected newer descendant.
 
 ## Origin kind
 

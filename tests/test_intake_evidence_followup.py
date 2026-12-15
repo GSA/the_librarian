@@ -258,3 +258,34 @@ class EvalTests(unittest.TestCase):
         results = json.loads(done.stdout)["results"]
         self.assertEqual(results["origin"], {"batches_refused": 1, "labelled_declared_remote": 0, "local_path_events": 1})
         self.assertEqual((results["malformed"]["refused_whole"], results["malformed"]["partial_writes"]), (6, 0))
+
+
+class ReplayAfterNewerTests(EvidenceCase):
+    def test_replaying_only_the_older_window_after_a_newer_revision_qualified_stays_superseded(self):
+        self.stage([jira(1, 1, "Open")])
+        self.qualify()
+        self.stage([jira(2, 5, "Done", of=1, text=DONE)])
+        self.qualify()
+        selected = self.selected()
+        self.stage([jira(1, 1, "Open")])
+        replay, _ = self.qualify()
+        self.assertEqual(replay["counts"]["qualification"], {"superseded": 1})
+        self.assertEqual(self.selected(), selected)
+        answer = omissions.lookup(self.root, renditions=selected, path="EX-101/EX-101.ticket.json")
+        self.assertNotEqual(answer["status"], "not-indexed")
+        with store.locked(self.root) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM omissions").fetchone()[0], 0)
+
+
+class PublicationTests(EvidenceCase):
+    def test_a_refused_publication_withholds_the_cursor(self):
+        self.stage([jira(1, 1, "Open")])
+        self.qualify()
+        policy_file = self.root / "config/standing-policy.local.json"
+        raw = json.loads(policy_file.read_text())
+        raw["version"] += 1
+        policy_file.write_text(json.dumps(raw))
+        self.stage([jira(2, 2, "Open", issue="EX-102")])
+        counts = self.qualify()[0]["counts"]
+        self.assertEqual(counts["published"], 0)
+        self.assertEqual((counts["acknowledge"], counts["unsettled"]), (None, ["publication-failed"]))

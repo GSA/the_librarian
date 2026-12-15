@@ -294,6 +294,20 @@ def _lineage(root, correlation):
     return found
 
 
+def _descendants(root, correlation):
+    """Catalog receipt IDs of every later revision of ``correlation`` (the requests that correct it)."""
+    found, pending = [], [correlation]
+    while pending:
+        with store.locked(root) as c:
+            children = [row[0] for row in c.execute(
+                "SELECT correlation_id FROM requests WHERE correction_of=?", (pending.pop(),))]
+        for child in children:
+            pending.append(child)
+            found.extend(r["id"] for r in upload.submit_records(upload.ledger_request(root, child))
+                         if r["kind"] == "receipt")
+    return found
+
+
 def _register(root, directory, manifest, event, file, actor, heads, by_receipt):
     # ``relative`` names the record in the omissions lookup (``record_qualification`` keys rows by it).
     entry = {"relative": event["origin"]["upstream_id"] + "/" + file["filename"],
@@ -384,9 +398,18 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
                 entry.update(qualification="superseded", review_code="superseded-in-batch")
                 for key in ("review_status", "transport_code", "superseded_event"):
                     entry.pop(key, None)
+        selected = {r["receipt_id"] for r in cohort._manifest_renditions(root, manifest_name)}
+        # A revision a newer one outside this window already replaced (a replay of an older window) stays
+        # superseded: the newer revision is selected and serves the record's path.
+        for entry in entries:
+            if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
+                    and entry.get("receipt_id") not in selected
+                    and selected & set(_descendants(root, upload.correlation(entry["submission_id"])))):
+                entry.update(qualification="superseded", review_code="superseded-in-batch")
+                for key in ("review_status", "transport_code", "superseded_event"):
+                    entry.pop(key, None)
         # A revision that did not qualify while an older one is still selected leaves the record served by
         # that older one: it must not write an omission row over the record's path.
-        selected = {r["receipt_id"] for r in cohort._manifest_renditions(root, manifest_name)}
         for entry in entries:
             if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
                     and selected & set(entry.get("supersedes", ()))):
@@ -412,6 +435,7 @@ def _unsettled(report):
         "transport-errors": bool(counts.get("transport_errors")),
         "selection-capacity": bool(counts["selection_capacity"]["entries"] or counts["replacements_held_for_capacity"]),
         "parts-deferred": bool(counts.get("parts_deferred")),
+        "publication-failed": not counts.get("published"),
         "not-in-receipts": any(e.get("review_code") == "not-in-receipts" for e in entries)}
     return sorted(reason for reason, found in reasons.items() if found)
 
