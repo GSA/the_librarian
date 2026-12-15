@@ -13,7 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, publication_lock, readonly,
     search, validate_db_path,
 )
-from tools.context_index import cards, corrections, flags as integrity_flags
+from tools.context_index import cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags
 from tools.context_index.packets import (
     compact_packet, packet, packet_many, render_result, validate_expected_hashes, validate_many_limits,
     validate_source_hash,
@@ -35,6 +35,15 @@ def arguments(argv=None):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    conflict = commands.add_parser(
+        "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
+                               "among the literal search hits for a query; read-only, no model")
+    conflict.add_argument("query")
+    conflict.add_argument("--limit", type=int, default=conflicts.MAX_HITS,
+                          help=f"Search hits examined, at most {conflicts.MAX_HITS} (default {conflicts.MAX_HITS})")
+    conflict.add_argument("--path")
+    conflict.add_argument("--max-output-chars", type=int,
+                          help="Limit the complete serialized response, including its final newline")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -60,6 +69,16 @@ def arguments(argv=None):
         "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
     cards_command.add_argument("question")
     cards_command.add_argument("--limit", type=int, default=cards.MAX_LIMIT)
+    render = commands.add_parser(
+        "evidence-render", help="Print a cited, version-bound evidence block for a Kata issue or comment")
+    render.add_argument("locators", nargs="*")
+    render.add_argument("--max-chars", type=int, default=20000,
+                        help="Combined quoted-character budget; a quote is never truncated (default: 20000)")
+    recheck = commands.add_parser(
+        "evidence-check", help="Report whether each evidence block in a file or standard input is still current")
+    recheck.add_argument("file", nargs="?", type=Path, help="Text holding evidence lines (default: standard input)")
+    recheck.add_argument("--strict", action="store_true",
+                         help=f"Exit {evidence.NOT_CURRENT_EXIT} when any item is not current")
     catalog = commands.add_parser("catalog", help="Query live metadata without requiring a document index")
     for option in ("kind", "receipt", "source", "path", "coverage", "audience", "after", "expected-state"):
         catalog.add_argument("--" + option)
@@ -145,6 +164,14 @@ def expected_hashes(pins, locators):
     return result
 
 
+def read_evidence_input(path):
+    with (sys.stdin if path is None else open(path, encoding="utf-8")) as stream:
+        text = stream.read(evidence.INPUT_LIMIT + 1)
+    if len(text) > evidence.INPUT_LIMIT:
+        fail(f"Evidence input exceeds {evidence.INPUT_LIMIT} characters")
+    return text
+
+
 def main(argv=None):
     connection = None
     try:
@@ -154,6 +181,8 @@ def main(argv=None):
             pins = expected_hashes(args.expected_source_hash, args.locators)
         elif args.command == "get" and args.expected_source_hash is not None:
             validate_source_hash(args.expected_source_hash)
+        elif args.command == "evidence-check":
+            evidence_text = read_evidence_input(args.file)
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
@@ -210,10 +239,13 @@ def main(argv=None):
                 result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
                                   superseded_receipts=superseded_count,
                                   claim_corrections=corrections.summary(connection, corrections.load(root)),
+                                  agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
                                   integrity=integrity_flags.load(connection).summary())
             elif args.command == "search":
                 result = search(connection, args.query, args.limit, args.path, root=root,
                                 low_confidence=args.low_confidence)
+            elif args.command == "find-conflicts":
+                result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
             elif args.command == "get":
                 result = packet(connection, config, args.locator, args.max_chars, root=root,
                                 expected_source_hash=args.expected_source_hash)
@@ -222,14 +254,24 @@ def main(argv=None):
             elif args.command == "get-many":
                 result = packet_many(connection, config, args.locators, args.max_chars,
                                      format_=args.format, root=root, expected_source_hashes=pins)
+            elif args.command == "evidence-render":
+                result = evidence.render(connection, args.locators, args.max_chars, root=root)
+            elif args.command == "evidence-check":
+                result = evidence.check(connection, evidence_text, root=root)
             # Refuse a result if the inputs changed while assembling it.
             reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
             if reasons:
                 fail("Index became stale during read; run build. " + "; ".join(reasons))
+        if args.command == "evidence-render":
+            sys.stdout.write(result)
+            return 0
         sys.stdout.write(render_result(
             result, compact=args.command in ("get", "get-many") and args.format == "compact",
-            max_output_chars=args.max_output_chars if args.command in ("get", "get-many") else None,
+            max_output_chars=(args.max_output_chars
+                              if args.command in ("get", "get-many", "find-conflicts") else None),
         ))
+        if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
+            return evidence.NOT_CURRENT_EXIT
         return 0
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)

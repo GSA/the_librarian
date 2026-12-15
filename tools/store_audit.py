@@ -54,7 +54,7 @@ def audit(root, *, backups=True):
     """The report for the instance at ``root``: one entry per store, ``ok`` only if all verified."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import cards, corrections, event_store as events, learnings
+    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings
 
     def catalog_check():
         state = catalog.status(root, audit=True)
@@ -94,6 +94,14 @@ def audit(root, *, backups=True):
             result.update(_newest(cards.locations(root)[2], cards.verified_snapshot))
         return result
 
+    def contradictions_check():
+        # contradictions.read replays the whole store on every call; there is no receipt to bypass.
+        state = contradictions.status(root)
+        result = {"revision": state["revision"], "entries": state["entries"], "state_token": state["state_token"]}
+        if backups:
+            result.update(_newest(contradictions.locations(root)[2], contradictions.verified_snapshot))
+        return result
+
     def ledger_check():
         result = ledger.audit(root)
         return {"requests": result["requests"]}
@@ -117,6 +125,12 @@ def audit(root, *, backups=True):
         carded = True
     if carded:
         stores.append(_run("answer-cards", cards_check))
+    try:
+        disputed = contradictions.locations(root)[1].exists()
+    except Exception:
+        disputed = True
+    if disputed:
+        stores.append(_run("agent-contradictions", contradictions_check))
     try:
         present = ledger.locations(root)[2].exists()
     except Exception:

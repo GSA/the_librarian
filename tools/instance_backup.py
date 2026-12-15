@@ -53,6 +53,7 @@ import tempfile
 import zlib
 
 from tools import durable, policy
+from tools.substrate.errors import BackupFailure
 
 SCHEMA = "librarian-instance-backup/1"
 META = ".instance-backup"
@@ -62,7 +63,8 @@ MAX_META_BYTES = 512 * 1024 * 1024
 SECTIONS = ("stores", "instance", "config", "selection", "documents", "sources", "human-dropbox",
             "extractions", "findings", "archives")
 APPLICATION_IDS = {"catalog": 0x4C434154, "review-events": 0x4C524556, "claim-corrections": 0x4C52434F,
-                   "agent-learnings": 0x4C524C47, "answer-cards": 0x4C524344, "intake-ledger": 0x4C494E54}
+                   "agent-learnings": 0x4C524C47, "agent-contradictions": 0x4C524344,
+                   "answer-cards": 0x4C524143, "intake-ledger": 0x4C494E54}
 # Credential files by well-known name only: a source document called "tokens.md" is content, not a secret.
 SECRET = re.compile(r"^(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json"
                     r"|.*\.(pem|p12|pfx))$", re.IGNORECASE)
@@ -137,7 +139,7 @@ def _snapshot_stores(root, staging):
     """``(entries, sources)``: one descriptor per store and the file to archive at each store path."""
     from tools.catalog import catalog_store as catalog
     from tools.intake import store as ledger
-    from tools.review_events import cards, corrections, event_store as events, learnings
+    from tools.review_events import cards, contradictions, corrections, event_store as events, learnings
 
     entries, sources = [], {}
     _authority(root, sources, entries, "catalog", catalog.locations, catalog.backup, catalog.verify_backup)
@@ -147,6 +149,8 @@ def _snapshot_stores(root, staging):
                corrections.verified_snapshot)
     _authority(root, sources, entries, "agent-learnings", learnings.locations, learnings.backup,
                learnings.verified_snapshot)
+    _authority(root, sources, entries, "agent-contradictions", contradictions.locations, contradictions.backup,
+               contradictions.verified_snapshot)
     _authority(root, sources, entries, "answer-cards", cards.locations, cards.backup, cards.verified_snapshot)
     ledger_db = ledger.locations(root)[2]
     if ledger_db.exists():
@@ -792,17 +796,19 @@ def main(argv=None):
     show.add_argument("backup", type=Path)
     args = parser.parse_args(argv)
     try:
+        from tools.substrate import registry
+        backend = registry.backup("local")
         if args.command == "create":
-            result = {"command": "create", **create(args.root, args.output,
-                                                    exclude_archive_members=args.exclude_archive_members)}
+            result = {"command": "create", **backend.create(args.root, args.output,
+                                                            exclude_archive_members=args.exclude_archive_members)}
             status = 0
         elif args.command == "verify":
-            result = verify(args.backup, workdir=args.workdir)
+            result = backend.verify(args.backup, workdir=args.workdir)
             status = int(bool(args.require_searchable and not result["searchable_restore_ready"]
                               or args.require_archive_deletion_safe and not result["archive_deletion_safe"]))
         else:
-            result, status = inspect(args.backup), 0
-    except InstanceBackupError as error:
+            result, status = backend.inspect(args.backup), 0
+    except (InstanceBackupError, BackupFailure) as error:
         print(f"instance-backup: {error.code}", file=sys.stderr)
         return 1
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:

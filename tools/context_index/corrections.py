@@ -82,6 +82,29 @@ def _entry(snapshot, record, drift):
     return value
 
 
+def drift(connection, target_):
+    """``(section, drift)``: where the quoted claim of a stored target sits in the current index, and how
+    it moved (None when claim, locator and source are all unchanged)."""
+    store = _store()
+    section = connection.execute(
+        "SELECT s.id,s.path,s.line_start,s.line_end,s.text,d.hash FROM sections s "
+        "JOIN documents d ON d.path=s.path WHERE s.locator=?", (target_["locator"],)).fetchone()
+    claim = store.normalize(target_["claim"])
+    if section is None:
+        texts = [row[0] for row in connection.execute("SELECT text FROM sections WHERE path=?",
+                                                      (target_["path"],))]
+        if not texts:
+            return None, "document-missing"
+        if any(claim in store.normalize(text) for text in texts):
+            return None, "locator-missing"
+        return None, "locator-and-claim-missing"
+    if claim not in store.normalize(section["text"]):
+        return section, "claim-not-found"
+    if section["hash"] != target_["source_hash"]:
+        return section, "source-changed"
+    return section, None
+
+
 def place(connection, snapshot):
     """One placement per correct/dispute record: its current section, drift and display entry."""
     if snapshot is None:
@@ -92,32 +115,14 @@ def place(connection, snapshot):
         if record["kind"] not in store.OPENING:
             continue
         target_ = record["target"]
-        section = connection.execute(
-            "SELECT s.id,s.path,s.line_start,s.line_end,s.text,d.hash FROM sections s "
-            "JOIN documents d ON d.path=s.path WHERE s.locator=?", (target_["locator"],)).fetchone()
-        claim = store.normalize(target_["claim"])
-        if section is None:
-            texts = [row[0] for row in connection.execute("SELECT text FROM sections WHERE path=?",
-                                                          (target_["path"],))]
-            if not texts:
-                drift = "document-missing"
-            elif any(claim in store.normalize(text) for text in texts):
-                drift = "locator-missing"
-            else:
-                drift = "locator-and-claim-missing"
-        elif claim not in store.normalize(section["text"]):
-            drift = "claim-not-found"
-        elif section["hash"] != target_["source_hash"]:
-            drift = "source-changed"
-        else:
-            drift = None
-        placements.append({"path": target_["path"], "section": section, "claim": claim, "drift": drift,
-                           "open": snapshot.status(record) == "open",
-                           "entry": _entry(snapshot, record, drift)})
+        section, drift_ = drift(connection, target_)
+        placements.append({"path": target_["path"], "section": section, "claim": store.normalize(target_["claim"]),
+                           "drift": drift_, "open": snapshot.status(record) == "open",
+                           "entry": _entry(snapshot, record, drift_)})
     return placements
 
 
-def _applies(placement, path, start, end, text):
+def applies_to(placement, path, start, end, text):
     section, drift = placement["section"], placement["drift"]
     if placement["path"] != path or drift == "document-missing":
         return False
@@ -133,7 +138,7 @@ def open_ids(placements, path, start, end, quote):
     section at lines ``start``-``end`` of ``path``."""
     normalized = _store().normalize(quote)
     return [placement["entry"]["correction_id"] for placement in placements
-            if placement["open"] and _applies(
+            if placement["open"] and applies_to(
                 placement, path, start, end, placement["claim"] if normalized in placement["claim"] else quote)]
 
 
@@ -162,6 +167,13 @@ def annotate_pieces(connection, pieces, placements):
     """Show corrections next to the pieces that carry their claims (exact pieces, any format)."""
     if not placements:
         return
+    for piece, found in matching(connection, pieces, placements):
+        _mark(piece, found)
+
+
+def matching(connection, pieces, placements):
+    """``(piece, [placement])`` for each piece that carries at least one placement's claim."""
+    found = []
     for piece in pieces:
         start, end = piece["line_start"], piece["line_end"]
         if start is None:
@@ -170,10 +182,11 @@ def annotate_pieces(connection, pieces, placements):
             if row is None:
                 continue
             start, end = row
-        found = [placement for placement in placements
-                 if _applies(placement, piece["path"], start, end, piece["text"])]
-        if found:
-            _mark(piece, found)
+        here = [placement for placement in placements
+                if applies_to(placement, piece["path"], start, end, piece["text"])]
+        if here:
+            found.append((piece, here))
+    return found
 
 
 def sections(connection, placements):
@@ -189,7 +202,7 @@ def sections(connection, placements):
             if drift == "claim-not-found":
                 applies = row["id"] == section["id"]
             else:
-                applies = _applies(placement, placement["path"], row["line_start"], row["line_end"],
+                applies = applies_to(placement, placement["path"], row["line_start"], row["line_end"],
                                    row["lead_text"])
             if applies:
                 found.setdefault(row["id"], []).append(placement)

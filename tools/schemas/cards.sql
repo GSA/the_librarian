@@ -1,6 +1,6 @@
 -- Generated from tools/review_events/cards.py (DDL); do not edit.
 -- Schema version 1; structure only, not a data backup or restore procedure.
-PRAGMA application_id=1280459588;
+PRAGMA application_id=1280459075;
 PRAGMA user_version=1;
 
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);

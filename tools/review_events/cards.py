@@ -34,7 +34,7 @@ from tools.review_events.event_history import (
 
 
 SCHEMA = 1
-APPLICATION_ID = 0x4C524344
+APPLICATION_ID = 0x4C524143
 CONTRACT = "answer-card-v1"
 AUTHORITY = "answer-cards-only"
 DB_NAME = "cards.sqlite3"
