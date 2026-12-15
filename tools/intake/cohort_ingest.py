@@ -18,8 +18,8 @@ from tools import policy, validation_scope
 from tools.catalog import catalog_store as catalog
 from tools.extraction import convert, extract, mhtml, pdf_image
 from tools.durable import sha256_file
-from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, parse_pool,
-               runner, store, upload)
+from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, omissions,
+               parse_pool, runner, store, upload)
 from .contracts import IntakeError, LedgerBusy
 from .docsync import suffix_of
 
@@ -990,6 +990,8 @@ def ingest(root, inbox, *, system, actor, limit=None, batch_size=BATCH_SIZE, tru
         _receive_excluded(root, inbox, receipted, system, actor, batch_size, stats)
     for entry in entries:
         entry.pop("_source", None)
+    with store.locked(root) as c, c:
+        omissions.record_run(c, system, entries, complete=origin is None)
     counts = _counts(entries, admitted)
     if exclusions is not None:
         counts["excluded"] = exclusion_rules.counts(entries, exclusions, ingested=True)
