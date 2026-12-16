@@ -17,6 +17,14 @@ INVALID_PROVENANCE = "invalid-provenance"
 BINDING_REFUSED = "binding-refused"
 UNKNOWN_BINDING = "unknown-binding"
 AMBIGUOUS_BINDING = "ambiguous-binding"
+RECEIPT_CONFLICT = "receipt-conflict"
+AMBIGUOUS_CHAIN = "ambiguous-chain"
+SUBSTRATE_DISABLED = "substrate-disabled"
+BACKEND_CONFIG = "backend-config"
+BACKEND_UNAVAILABLE = "backend-unavailable"
+BACKEND_REFUSED = "backend-refused"
+STALE_REVISION = "stale-revision"
+UNSUPPORTED_OPERATION = "unsupported-operation"
 
 
 class SubstrateFailure(Exception):
