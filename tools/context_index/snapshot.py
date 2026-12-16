@@ -118,12 +118,31 @@ def _changed(connection, root, published, current, known):
         return found
     api = index.rendition_api(root)
     recorded = dict(connection.execute("SELECT path,pin FROM document_pins"))
-    live = index.renditions.pinned_pins(root, {**published, "renditions": [
-        current[path] for path in sorted(chosen)]}, api, chosen)
-    found.update({path: "source-changed" for path in chosen if live.get(path) != recorded.get(path)})
+    live = _pins(root, published, current, api, chosen, found)
+    found.update({path: "source-changed" for path in chosen
+                  if path not in found and live.get(path) != recorded.get(path)})
     chosen -= set(found)
     found.update({path: "superseded" for path in index.renditions.newer_versions(root, published, api, chosen)})
     return {**found, **_reviews(root, published, chosen - set(found))}
+
+
+def _pins(root, published, current, api, chosen, found):
+    """The live pins of ``chosen`` renditions. A registration the catalog now contradicts makes that
+    rendition stale alone (recorded in ``found``); the others are read as usual."""
+    def read(paths):
+        return index.renditions.pinned_pins(root, {**published, "renditions": [
+            current[path] for path in sorted(paths)]}, api, set(paths))
+    try:
+        return read(chosen)
+    except index.IndexError_:
+        pass
+    live = {}
+    for path in sorted(chosen):
+        try:
+            live.update(read([path]))
+        except index.IndexError_:
+            found[path] = "registration-changed"
+    return live
 
 
 def _reviews(root, published, chosen):

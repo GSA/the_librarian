@@ -181,6 +181,29 @@ class RenditionSnapshot(WorkspaceCase):
         self.assertEqual(found["stale_paths"], [{"path": self.path, "reason": "superseded"}])
         self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
 
+    def test_required_context_from_a_changed_document_is_not_served_as_current(self):
+        agents = self.root / "documents/AGENTS.md"
+        agents.write_text(agents.read_text() + "\nEdited after publication.\n")
+        result = json.loads(self.cli("get", self.path)[1])
+        self.assertEqual((result["status"], result["stale_context_path"]), ("stale", "documents/AGENTS.md"))
+        self.assertNotIn("pieces", result)
+
+    def test_outline_of_a_stale_document_is_text_free_stale(self):
+        agents = self.root / "documents/AGENTS.md"
+        agents.write_text(agents.read_text() + "\nEdited after publication.\n")
+        self.assertEqual(json.loads(self.cli("outline", "documents/AGENTS.md")[1])["status"], "stale")
+        self.assertNotIn("sections", json.loads(self.cli("outline", "documents/AGENTS.md")[1]))
+        self.assertNotIn("status", json.loads(self.cli("outline", "documents/README.md")[1]))
+
+    def test_a_contradicted_registration_makes_that_rendition_stale_alone(self):
+        child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                     if r["data"].get("role") == "generated-rendition")
+        child["data"]["coverage"] = "deferred"
+        catalog.submit(self.root, [child], actor="test-runner", request_id="contradict",
+                       expected_state=catalog.status(self.root)["state_token"], reason="Contradiction")
+        self.assertEqual(json.loads(self.cli("get", self.path)[1])["reason"], "registration-changed")
+        self.assertNotIn("status", json.loads(self.cli("get", "documents/AGENTS.md")[1]))
+
     def test_an_unchanged_rendition_stays_current_after_unrelated_catalog_writes(self):
         catalog.submit(self.root, [{"id": "S9", "kind": "source",
                                     "data": {"category": "artifact", "provenance": []}}],

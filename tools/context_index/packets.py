@@ -261,6 +261,12 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
     else:
         pieces, page, excerpts = _page(connection, config, whole or [requested], docs, rendition_metadata,
                                        root, offset, max_chars)
+    changed = stale_documents(connection)
+    for piece in pieces:
+        if piece["path"] in changed and piece["path"] != selected["path"]:
+            # Required context from a document changed since publication is not served as current.
+            return validity.stamp({**changed_packet(connection, requested, selected, changed[piece["path"]], root),
+                                   "stale_context_path": piece["path"]})
     required = sum(len(piece["text"]) for piece in pieces)
     links = _outbound_links(connection, pieces, docs, rendition_metadata)
     if required > max_chars:
@@ -316,6 +322,10 @@ def outline(connection, locator, *, root=None):
     unresolved = _unresolved(connection, requested, None, root, command="outline")
     if unresolved is not None:
         return unresolved
+    if requested.partition("#")[0] in stale_documents(connection):
+        row = get_section(connection, requested, root)
+        return changed_packet(connection, requested, row, stale_documents(connection)[row["path"]], root,
+                              command="outline")
     docs, rendition_metadata = _documents(connection)
     if requested in rendition_metadata:
         # A rendition has no document-level section: list its heading spans.
