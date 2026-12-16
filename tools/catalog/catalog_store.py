@@ -169,7 +169,7 @@ def _binding(connection, *, hash_bytes=True):
     With ``hash_bytes`` false a file that only its bytes could bind gives None, never a hash.
 
     The file is bound by its identity (device, inode, size, mtime, ctime, SQLite change counter;
-    docs/design/current-state.md, "What a catalog write validates") when it is a plain rollback-journal file; otherwise by the SHA-256 of its exact
+    docs/design/current-state/catalog-validation-writers-and-cost.md, "What a catalog write validates") when it is a plain rollback-journal file; otherwise by the SHA-256 of its exact
     bytes. Either way it is taken once this connection holds the read snapshot, so no commit can
     land between the check and the validation it vouches for.
     """
