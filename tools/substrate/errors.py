@@ -14,6 +14,9 @@ UNKNOWN_VERSION = "unknown-version"
 UNKNOWN_DOCUMENT = "unknown-document"
 CURSOR_EXPIRED = "cursor-expired"
 INVALID_PROVENANCE = "invalid-provenance"
+BINDING_REFUSED = "binding-refused"
+UNKNOWN_BINDING = "unknown-binding"
+AMBIGUOUS_BINDING = "ambiguous-binding"
 
 
 class SubstrateFailure(Exception):

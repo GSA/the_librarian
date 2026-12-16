@@ -42,6 +42,7 @@ TOOLKIT_FILES = frozenset({
     "tools/review_events/event_history.py",
     "tools/review_events/event_reader.py",
     "tools/review_events/event_store.py", "tools/review_events/review_events.py",
+    "tools/review_events/sqlite_store.py",
     "tools/review_events/review-event-v1.schema.json",
     "tools/catalog/__init__.py", "tools/catalog/catalog_store.py",
     "tools/catalog/contracts.py", "tools/catalog/storage.py", "tools/catalog/backups.py",

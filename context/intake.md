@@ -230,7 +230,8 @@ Librarian opens no network connection and never writes the batch.
 - A receipt's `correction_of` makes a `version-of` chain; a newer revision that qualifies retires the older
   selection in the same publication. Replaying or overlapping a window changes nothing.
 - A `partial` scan is published as low confidence `partial-scan`, never dropped.
-- Acknowledge only after the report shows no failure: its `acknowledge` field gives the exact
+- Acknowledge only after the report shows no failure and nothing unsettled
+  ([settlement rules](evidence-batch-settlement.md)): its `acknowledge` field gives the exact
   `collector changes ack --profile P --consumer C --seq N` values. A crash before that re-reads the same
   window and loses no event.
 

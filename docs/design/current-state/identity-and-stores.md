@@ -31,7 +31,7 @@
   `verified_snapshot` and `restore`; an edit of only the live store's hash does
   not invalidate earlier snapshots (not tested as a recovery path). `init`
   never overwrites, so the tested way forward is an empty re-initialization
-  beside the refused store.
+  beside the refused store. A catalog with only part of the identity map is refused the same way.
   `tests/test_authority_store_upgrade_paths.py` builds populated catalog and
   review-event stores in temporary release copies, bumps `user_version` or
   changes the contract marker (catalog `contract_version`, review-event
@@ -64,7 +64,9 @@
 - **Upgrade behavior.** Code never migrates an authority store implicitly: a
   store whose application id, `user_version`, `contract_version` or
   `contract_hash` differs from the installed contract refuses with an
-  explicit-migration message. The derived index is assumed to need a rebuild
+  explicit-migration message. The one exception is the catalog's substrate identity map, which an older catalog
+  gains on the first bind and which verifies unchanged until then ([substrate identity map](../substrate-identity-map.md)).
+  The derived index is assumed to need a rebuild
   after any code change, because its fingerprint covers the reader modules
   (`context_index.py`, `packets.py`, `renditions.py`, `qualification.py`,
   `compact_records.py`) and policy module bytes (`context_index.engine_fingerprint`,

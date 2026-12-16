@@ -17,16 +17,14 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
 import uuid
 
-from tools import backups as snapshots, durable
-from tools.durable import fsync_directory
-from tools.review_events import event_store as store, review_events as contract
+from tools import backups as snapshots
+from tools.review_events import event_store as store, review_events as contract, sqlite_store
 from tools.review_events.event_history import (
     canonical, fingerprint, require, validate_actor, validate_request,
 )
@@ -95,11 +93,6 @@ def _text(value, name, nullable=False, limit=None):
     limit = limit or LIMITS[name]
     require(isinstance(value, str) and value.strip() and CONTROL.search(value) is None and len(value) <= limit,
             f"{name} must be nonempty text of at most {limit} characters without control characters")
-
-
-def _exact(value, fields, name):
-    require(isinstance(value, dict) and set(value) == set(fields),
-            f"{name} must contain exactly: {', '.join(fields)}")
 
 
 def check_citation(citation):
@@ -266,15 +259,6 @@ class Snapshot:
 
 # ---------------------------------------------------------------------------------------------- storage
 
-def locations(root, *, allow_missing=False):
-    review_home = store.locations(root, allow_missing=allow_missing)[0]
-    home = contract.safe_path(review_home / "learnings")
-    return home, home / DB_NAME, home / "backups"
-
-
-def schema_sql():
-    return f"PRAGMA application_id={APPLICATION_ID};\nPRAGMA user_version={SCHEMA};\n{DDL}"
-
 
 def contract_hash():
     return fingerprint({"contract": CONTRACT, "ddl": DDL, "kinds": KINDS, "bases": BASES,
@@ -340,30 +324,13 @@ def inspect(connection):
     return state, records
 
 
-def initialize(root):
-    home, db, backups = locations(root)
-    with store.writer_lock(home):
-        require(not db.exists(), "Store already exists; init never overwrites history")
-        temporary = home / ("init-" + uuid.uuid4().hex + ".partial")
-        store.reserve(temporary)
-        try:
-            with closing(sqlite3.connect(temporary, isolation_level=None)) as connection:
-                connection.execute("PRAGMA journal_mode=DELETE")
-                connection.execute("PRAGMA synchronous=FULL")
-                connection.executescript(schema_sql())
-                metadata = {"store_id": str(uuid.uuid4()), "created_at": store.now(),
-                            "contract_hash": contract_hash(), "authority": AUTHORITY}
-                connection.executemany("INSERT INTO metadata VALUES (?,?)", metadata.items())
-                connection.row_factory = sqlite3.Row
-                state = inspect(connection)[0]
-                initial = snapshot(connection, backups, "init")
-            store.seal(temporary)
-            os.replace(temporary, db)
-            fsync_directory(home)
-            return {"command": "init", **state, "backup": initial}
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+STORE = sqlite_store.SqliteStore(
+    directory="learnings", db_name=DB_NAME, application_id=APPLICATION_ID, schema=SCHEMA, ddl=DDL,
+    authority=AUTHORITY, label="Agent-learning", contract_hash=contract_hash, inspect=inspect)
+locations, schema_sql, initialize = STORE.locations, STORE.schema_sql, STORE.initialize
+snapshot, verified_snapshot, backup = STORE.snapshot, STORE.verified_snapshot, STORE.backup
+backup_inventory, prune, restore = STORE.backup_inventory, STORE.prune, STORE.restore
+_registered, _exact = sqlite_store.registered, sqlite_store.exact
 
 
 def read(root):
@@ -401,14 +368,6 @@ def draft(value):
     result["tags"] = value.get("tags") or []
     require(isinstance(result["tags"], list), "tags must be a list")
     return result
-
-
-def _registered(root, receipt_id):
-    from tools.catalog import catalog_store as catalog
-    try:
-        catalog.receipt_metadata(root, [receipt_id])
-    except catalog.CatalogError as error:
-        raise contract.ReviewError(f"Cited receipt {receipt_id} is not in the catalog: {error}") from error
 
 
 def _records(root, drafts, actor, ids):
@@ -500,100 +459,6 @@ def append(root, drafts, actor, request_id, expected_state=None):
         state = inspect(connection)[0]
         return {"command": "append", "idempotent": False, **state, "entry_ids": [entry_id(r) for r in incoming],
                 "backup": taken, "retention": retention}
-
-
-def snapshot(connection, backups, reason):
-    state = inspect(connection)[0]
-    store.private_directory(backups)
-    name = f"{state['store_id']}-r{state['revision']:08d}-{reason}-{uuid.uuid4().hex}"
-    final, temporary, receipt = (backups / (name + suffix) for suffix in (".sqlite3", ".partial", ".json"))
-    store.reserve(temporary)
-    try:
-        with closing(sqlite3.connect(temporary)) as target:
-            connection.backup(target)
-        with closing(store.connect(temporary)) as target:
-            require(inspect(target)[0] == state, "Backup does not match committed store")
-        store.seal(temporary)
-        record = {"backup_version": 1, "created_at": snapshots.utcnow().isoformat(), "reason": reason,
-                  "database": final.name, "sha256": store.file_hash(temporary),
-                  "bytes": temporary.stat().st_size, "state": state}
-        os.replace(temporary, final)
-        fsync_directory(backups)
-        durable.write_new_private(receipt, (canonical(record) + "\n").encode("utf-8"))
-        fsync_directory(backups)
-        return {"snapshot": str(final), "receipt": str(receipt), "revision": state["revision"]}
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-
-
-def verified_snapshot(path):
-    path = store.private_file(path)
-    require(path.suffix == ".sqlite3", "Snapshot must be a SQLite file")
-    record, _ = contract.read_json(store.private_file(path.with_suffix(".json")))
-    require(isinstance(record, dict) and set(record) == snapshots.RECEIPT_FIELDS
-            and record["backup_version"] == 1 and record["database"] == path.name, "Invalid backup receipt")
-    contract.timestamp(record["created_at"])
-    require(path.stat().st_size == record["bytes"] and store.file_hash(path) == record["sha256"],
-            "Snapshot bytes differ from backup receipt")
-    with closing(store.connect(path)) as connection:
-        require(inspect(connection)[0] == record["state"], "Snapshot state differs from receipt")
-    return record["state"]
-
-
-def backup(root):
-    home, db, backups = locations(root)
-    with store.writer_lock(home), closing(store.connect(db)) as connection:
-        return {"command": "backup", **snapshot(connection, backups, "manual")}
-
-
-def backup_inventory(root):
-    return snapshots.inventory(locations(root)[2])
-
-
-def prune(root, *, apply=False):
-    """Operator prune: newest verified snapshot per UTC day inside the window; dry run by default."""
-    home, db, backups = locations(root)
-    require(db.exists(), "Agent-learning store is missing; run init first")
-    with store.writer_lock(home), closing(store.connect(db)) as connection:
-        store_id = inspect(connection)[0]["store_id"]
-        return snapshots.prune(backups, store_id=store_id, verify=verified_snapshot,
-                               errors=(contract.ReviewError,), days=contract.policy.backup_retention_days(root),
-                               apply=apply, thin=True)
-
-
-def restore(root, source, expected_state=None):
-    """Replace the store with a verified snapshot of the same lineage (a pre-restore backup is kept)."""
-    source = store.private_file(source)
-    source_state = verified_snapshot(source)
-    home, db, backups = locations(root)
-    require(source != db, "Restore source cannot be the live store")
-    with store.writer_lock(home):
-        safety = None
-        if db.exists():
-            with closing(store.connect(db)) as connection:
-                state = inspect(connection)[0]
-                require(expected_state == state["state_token"], "Replacing a store requires its current --expected-state")
-                require(source_state["store_id"] == state["store_id"], "Cannot replace a different store lineage")
-                safety = snapshot(connection, backups, "pre-restore")
-        else:
-            require(expected_state is None, "Absent store must not have replacement expectations")
-        temporary = home / ("restore-" + uuid.uuid4().hex + ".partial")
-        store.reserve(temporary)
-        try:
-            with closing(store.connect(source)) as original, closing(sqlite3.connect(temporary)) as target:
-                original.backup(target)
-            with closing(store.connect(temporary)) as restored:
-                require(inspect(restored)[0] == source_state, "Restored state differs from snapshot")
-            store.seal(temporary)
-            for suffix in ("-wal", "-shm", "-journal"):
-                require(not Path(str(db) + suffix).exists(), "SQLite sidecar present; stop and recover explicitly")
-            os.replace(temporary, db)
-            fsync_directory(home)
-            return {"command": "restore", **source_state, "safety_backup": safety}
-        finally:
-            if temporary.exists():
-                temporary.unlink()
 
 
 def status(root):
