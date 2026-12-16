@@ -3,11 +3,10 @@ lineage and load preflight. All data is synthetic."""
 import contextlib
 import io
 import json
-from pathlib import Path
 import unittest.mock
 
 from tests import evidence_fixtures as fx
-from tests.test_intake_evidence import INDEX, MANIFEST, EvidenceCase, all_kinds
+from tests.test_intake_evidence import MANIFEST, EvidenceCase, all_kinds
 from tools.catalog import catalog_store as catalog
 from tools.intake import cohort, evidence, model_review, omissions, store
 from tools.intake.contracts import IntakeError
