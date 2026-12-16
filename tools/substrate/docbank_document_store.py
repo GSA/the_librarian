@@ -84,30 +84,39 @@ class DocbankDocumentStore:
         node = self._node_of(supersedes) if supersedes is not None else self._find(origin_key)
         header = {"X-Docbank-Blob-Hash": sha, "X-Docbank-Blob-Size": str(len(content)),
                   "X-Docbank-Provenance": json.dumps(fact, sort_keys=True)}
-        if node is None:
+        version = None
+        if node is not None and supersedes is not None:
+            chain = self._versions(node)
+            later = chain[[v.version_id for v in chain].index(supersedes) + 1:]
+            if later:  # the version already has a successor: only an exact retry of it is allowed
+                if later[0].sha256 != sha or not self._holds(later[0], fact):
+                    raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The version already has a successor")
+                version = later[0]
+        if version is None and node is None:
             headers, body = _multipart("document" + ext, content)
             reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
                                      query={"parent_path": node_dir(self.vault_root, origin_key),
                                             "name": "document" + ext}, body=body).json()
-            node_id, version_id = reply["node"]["id"], reply["node"]["current_version_id"]
-        else:
+            version = self._version(reply["node"]["id"], reply["node"]["current_version_id"])
+        elif version is None:
             current = self._node(node)
-            if current["blob_hash"] == sha:  # the head already holds these bytes: converge, never add a copy
-                headers, body = _multipart(current["name"], content)
-                reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
-                                         query={"parent_id": current["parent_id"], "name": current["name"]},
-                                         body=body).json()
-                node_id, version_id = reply["node"]["id"], reply["node"]["current_version_id"]
-            else:
+            head = self._version(node, current["current_version_id"])
+            if head.sha256 == sha and self._holds(head, fact):  # a retry of the same receipt converges
+                version = head
+            else:  # a new upstream version, or the same bytes under another receipt: its own version
                 reply = self._replace(current, header, content)
-                node_id, version_id = reply["node"]["id"], reply["version"]["id"]
-        version = self._version(node_id, version_id)
+                version = self._version(reply["node"]["id"], reply["version"]["id"])
         if version.sha256 != sha:
             raise DocumentStoreFailure(INTEGRITY_MISMATCH, "docbank holds other bytes than were sent")
         if artifact is not None:
             identity_map.bind(self.root, self, artifact, version, upstream_key=provenance.get("upstream_key"),
                               collector_receipt_id=provenance.get("collector_receipt_id"))
         return version
+
+    def _holds(self, version, fact):
+        """True when docbank recorded ``fact``'s receipt against exactly ``version``."""
+        return any(item["content_version_id"] == version.version_id and item["active"] for item in
+                   self.receipt_versions(fact["source_kind"], fact["source_description"]))
 
     def versions(self, document_id):
         if not isinstance(document_id, str) or not document_id.isdigit():
@@ -122,9 +131,8 @@ class DocbankDocumentStore:
         response = self.client.send("GET", f"/api/v1/versions/{version_id}/content")
         if response.status == 404:
             raise DocumentStoreFailure(UNKNOWN_VERSION)
-        if response.status >= 500:  # a blob docbank cannot read back is an integrity failure, not an outage
-            if self.verify_integrity(version_id) is False:
-                raise DocumentStoreFailure(INTEGRITY_MISMATCH, "docbank cannot read the retained bytes")
+        if response.status == 500:  # a known version whose blob docbank cannot read back: not an outage
+            raise DocumentStoreFailure(INTEGRITY_MISMATCH, "docbank cannot read the retained bytes")
         if response.status != 200:
             raise docbank_client.refusal(response)
         sha = hashlib.sha256(response.body).hexdigest()
@@ -372,7 +380,7 @@ class DocbankDocumentStore:
                 raise failure
 
     def _changed(self, event):
-        """The version IDs one change event touches: a file's head, and for a new version the one it follows."""
+        """The version IDs one change event touches: a new file's first version, or every version of a node that gained one."""
         if event["kind"] not in ("created", "version_added"):
             return []
         response = self.client.send("GET", f"/api/v1/nodes/{event['node_id']}")
@@ -386,4 +394,4 @@ class DocbankDocumentStore:
         chain = self._versions(node["id"])
         if event["kind"] == "created":
             return [chain[0].version_id]
-        return [v.version_id for v in chain[-2:]]
+        return [v.version_id for v in chain]  # the event names no version: report the whole chain, losing none

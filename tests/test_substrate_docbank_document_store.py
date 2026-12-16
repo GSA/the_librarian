@@ -114,6 +114,40 @@ class DocbankSpecifics(DaemonCase):
         self.assertEqual(self.put("receipt:D1", ONE), first)
         self.assertEqual(len(self.store.versions(first.document_id)), 1)
 
+    def test_the_same_bytes_under_a_new_receipt_are_their_own_version_and_a_retry_converges(self):
+        first = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT)
+        again = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id="rcpt-" + "cd34" * 6)
+        self.assertEqual(again.document_id, first.document_id)
+        self.assertNotEqual(again.version_id, first.version_id)
+        self.assertEqual(self.put("collector:" + UPSTREAM, ONE, collector_receipt_id="rcpt-" + "cd34" * 6), again)
+        self.assertEqual(len(self.store.versions(first.document_id)), 2)
+
+    def test_a_second_successor_of_one_version_is_refused_and_a_retry_of_the_first_is_not(self):
+        first = self.put("receipt:D1", ONE)
+        second = self.put("receipt:D1", TWO, supersedes=first.version_id)
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.put("receipt:D1", b"synthetic doc three\n", supersedes=first.version_id)
+        self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertEqual(self.put("receipt:D1", TWO, supersedes=first.version_id), second)
+        self.assertEqual(len(self.store.versions(first.document_id)), 2)
+
+    def test_a_missing_blob_of_an_older_version_is_an_integrity_failure_not_a_crash(self):
+        first = self.put("receipt:D1", ONE)
+        self.put("receipt:D1", TWO)
+        self.daemon_.blob(first.sha256).unlink()
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.read(first.version_id)
+        self.assertEqual(raised.exception.code, "integrity-mismatch")
+        self.assertIs(self.store.verify_integrity(first.version_id), False)
+
+    def test_the_feed_loses_no_version_when_a_node_gained_several_before_it_was_read(self):
+        versions = [self.put("receipt:D1", f"synthetic revision {n}\n".encode()) for n in range(4)]
+        seen = self.store.changes(None).changes
+        self.assertEqual(set(seen), {v.version_id for v in versions})
+        page = self.store.changes(None, limit=1)
+        rest = self.store.changes(page.cursor)
+        self.assertEqual(set(page.changes) | set(rest.changes), {v.version_id for v in versions})
+
     def test_a_digest_mismatch_sends_nothing(self):
         with self.assertRaises(DocumentStoreFailure) as raised:
             self.store.put(ONE, expected_sha256=sha(TWO), provenance={"origin_key": "receipt:D1"})
@@ -228,6 +262,14 @@ class IdentityMapTests(InstanceCase):
             identity_map.read_verified(self.root, self.store, version.version_id)
         report = integrity.audit(self.root, stores=[self.store])
         self.assertFalse(report["clean"])
+
+    def test_an_unchanged_item_re_collected_under_a_new_receipt_binds_a_second_artifact(self):
+        first = self.submit("sub-1", ONE)
+        second = self.submit("sub-2", ONE)
+        a = self.put(first, ONE, upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT)
+        b = self.put(second, ONE, upstream_key=UPSTREAM, collector_receipt_id="rcpt-" + "cd34" * 6)
+        self.assertEqual(a.document_id, b.document_id)
+        self.assertEqual(len(identity_map.bindings(self.root, backend_kind="docbank")), 2)
 
     def test_catalog_supersession_reaches_the_bank_when_both_originals_are_bound(self):
         old = self.submit("sub-1", ONE)
