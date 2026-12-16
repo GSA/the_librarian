@@ -51,7 +51,7 @@ python3 -m venv .venv
 
 When changing SQLite storage definitions, regenerate schema snapshots with
 `.venv/bin/python -m tools.schemas.export_schemas`. When changing behavior,
-update [docs/design/current-state.md](docs/design/current-state.md) in the same
+update the matching topic file under [docs/design/current-state/](docs/design/current-state.md) in the same
 pull request.
 
 ## Review locally with roborev
