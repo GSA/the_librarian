@@ -48,6 +48,113 @@ class UploadCase(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
 
 
+RECEIPT = "rcpt-" + "ab12" * 6
+UPSTREAM_KEY = "0f" * 12
+
+
+def collector_value(sid="col-1", **extra):
+    """A drop descriptor as the Collector (the_collector#71j2) writes it: optional receipt identity at the root
+    and ``upstream_id`` / ``instance`` in the origin. Synthetic values only."""
+    base = {"collector_receipt_id": RECEIPT, "upstream_key": UPSTREAM_KEY, **extra}
+    described = dict(value(sid, origin_system="example-wiki", origin_locator="pages/1", origin_version="3"), **base)
+    described["origin"] = {**described["origin"], "upstream_id": "1", "instance": "wiki.example.test"}
+    return described
+
+
+class CollectorIdentityTests(UploadCase):
+    def test_a_collector_descriptor_is_accepted_and_keeps_its_receipt_identity(self):
+        checked = upload.validate_descriptor(collector_value())
+        self.assertEqual((checked["collector_receipt_id"], checked["upstream_key"]), (RECEIPT, UPSTREAM_KEY))
+        self.assertEqual((checked["origin"]["upstream_id"], checked["origin"]["instance"]), ("1", "wiki.example.test"))
+        ack = upload.submit(self.root, self.file(), collector_value())
+        self.assertEqual(ack["receipt"]["state"], "committed")
+        self.assertEqual(upload.receipt_identity(checked),
+                         {"collector_receipt_id": RECEIPT, "upstream_key": UPSTREAM_KEY,
+                          "upstream_id": "1", "instance": "wiki.example.test"})
+
+    def test_a_legacy_descriptor_has_no_collector_identity(self):
+        self.assertEqual(upload.receipt_identity(upload.validate_descriptor(value())),
+                         {"collector_receipt_id": None, "upstream_key": None, "upstream_id": None, "instance": None})
+
+    def test_the_sidecar_is_the_same_with_or_without_the_collector_fields(self):
+        plain = value("col-1", origin_system="example-wiki", origin_locator="pages/1", origin_version="3")
+        first = upload.submit(self.root, self.file(), plain)
+        sidecar = (self.root / first["original"]["path"]).with_name(upload.SIDECAR)
+        before = sidecar.read_bytes()
+        self.assertNotIn(b"rcpt-", before)
+        self.assertNotIn(b"upstream", before)
+        self.assertEqual(first["origin"], {"kind": "declared-remote", "system": "example-wiki",
+                                           "locator": "pages/1", "version": "3"})
+        catalog_revision = catalog.status(self.root)["revision"]
+        again = upload.submit(self.root, self.file(), collector_value())
+        self.assertTrue(again["existing"])
+        self.assertEqual({**again, "existing": False}, first)
+        self.assertEqual(sidecar.read_bytes(), before)
+        self.assertEqual(catalog.status(self.root)["revision"], catalog_revision)
+
+    def test_restaging_an_ingested_submission_with_the_new_fields_in_a_chunk_does_not_conflict(self):
+        plain = value("col-1", origin_system="example-wiki", origin_locator="pages/1", origin_version="3")
+        upload.submit(self.root, self.file(), plain)
+        [outcome] = upload.stage_submissions(self.root, [(self.file(), collector_value())])
+        self.assertEqual(outcome, ("upload-col-1", True))
+
+    def test_other_changes_still_conflict_when_the_new_fields_are_present(self):
+        upload.submit(self.root, self.file(), collector_value())
+        self.assertCode("submission_conflict", upload.submit, self.root, self.file(raw=b"Changed.\n"), collector_value())
+        changed = collector_value()
+        changed["origin"]["version"] = "4"
+        self.assertCode("submission_conflict", upload.submit, self.root, self.file(), changed)
+
+    def test_a_drop_with_collector_fields_submits_and_resubmits(self):
+        drop = self.outside / "drop"
+        drop.mkdir()
+        (drop / upload.DROP_MARKER).write_text("")
+        (drop / "a.txt").write_bytes(TEXT)
+        (drop / ("a.txt" + upload.DESCRIPTOR_SUFFIX)).write_text(json.dumps(collector_value(name="a.txt")))
+        self.assertEqual(upload.drop_scan(drop)["entries"][0]["state"], "ready")
+        self.assertEqual(upload.drop_submit(self.root, drop)["submitted"], 1)
+        self.assertTrue(upload.drop_submit(self.root, drop)["entries"][0]["acknowledgment"]["existing"])
+
+    def test_null_fields_are_accepted_for_an_operator_supplied_origin_and_values_are_refused(self):
+        plain = value()
+        nulls = {**plain, "collector_receipt_id": None, "upstream_key": None,
+                 "origin": {**plain["origin"], "upstream_id": None, "instance": None}}
+        self.assertEqual(upload.receipt_identity(upload.validate_descriptor(nulls)),
+                         upload.receipt_identity(upload.validate_descriptor(plain)))
+        for field, bad in (("collector_receipt_id", RECEIPT), ("upstream_key", UPSTREAM_KEY)):
+            with self.subTest(field=field):
+                self.assertCode("invalid_origin", upload.validate_descriptor, {**nulls, field: bad})
+        self.assertCode("invalid_origin", upload.validate_descriptor,
+                        {**nulls, "origin": {**nulls["origin"], "upstream_id": "1"}})
+
+    def test_malformed_collector_fields_are_refused_and_unknown_keys_still_are(self):
+        good = collector_value()
+        bad = {"collector_receipt_id": ["rcpt-1", "RCPT-" + "ab12" * 6, "rcpt-" + "AB12" * 6, 7, ""],
+               "upstream_key": ["0f" * 11, "0F" * 12, "z" * 24, 7, ""]}
+        for field, values in bad.items():
+            for item in values:
+                with self.subTest(field=field, value=item):
+                    self.assertCode("invalid_descriptor", upload.validate_descriptor, {**good, field: item})
+        for field in ("upstream_id", "instance"):
+            for item in ("", 7, "x" * 2001, "a\nb"):
+                with self.subTest(field=field, value=item):
+                    self.assertCode("invalid_origin", upload.validate_descriptor,
+                                    {**good, "origin": {**good["origin"], field: item}})
+        self.assertCode("invalid_request", upload.validate_descriptor, {**good, "surprise": 1})
+        self.assertCode("invalid_request", upload.validate_descriptor,
+                        {**good, "origin": {**good["origin"], "surprise": 1}})
+
+    def test_the_collector_fields_are_each_optional_and_apply_to_local_path_origins(self):
+        only_key = {k: v for k, v in collector_value().items() if k != "collector_receipt_id"}
+        self.assertIsNone(upload.receipt_identity(upload.validate_descriptor(only_key))["collector_receipt_id"])
+        local = value("col-2", name="b.txt", origin_kind="local-path", origin_system="example-inbox",
+                      origin_locator="a/b.txt")
+        local = {**local, "collector_receipt_id": RECEIPT, "upstream_key": UPSTREAM_KEY,
+                 "origin": {**local["origin"], "upstream_id": "a/b.txt", "instance": None}}
+        self.assertEqual(upload.receipt_identity(upload.validate_descriptor(local))["upstream_id"], "a/b.txt")
+        self.assertEqual(upload.submit(self.root, self.file("b.txt"), local)["receipt"]["state"], "committed")
+
+
 class SubmitTests(UploadCase):
     def test_submission_stages_registers_and_reports_receipt_separately(self):
         ack = upload.submit(self.root, self.file(), value())

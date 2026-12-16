@@ -70,6 +70,53 @@ REFS_FROM_VERSIONS = ("INSERT OR IGNORE INTO refs SELECT j.value,v.revision,v.or
                       "json_each(v.payload,'$.data.source_ids') j WHERE json_extract(v.payload,'$.kind')='receipt'")
 
 
+# Substrate identity map (Kata 0ga7). The Librarian keeps sole authority over receipt, source, artifact and
+# rendition identity and the SHA-256 pins; this table binds each retained original or rendition to a backend
+# handle (``local``, ``docbank``) that is only a storage attribute. It lives in the catalog database, so it
+# shares the catalog's transactions, snapshots and backups, but it is not part of the immutable revision
+# history: rebinding after a backend re-seed changes backend ids and nothing else. A catalog either has none
+# of it (``absent``, as every catalog before this) or all of it exactly as written here;
+# ``catalog_store.commit_identity_map`` creates it on first use.
+_HEX64 = "length({c})=64 AND {c} NOT GLOB '*[^0-9a-f]*'"
+BACKEND_KINDS = ("local", "docbank")
+_FIXED_COLUMNS = ("receipt_id", "artifact_id", "source_id", "rendition_path", "source_sha256", "rendition_sha256",
+                  "collector_receipt_id", "origin_key", "backend_kind", "backend_blob_sha256")
+IDENTITY_OBJECTS = {
+    "substrate_identity_map": ("table", f"""CREATE TABLE substrate_identity_map(
+ receipt_id TEXT NOT NULL, artifact_id TEXT NOT NULL, source_id TEXT NOT NULL, rendition_path TEXT,
+ source_sha256 TEXT NOT NULL CHECK({_HEX64.format(c="source_sha256")}),
+ rendition_sha256 TEXT CHECK(rendition_sha256 IS NULL OR ({_HEX64.format(c="rendition_sha256")})),
+ collector_receipt_id TEXT, origin_key TEXT NOT NULL,
+ backend_kind TEXT NOT NULL CHECK(backend_kind IN ({",".join(repr(kind) for kind in BACKEND_KINDS)})),
+ backend_document_id TEXT NOT NULL, backend_version_id TEXT NOT NULL,
+ backend_blob_sha256 TEXT NOT NULL CHECK({_HEX64.format(c="backend_blob_sha256")}),
+ bound_at_revision INTEGER NOT NULL REFERENCES revisions(revision), bound_at TEXT NOT NULL,
+ CHECK((rendition_path IS NULL)=(rendition_sha256 IS NULL)),
+ CHECK(backend_blob_sha256=COALESCE(rendition_sha256,source_sha256)))"""),
+    "substrate_identity_backend_version": (
+        "index", "CREATE UNIQUE INDEX substrate_identity_backend_version "
+                 "ON substrate_identity_map(backend_kind,backend_version_id)"),
+    "substrate_identity_receipt_artifact": (
+        "index", "CREATE UNIQUE INDEX substrate_identity_receipt_artifact "
+                 "ON substrate_identity_map(receipt_id,backend_kind,artifact_id)"),
+    "substrate_identity_rendition": (
+        "index", "CREATE UNIQUE INDEX substrate_identity_rendition "
+                 "ON substrate_identity_map(rendition_path,backend_kind) WHERE rendition_path IS NOT NULL"),
+    "substrate_identity_join": (
+        "index", "CREATE INDEX substrate_identity_join ON substrate_identity_map(source_sha256,origin_key)"),
+    "substrate_identity_collector": (
+        "index", "CREATE INDEX substrate_identity_collector ON substrate_identity_map(collector_receipt_id) "
+                 "WHERE collector_receipt_id IS NOT NULL"),
+    "substrate_identity_fixed": (
+        "trigger", "CREATE TRIGGER substrate_identity_fixed BEFORE UPDATE ON substrate_identity_map WHEN "
+                   + " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in _FIXED_COLUMNS)
+                   + " BEGIN SELECT RAISE(ABORT,'identity map keys are immutable'); END"),
+    "substrate_identity_kept": (
+        "trigger", "CREATE TRIGGER substrate_identity_kept BEFORE DELETE ON substrate_identity_map "
+                   "BEGIN SELECT RAISE(ABORT,'identity map bindings are never deleted'); END"),
+}
+IDENTITY_REFUSAL = "Substrate identity map structures are incomplete or differ from the contract"
+
 
 def safe_path(path, *, probe=False):
     """``path`` made absolute and checked for traversal and symlinks. Inside an ingest validation scope
@@ -281,8 +328,9 @@ def schema_sql():
         for action in ("update", "delete")
     )
     lookup = "\n".join(sql + ";" for _, sql in LOOKUP_OBJECTS.values())
+    identity = "\n".join(sql + ";" for _, sql in IDENTITY_OBJECTS.values())
     return (f"PRAGMA application_id={APPLICATION_ID};\nPRAGMA user_version={VERSION};\n{SQL}\n{triggers}\n"
-            f"{lookup}\n")
+            f"{lookup}\n{identity}\n")
 
 
 LOOKUP_REFUSAL = ("Catalog lookup structures are incomplete or differ from the revision history; "
@@ -312,6 +360,21 @@ def create_lookup(connection):
             connection.execute(sql)
     connection.execute(REFS_FROM_VERSIONS)
     connection.execute(LOOKUP_OBJECTS["versions_lookup_refs"][1])
+
+
+def identity_shape(connection):
+    """``absent`` (a catalog from before the map), ``present`` (all of it, exactly as written) or ``partial``."""
+    names = list(IDENTITY_OBJECTS)
+    found = {row[0]: (row[1], row[2]) for row in connection.execute(
+        f"SELECT name,type,sql FROM sqlite_master WHERE name IN ({','.join('?' * len(names))})", names)}
+    if not found:
+        return "absent"
+    return "present" if found == {name: IDENTITY_OBJECTS[name] for name in names} else "partial"
+
+
+def create_identity_map(connection):
+    for _, sql in IDENTITY_OBJECTS.values():
+        connection.execute(sql)
 
 
 def pairs(items):
@@ -405,6 +468,7 @@ def _check_store(connection):
             require(row is not None and row[0] == trigger_sql(table, action), "Immutable trigger changed")
     shape = lookup_shape(connection)
     require(shape != "partial", LOOKUP_REFUSAL)
+    require(identity_shape(connection) != "partial", IDENTITY_REFUSAL)
     require({row[0] for row in connection.execute("SELECT DISTINCT revision FROM versions")}
             == {row[0] for row in connection.execute("SELECT revision FROM revisions")},
             "Invalid revision membership")

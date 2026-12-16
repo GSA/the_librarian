@@ -121,10 +121,12 @@ def _chunk(bounds):
             if mismatch is not None]
 
 
-def audit(root, *, workers=WORKERS, limit=1000):
+def audit(root, *, workers=WORKERS, limit=1000, stores=()):
     """Re-hash every retained file the catalog pins; the report lists each mismatch (at most ``limit``).
 
-    ``checked`` counts files hashed, ``mismatches`` all found, ``listed`` those in ``items``.
+    ``checked`` counts files hashed, ``mismatches`` all found, ``listed`` those in ``items``. Each of
+    ``stores`` (a ``DocumentStore`` bound through the substrate identity map) also has every bound blob hashed
+    against the catalog pin, and its mismatches are reported the same way.
     """
     root = no_symlinks(Path(root))
     with pins.snapshot(root, write=False) as snapshot:
@@ -137,8 +139,15 @@ def audit(root, *, workers=WORKERS, limit=1000):
     if found is None:
         found = [_chunk_sequential(base, rows)]
     mismatches = [mismatch for part in found for mismatch in part]
+    checked = len(rows)
+    if stores:
+        from tools.substrate import identity_map  # lazy: it imports this module
+        for store in stores:
+            listed, _, count = identity_map.audit(root, store, limit=sys.maxsize)
+            mismatches += listed
+            checked += count
     return {"contract": CONTRACT, "root": base, "catalog_state": state["state_token"],
-            "catalog_revision": state["revision"], "checked": len(rows), "mismatches": len(mismatches),
+            "catalog_revision": state["revision"], "checked": checked, "mismatches": len(mismatches),
             "listed": min(len(mismatches), limit), "clean": not mismatches,
             "items": mismatches[:limit],
             "notice": "Read-only: nothing was repaired or rewritten. A mismatch means a retained file "
