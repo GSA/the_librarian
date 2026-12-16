@@ -72,7 +72,7 @@ CREATE TABLE evidence (
     owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
     source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
     attribution TEXT, whole INTEGER NOT NULL DEFAULT 0, open_corrections TEXT NOT NULL DEFAULT '[]',
-    learnings TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
+    learnings TEXT NOT NULL DEFAULT '[]', attributions TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
 CREATE TABLE projected_documents (
     path TEXT PRIMARY KEY, receipt_id TEXT NOT NULL, source_hash TEXT NOT NULL);
 CREATE INDEX ontology_edges_from ON ontology_edges(from_id);
@@ -243,8 +243,20 @@ class Graph:
     def add(self, table, node_id, row, evidence):
         self.rows[table].setdefault(node_id, row)
         for item in (evidence, *evidence.get("also", ())):
-            self.evidence.setdefault(node_id, {}).setdefault(item["locator"], item)
+            self.cite(node_id, item)
         return node_id
+
+    def cite(self, owner, item):
+        """Record ``item`` as evidence of ``owner``. Learnings that assert the same fact at one locator share one
+        evidence row listing every attribution, so revoking one leaves the others' support; text the document
+        itself states at that locator is never replaced by, or counted as, a learning's claim."""
+        held = self.evidence.setdefault(owner, {})
+        current = held.get(item["locator"])
+        asserted = [item["attribution"]] if item.get("attribution") else []
+        if current is None or (current["attributions"] and not asserted):
+            held[item["locator"]] = {**item, "attributions": asserted}
+        elif current["attributions"] and asserted[0] not in current["attributions"]:
+            current["attributions"].append(asserted[0])
 
     def replace(self, table, node_id, row, evidence):
         """Records arrive oldest revision first, so the newest revision of a record replaces the older ones."""
@@ -475,6 +487,11 @@ COLUMNS = {
 }
 
 
+def attributions(item):
+    """The learnings asserting an evidence row, in learning-ID order so a rebuild is identical."""
+    return sorted(item["attributions"], key=lambda found: found["learning_id"])
+
+
 def write(connection, graph):
     for table, columns in COLUMNS.items():
         for key, row in sorted(graph.rows[table].items()):
@@ -486,11 +503,12 @@ def write(connection, graph):
             connection.execute(f"INSERT INTO {table} (id,{','.join(columns)},receipt_id,path,locator,source_hash,"
                                f"confidence,correction_status) VALUES ({marks})", values)
             connection.executemany(
-                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(key, item["locator"], item["receipt_id"], item["path"], item["source_hash"],
                   canonical(item["confidence"]), item["correction_status"],
-                  canonical(item["attribution"]) if item.get("attribution") else None, int(bool(item.get("whole"))),
-                  canonical(item.get("open_corrections", [])), canonical(item.get("learnings", [])))
+                  canonical(attributions(item)[0]) if item["attributions"] else None, int(bool(item.get("whole"))),
+                  canonical(item.get("open_corrections", [])), canonical(item.get("learnings", [])),
+                  canonical(attributions(item)))
                  for item in evidence])
     connection.executemany("INSERT INTO projected_documents VALUES (?,?,?)", graph.documents)
     for key, history in sorted(graph.revisions.items()):
@@ -626,9 +644,9 @@ class Currency:
         now = self.accepted.get(row["locator"], set()) | self.accepted.get(path, set())
         if set(json.loads(row["learnings"])) != now:
             reasons.append("learnings-changed")
-        attributed = json.loads(row["attribution"])["learning_id"] if row["attribution"] else None
-        if attributed is not None and self.disposition.get(attributed) != "accepted":
-            reasons.append("learning-revoked")  # rejected, retracted, superseded or no longer in the store
+        asserted = [a["learning_id"] for a in json.loads(row["attributions"])]
+        if asserted and all(self.disposition.get(learning) != "accepted" for learning in asserted):
+            reasons.append("learning-revoked")  # every learning asserting it was rejected, retracted, superseded or lost
         return reasons
 
     def reasons(self, owner):
@@ -712,7 +730,8 @@ def evidence_of(target, owner):
     return [{"locator": row["locator"], "receipt_id": row["receipt_id"], "source_hash": row["source_hash"],
              "confidence": confidence.codes(json.loads(row["confidence"])),
              "correction_status": row["correction_status"],
-             **({"attribution": json.loads(row["attribution"])} if row["attribution"] else {})}
+             **({"attribution": json.loads(row["attribution"]),
+                 "attributions": json.loads(row["attributions"])} if row["attribution"] else {})}
             for row in target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,))]
 
 

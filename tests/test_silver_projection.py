@@ -638,6 +638,53 @@ class FreshnessTests(SilverCase):
             self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))
             self.assertEqual(shown["rows"][0]["behind"], ["learnings-changed"])
 
+    def second_learning(self):
+        """A second accepted learning that states the same fact at the same cited locator (Kata dj9f, roborev 1640)."""
+        reissue = self.accepted_learning()
+        cite = {"type": "corpus", "locator": reissue["locator"], "receipt_id": None, "ref": None}
+        learnings.append(self.root, [{"kind": "finding", "summary": "Actor: Finance supervisor", "detail": "Second report.",
+                                      "basis": "reported", "scope": "Invoice reissue", "citations": [cite], "tags": [],
+                                      "task_ref": None, "session_ref": None}], "agent", "req-w8",
+                         learnings.read(self.root).state["state_token"])
+        self.dispose(1, "accepted", "req-w9")
+        self.build_silver()
+        with self.reading() as target:
+            shown = silver.query(target, "domain_entities", text="Finance supervisor")["rows"][0]
+        self.assertEqual(sorted(a["learning_id"] for a in shown["evidence"][0]["attributions"]),
+                         sorted(r["learning_id"] for r in learnings.read(self.root).learnings))
+        return reissue
+
+    def supervisor(self, currency_target):
+        target, currency = currency_target
+        shown = silver.query(target, "domain_entities", text="Finance supervisor", currency=currency)
+        return shown, silver.query(target, "business_processes", text="Invoice reissue", currency=currency)["rows"][0]
+
+    def test_revoking_one_of_two_learnings_that_assert_a_statement_keeps_it_until_both_are_revoked(self):
+        self.second_learning()
+        self.dispose(0, "rejected", "req-w10")
+        with self.serving() as served:
+            shown, process = self.supervisor(served)
+            self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))  # the second learning still supports it
+            self.assertEqual(shown["rows"][0]["behind"], ["learnings-changed"])
+            self.assertIn("Finance supervisor", [e["other"] for e in process["edges"]])
+        self.dispose(1, "rejected", "req-w11")
+        with self.serving() as served:
+            shown, process = self.supervisor(served)
+            self.assertEqual((shown["matching"], shown["withheld"]), (0, 1))  # no accepted support remains
+            self.assertNotIn("Finance supervisor", [e["other"] for e in process["edges"]])
+
+    def test_revoking_the_second_of_two_learnings_keeps_the_statement_too(self):
+        self.second_learning()
+        self.dispose(1, "retracted", "req-w12")
+        with self.serving() as served:
+            shown, _ = self.supervisor(served)
+            self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))
+        self.build_silver()  # a rebuild agrees with what was served before it
+        with self.serving() as served:
+            shown, _ = self.supervisor(served)
+            self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))
+            self.assertNotIn("behind", shown["rows"][0])
+
     def test_a_row_whose_receipt_was_superseded_is_withheld_while_the_rest_is_served(self):
         self.project()
         self.stage([fx.jira_event(30, 80, "EX-101", "Done", "2027-01-25T09:00:00Z", correction_of=1)])
