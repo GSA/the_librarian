@@ -920,9 +920,9 @@
   authorization, freshness, availability, ledger evidence) for the current
   manifest with no ingest, review or model call, so an interrupted run is
   recovered at the cost of one publication. It is idempotent on the manifest
-  hash. There is deliberately no interim publication during a run: the index
-  pins the manifest bytes and the review-event store state, so it is stale again
-  at the next review a run appends and could not serve progress. Measured cost
+  hash. `qualify` also publishes every `--publish-every` selections (default 500)
+  and readers serve the published snapshot meanwhile
+  ([snapshot reads](../published-snapshot-reads.md)). Measured cost
   of a first publish (synthetic): about 2.5 s plus 5 to 6 ms per selection at
   1,000 to 2,000 review events, dominated by per-selection validation rather than
   the index build, so an incremental build is not pursued. Evidence:

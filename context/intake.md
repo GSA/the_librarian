@@ -584,17 +584,15 @@ The policy (permissions, reviewer match), manifest and index destination are pre
 `publish --root R --policy PATH --manifest PATH [--index DB]` runs only the `standing-publish`
 stage of `qualify` (same correlation scheme `publish-<policy>-<manifest-hash>-<destination>`,
 guards, checks, availability and ledger evidence) for the manifest as it is now, with no ingest,
-no review and no model call. `qualify` publishes once, after reconciling the manifest, so a run
-that stops early leaves its saved reviews and selections unpublished and the index stale (the
-index pins the manifest bytes and the review-event store state, so it stays stale from the first
-review a run appends until the next publish); `publish` recovers that at the cost of one
+no review and no model call. `qualify` publishes after reconciling the manifest and, by default,
+after every 500 newly qualified selections during the run (`--publish-every N`, 0 for the end only;
+`--no-publish` leaves it to `publish`). Readers serve the last published index meanwhile and report
+the rest as pending ([snapshot reads](../docs/design/published-snapshot-reads.md)); `publish` recovers a run that stopped early at the cost of one
 publication instead of a re-run's whole ingest and entry walk. It is idempotent: a saved success
 is reused while the index is present and fresh, otherwise a new revision is staged. Output is
 body-free `counts` (`published`, `selections`) and `publication` (`status`, `available`, and the
 blocking `code` when refused); exit status 0 only when published. Publication re-validates every selection, so its cost is linear in selections: about 2.6 ms per selection on a shared development host (a first publish of 20,000 selections about 53 s and about 1.4 GB of memory, an unchanged re-publish about 8 s; at the former 50,000 cap a first publish of 50,000 about 220 s and about 3.6 GB, an unchanged re-publish about 32 s; at the current 75,000 cap a first publish of 75,000 about 218 s and about 3.1 GB, an unchanged re-publish about 35 s, measured on a busier host; `tools/diagnostics/publish_benchmark.py` measures it on synthetic selections). Raising the cap makes every existing index stale once, because the engine fingerprint changed; the next publish rebuilds it. A run's entries not yet
-reviewed are not selected, so what is served is exactly the selections made so far. Qualification
-is not published during a run on purpose: while reviews are still being appended an interim index
-is stale again at the next review, so it could not serve progress.
+reviewed are not selected, so what is served is exactly the selections made so far.
 **Restoring cohorts an earlier toolkit pruned.** Before the cohort-scoped reconciliation change (Kata xc2j), `qualify` for one cohort
 removed every other cohort's selections from a shared manifest. The reviews are still in the
 ledger and review store, so re-run `qualify` once per cohort with its own `--system`, `--inbox`

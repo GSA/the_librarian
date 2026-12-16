@@ -202,5 +202,14 @@ class StrictConsumers(SnapshotCase):
                                     db=self.db)["aggregates"]["cases"], 1)
 
 
+class BeforeAfterEval(unittest.TestCase):
+    def test_the_eval_reports_no_refusal_and_no_fresh_read_of_the_edited_document(self):
+        from tools.diagnostics import snapshot_eval
+        result = snapshot_eval.run(snapshot_eval.Path(__file__).resolve().parents[1], 6, 2)
+        self.assertEqual((result["refused_reads"], result["pending_reported"],
+                          result["edited_document_reads_served_as_fresh"],
+                          result["publish_cycles_until_added_searchable"]), (0, 2, 0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
