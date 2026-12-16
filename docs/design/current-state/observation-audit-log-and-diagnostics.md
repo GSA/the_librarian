@@ -62,7 +62,7 @@
   `test_regressions_and_metric_drops_exit_nonzero`).
 - **The MCP adapter reads qualified context and writes only when opted in.** By default it exposes
   twelve read-only tools (`status`, `search`, `find_conflicts`, `get`, `get_many`, `outline`, `catalog`, `review_events`, `omission`,
-  `learnings`, `contradictions`, `match_cards`); `tests/test_mcp.py` asserts that set and that `record_learning` and
+  `learnings`, `contradictions`, `match_cards`); `tests/test_mcp.py` asserts the set in `tests/support.py` and that `record_learning` and
   `propose_correction` are refused. `--learning-writes --agent-label` adds `record_learning`, which appends
   to the agent-learning store only (`tests/test_learnings_mcp.py`), and `--correction-writes --agent-label`
   adds `propose_correction`, which appends to the agent-contradiction store only
