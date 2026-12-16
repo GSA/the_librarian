@@ -1,6 +1,6 @@
 # Shared review-store base (Kata kth2)
 
-Part of the authority stores described in [current-state.md](current-state.md).
+Part of the authority stores described in [identity-and-stores.md](current-state/identity-and-stores.md).
 
 - **One base for the identical tier.** `tools/review_events/sqlite_store.py` holds `SqliteStore`, the storage code
   the claim-correction, agent-learning and agent-contradiction stores had copied three times: `locations`,
