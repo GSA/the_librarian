@@ -21,7 +21,7 @@ import re
 from tools import policy
 from tools.context_index import corrections, flags as integrity_flags
 from tools.context_index.context_index import (
-    envelope, fail, freshness, get_section, load_manifest, readonly, validate_db_path,
+    envelope, fail, get_section, load_manifest, readonly, stale_documents, validate_db_path,
 )
 
 MAX_LIMIT = 10
@@ -67,14 +67,15 @@ def _fresh(root, manifest=None, db=None):
     config, manifest_hash = load_manifest(manifest, root)
     db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
     connection = readonly(db)
+    from tools.context_index import snapshot
     try:
-        reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
+        state = snapshot.assess(connection, root, manifest, db, config, manifest_hash)
     except Exception:
         connection.close()
         raise
-    if reasons:
+    if state.reasons:
         connection.close()
-        fail("Index is stale; run build before using answer cards. " + "; ".join(reasons))
+        fail("Index is stale; run build before using answer cards. " + "; ".join(state.reasons))
     return connection
 
 
@@ -85,6 +86,8 @@ def locate(root, claims):
     with closing(_fresh(root)) as connection:
         for claim in claims:
             section = get_section(connection, claim["locator"], root)
+            if section["path"] in stale_documents(connection):
+                fail(f"Index is stale for {section['path']}: it changed since publication; run build")
             if store.normalize(claim["quote"]) not in store.normalize(section["text"]):
                 fail(f"Quote is not in the indexed text at {section['locator']}; quote it exactly as get returns it")
             source_hash = connection.execute("SELECT hash FROM documents WHERE path=?",
@@ -112,6 +115,8 @@ def _reasons(connection, card, placements, flagged):
                             "current_source_hash": document["hash"]})
         if claim["path"] in flagged.documents:
             reasons.append({**found, "code": "integrity-changed"})
+        if claim["path"] in stale_documents(connection):
+            reasons.append({**found, "code": "source-changed-since-publication"})
         section = connection.execute("SELECT line_start,line_end,text FROM sections WHERE locator=?",
                                      (claim["locator"],)).fetchone()
         if section is None:

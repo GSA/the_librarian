@@ -143,8 +143,11 @@ class Matching(CardCase):
     def test_a_changed_source_makes_the_card_stale_without_its_answer(self):
         card_id = self.approved()
         self.write(POLICY.replace("Logs are", "Logs were"))  # the quote still resolves; the source differs
-        with self.assertRaisesRegex(index.IndexError_, "stale"):
-            self.match()  # a stale index is refused like every read
+        result = self.match()  # the published snapshot answers; only this document is stale
+        [stale] = result["stale"]
+        self.assertEqual((stale["card_id"], stale["status"]), (card_id, "stale"))
+        self.assertEqual([r["code"] for r in stale["reasons"]], ["source-changed-since-publication"])
+        self.assertNotIn("answer", stale)
         self.build()
         result = self.match()
         self.assertEqual((result["status"], result["matches"]), ("no_match", []))
@@ -194,13 +197,14 @@ class Matching(CardCase):
         corrections.append(self.root, drafts, "operator-1", "req-c1", state)
         self.assertEqual(self.match()["status"], "matched")
 
-    def test_a_stale_index_is_refused_even_when_no_card_could_match(self):
-        self.write(POLICY.replace("Logs are", "Logs were"))  # changed, not rebuilt
+    def test_a_whole_index_change_is_refused_even_when_no_card_could_match(self):
+        policy_file = self.root / "config/policy.local.json"
+        policy_file.write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))  # whole-index input changed
         with self.assertRaisesRegex(index.IndexError_, "stale"):
             self.match("What is the escalation path?")  # empty store
-        self.write(POLICY)
+        policy_file.unlink()
         self.approved()
-        self.write(POLICY.replace("Logs are", "Logs were"))
+        policy_file.write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         with self.assertRaisesRegex(index.IndexError_, "stale"):
             self.match("What is the escalation path?")  # approved card, unrelated question
         self.store_db.unlink()
