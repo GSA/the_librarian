@@ -59,9 +59,9 @@ def jira_event(seq, number, issue, status, updated, *, correction_of=None, compl
 
 
 def servicenow_event(seq, number, table, sys_id, fields, updated, *, correction_of=None, complete=True,
-                     markdown=None, attachments=()):
-    record = {"table": table, "sys_id": sys_id, "number": fields.get("number", ""), "instance": INSTANCE,
-              "locator": "%s/%s.do?sys_id=%s" % (INSTANCE, table, sys_id), "fields": fields,
+                     markdown=None, attachments=(), instance=INSTANCE):
+    record = {"table": table, "sys_id": sys_id, "number": fields.get("number", ""), "instance": instance,
+              "locator": "%s/%s.do?sys_id=%s" % (instance, table, sys_id), "fields": fields,
               "upstream_version": "%d@%s" % (seq, updated)}
     stem = "%s-%s" % (table, sys_id)
     blobs = [Blob("artifact", stem + ".json", "application/json", canonical({"sys_id": sys_id, **fields})),
@@ -72,7 +72,7 @@ def servicenow_event(seq, number, table, sys_id, fields, updated, *, correction_
         blobs.append(Blob("attachment", name, "application/octet-stream", data, attachment_id="att-" + name))
     return event(seq, number, "servicenow", "servicenow", table + "/" + sys_id, updated, record["upstream_version"],
                  blobs, locator=record["locator"], correction_of=correction_of, complete=complete,
-                 instance=INSTANCE)
+                 instance=instance)
 
 
 def event(seq, number, connector, system, upstream_id, updated, version, blobs, *, locator, correction_of,

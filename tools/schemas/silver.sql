@@ -5,15 +5,15 @@ PRAGMA user_version=1;
 
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE work_items (
-    id TEXT PRIMARY KEY, system TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
+    id TEXT PRIMARY KEY, system TEXT NOT NULL, instance TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
     status TEXT NOT NULL, updated TEXT NOT NULL, ci_ref TEXT NOT NULL, collector_receipt TEXT,
     observed_at TEXT, upstream_effective_at TEXT, scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
 CREATE TABLE cmdb_items (
-    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
+    id TEXT PRIMARY KEY, instance TEXT NOT NULL, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
     operational_status TEXT NOT NULL, collector_receipt TEXT, observed_at TEXT, upstream_effective_at TEXT,
     scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
 CREATE TABLE cmdb_relationships (
-    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, type TEXT NOT NULL, parent_sys_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, instance TEXT NOT NULL, sys_id TEXT NOT NULL, type TEXT NOT NULL, parent_sys_id TEXT NOT NULL,
     child_sys_id TEXT NOT NULL, parent_item_id TEXT REFERENCES cmdb_items(id),
     child_item_id TEXT REFERENCES cmdb_items(id), collector_receipt TEXT, observed_at TEXT,
     upstream_effective_at TEXT, scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));

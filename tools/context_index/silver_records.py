@@ -51,7 +51,7 @@ def text_of(value):
 def structured(text):
     """``(kind, fields)`` for a retained structured record's text, else ``None``.
 
-    Kinds: ``work_item`` (``system``, ``type``, ``ref``, ``title``, ``status``, ``updated``, ``body``, ``ci_ref``),
+    Kinds: ``work_item`` (``system``, ``type``, ``ref``, ``title``, ``status``, ``updated``, ``body``, ``ci_ref``, ``instance``),
     ``cmdb_item`` (``sys_id``, ``name``, ``sys_class_name``, ``operational_status``) and
     ``cmdb_relationship`` (``sys_id``, ``type``, ``parent``, ``child``).
     """
@@ -64,28 +64,29 @@ def structured(text):
     if isinstance(value.get("fields"), dict) and isinstance(value.get("table"), str) and value.get("sys_id"):
         fields, table = value["fields"], value["table"]
         sys_id = text_of(value["sys_id"])
+        instance = text_of(value.get("instance"))
         if table in WORK_TABLES:
             return "work_item", {
                 "system": "servicenow", "type": table, "ref": text_of(value.get("number")) or sys_id,
                 "title": text_of(fields.get("short_description")), "status": text_of(fields.get("state")),
                 "updated": text_of(fields.get("sys_updated_on")) or text_of(value.get("upstream_version")),
                 "body": text_of(fields.get("description")), "ci_ref": text_of(fields.get("cmdb_ci")),
-                "anchor": '"sys_id"'}
+                "instance": instance, "anchor": '"sys_id"'}
         if table == "cmdb_rel_ci":
             return "cmdb_relationship", {
                 "sys_id": sys_id, "type": text_of(fields.get("type")), "parent": text_of(fields.get("parent")),
-                "child": text_of(fields.get("child")), "anchor": '"sys_id"'}
+                "child": text_of(fields.get("child")), "instance": instance, "anchor": '"sys_id"'}
         if table.startswith("cmdb_ci"):
             return "cmdb_item", {
                 "sys_id": sys_id, "name": text_of(fields.get("name")),
                 "sys_class_name": text_of(fields.get("sys_class_name")) or table,
-                "operational_status": text_of(fields.get("operational_status")), "anchor": '"sys_id"'}
+                "operational_status": text_of(fields.get("operational_status")), "instance": instance, "anchor": '"sys_id"'}
         return None
     if all(isinstance(value.get(key), str) and value[key].strip() for key in ("key", "summary", "status")):
         return "work_item", {
             "system": "jira", "type": "jira_issue", "ref": value["key"].strip(), "title": value["summary"].strip(),
             "status": value["status"].strip(), "updated": text_of(value.get("updated")),
-            "body": text_of(value.get("description")), "ci_ref": "", "anchor": '"key"'}
+            "body": text_of(value.get("description")), "ci_ref": "", "instance": "", "anchor": '"key"'}
     return None
 
 
@@ -102,6 +103,27 @@ def statement(line):
     if not value or len(value) > NAME_LIMIT:
         return None
     return found[1].casefold(), value
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def fenced_lines(lines):
+    """The line numbers of ``[(number, text)]`` inside, or delimiting, a fenced code block.
+
+    A fence opens on three or more backticks or tildes and closes only on the same character at least as long
+    with nothing after it (CommonMark), as ``renditions.heading_sections`` reads it; an unclosed fence runs to the end."""
+    inside, fence = set(), None
+    for number, text in lines:
+        match = _FENCE.match(text.rstrip("\r\n"))
+        if fence is not None:
+            inside.add(number)
+            if match and match[1][0] == fence[0] and len(match[1]) >= fence[1] and not match[2].strip():
+                fence = None
+        elif match and not (match[1][0] == "`" and "`" in match[2]):
+            fence = (match[1][0], len(match[1]))
+            inside.add(number)
+    return inside
 
 
 def relation_edge(relation_type):

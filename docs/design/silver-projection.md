@@ -12,7 +12,7 @@ not a graph server and never an authority: delete it and `silver build` recomput
   `change_request`), `cmdb_items` (`sys_id`, name, `sys_class_name`, operational status), `cmdb_relationships`
   (`cmdb_rel_ci` parent, child, type), `business_processes` (process, workflow, capability), `domain_entities`
   (actor, role, external feed, system, rule), `ontology_edges` and `evidence`. Collector `observed_at`,
-  `upstream_effective_at` and `scan_completeness` are kept apart on each structured row.
+  `upstream_effective_at` and `scan_completeness` are kept apart on each structured row. ServiceNow rows are keyed by their `instance` as well as number or `sys_id`, and CMDB joins stay inside one instance.
 - **Evidence on every node and edge.** Each row has a main `locator` (`<extraction path>#line-N`, a locator the
   index holds), the document's source hash and receipt, a `confidence-v1` label and an `open`/`resolved`/`none`
   `correction_status`. The `evidence` table lists every locator behind a node. A partial Collector scan gives the
@@ -20,7 +20,7 @@ not a graph server and never an authority: delete it and `silver build` recomput
   in it) adds `open-correction`; an accepted learning's facts are `agent-generated`, keep every corpus citation the index holds as evidence and carry the learning's ID, summary, actor and time (`attribution`). A node's label is normal when any
   of its evidence is normal, otherwise it carries every reason. Nothing is dropped.
 - **Rule-based extraction, no model.** A structured record yields the fields it holds. Prose yields a fact only from an
-  explicit labelled line outside fenced code (`Process:`, `Workflow:`, `Capability:`, `Actor:`, `Role:`, `System:`,
+  explicit labelled line outside fenced code (a fence closes only on a matching, at least as long delimiter; `Process:`, `Workflow:`, `Capability:`, `Actor:`, `Role:`, `System:`,
   `Feed:`, `Rule:`, `Governed by:`, `Depends on:`, `Uses CI:`; `silver_records.statement`); unlabelled text produces
   nothing. Entity lines join the preceding process (`participates_in`, `governed_by`); `Depends on:` and `Uses CI:` resolve to
   a node of exactly that name or are counted in `unresolved_references`. CMDB `Depends on::Used by` relationships give

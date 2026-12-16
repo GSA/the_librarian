@@ -12,9 +12,8 @@ from contextlib import closing
 import json
 import sys
 
-from tests import evidence_fixtures as fx
 from tests.test_intake_evidence import INDEX, MANIFEST
-from tests.test_silver_projection import PROCESS_DOC, SilverCase, process_event, work_events
+from tests.test_silver_projection import SilverCase, process_event, work_events
 from tools.context_index import context_index as index, silver
 
 TOP = 5

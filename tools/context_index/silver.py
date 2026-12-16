@@ -22,7 +22,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import sys
 import uuid
@@ -47,15 +46,15 @@ KINDS = ("work_items", "work_item_revisions", "cmdb_items", "cmdb_relationships"
 DDL = """
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE work_items (
-    id TEXT PRIMARY KEY, system TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
+    id TEXT PRIMARY KEY, system TEXT NOT NULL, instance TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
     status TEXT NOT NULL, updated TEXT NOT NULL, ci_ref TEXT NOT NULL, collector_receipt TEXT,
     observed_at TEXT, upstream_effective_at TEXT, scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
 CREATE TABLE cmdb_items (
-    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
+    id TEXT PRIMARY KEY, instance TEXT NOT NULL, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
     operational_status TEXT NOT NULL, collector_receipt TEXT, observed_at TEXT, upstream_effective_at TEXT,
     scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
 CREATE TABLE cmdb_relationships (
-    id TEXT PRIMARY KEY, sys_id TEXT NOT NULL, type TEXT NOT NULL, parent_sys_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, instance TEXT NOT NULL, sys_id TEXT NOT NULL, type TEXT NOT NULL, parent_sys_id TEXT NOT NULL,
     child_sys_id TEXT NOT NULL, parent_item_id TEXT REFERENCES cmdb_items(id),
     child_item_id TEXT REFERENCES cmdb_items(id), collector_receipt TEXT, observed_at TEXT,
     upstream_effective_at TEXT, scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
@@ -264,8 +263,9 @@ def gather(root, connection, correction_snapshot, learning_snapshot):
         origin = {name: collector.get(name) for name in ("observed_at", "upstream_effective_at", "scan_completeness")}
         origin["collector_receipt"] = collector.get("receipt_id")
         if kind == "work_item":
-            key = records.identifier("wi", fields["system"], fields["ref"])
-            row = {name: fields[name] for name in ("system", "type", "ref", "title", "status", "updated", "ci_ref")}
+            key = records.identifier("wi", fields["system"], fields["instance"], fields["ref"])
+            row = {name: fields[name] for name in ("system", "instance", "type", "ref", "title", "status", "updated",
+                                                   "ci_ref")}
             history = graph.revisions.setdefault(key, {})
             for older in history.values():
                 older["state"], older["superseded_by"] = "superseded", receipt_id
@@ -273,12 +273,12 @@ def gather(root, connection, correction_snapshot, learning_snapshot):
                                    "locator": evidence["locator"]}
             graph.replace("work_items", key, {**row, **origin}, evidence)
         elif kind == "cmdb_item":
-            graph.replace("cmdb_items", records.identifier("ci", fields["sys_id"]),
-                      {**{n: fields[n] for n in ("sys_id", "name", "sys_class_name", "operational_status")},
+            graph.replace("cmdb_items", records.identifier("ci", fields["instance"], fields["sys_id"]),
+                      {**{n: fields[n] for n in ("instance", "sys_id", "name", "sys_class_name", "operational_status")},
                        **origin}, evidence)
         else:
-            graph.replace("cmdb_relationships", records.identifier("rel", fields["sys_id"]),
-                      {"sys_id": fields["sys_id"], "type": fields["type"], "parent_sys_id": fields["parent"],
+            graph.replace("cmdb_relationships", records.identifier("rel", fields["instance"], fields["sys_id"]),
+                      {"instance": fields["instance"], "sys_id": fields["sys_id"], "type": fields["type"], "parent_sys_id": fields["parent"],
                        "child_sys_id": fields["child"], **origin}, evidence)
     link_cmdb(graph)
     reference_cis(graph, reader, structured)
@@ -292,9 +292,10 @@ def gather(root, connection, correction_snapshot, learning_snapshot):
 
 def link_cmdb(graph):
     """Join each relationship to the items it names and add ``depends_on`` edges for dependency types."""
-    items = {row["sys_id"]: key for key, row in graph.rows["cmdb_items"].items()}
+    items = {(row["instance"], row["sys_id"]): key for key, row in graph.rows["cmdb_items"].items()}
     for key, row in sorted(graph.rows["cmdb_relationships"].items()):
-        row["parent_item_id"], row["child_item_id"] = items.get(row["parent_sys_id"]), items.get(row["child_sys_id"])
+        row["parent_item_id"] = items.get((row["instance"], row["parent_sys_id"]))
+        row["child_item_id"] = items.get((row["instance"], row["child_sys_id"]))
         way = records.relation_edge(row["type"])
         if way and row["parent_item_id"] and row["child_item_id"]:
             source, target = ((row["parent_item_id"], row["child_item_id"]) if way == "parent-to-child"
@@ -303,24 +304,25 @@ def link_cmdb(graph):
 
 
 def reference_cis(graph, reader, structured):
-    """``references_ci`` edges from a work item to the one CMDB item its ``cmdb_ci`` field names (by sys_id or
-    unique name). A reference that names nothing, or two items, is counted unresolved and never guessed."""
-    by_sys = {row["sys_id"]: key for key, row in graph.rows["cmdb_items"].items()}
+    """``references_ci`` edges from a work item to the one CMDB item of its own instance that its ``cmdb_ci`` field
+    names (by sys_id, else by unique name). A reference that names nothing, or two items, is counted unresolved."""
+    by_sys = {(row["instance"], row["sys_id"]): key for key, row in graph.rows["cmdb_items"].items()}
     by_name = {}
     for key, row in graph.rows["cmdb_items"].items():
-        by_name.setdefault(records.normal(row["name"]), []).append(key)
+        by_name.setdefault((row["instance"], records.normal(row["name"])), []).append(key)
     for (path, _, _, lines), (kind, fields) in structured:
         if kind != "work_item" or not fields["ci_ref"]:
             continue
-        key = records.identifier("wi", fields["system"], fields["ref"])
+        key = records.identifier("wi", fields["system"], fields["instance"], fields["ref"])
         if graph.rows["work_items"].get(key) is None or sorted(graph.evidence[key])[0].split("#")[0] != path:
             continue
-        named = by_sys.get(fields["ci_ref"]) or (by_name.get(records.normal(fields["ci_ref"])) or [None])
-        named = named if isinstance(named, str) else (named[0] if len(by_name.get(records.normal(fields["ci_ref"]), [])) == 1 else None)
-        if named is None:
+        scope = fields["instance"]
+        named = by_name.get((scope, records.normal(fields["ci_ref"])), [])
+        target = by_sys.get((scope, fields["ci_ref"])) or (named[0] if len(named) == 1 else None)
+        if target is None:
             graph.unresolved += 1
             continue
-        graph.edge("references_ci", key, named, sorted(graph.evidence[key].items())[0][1])
+        graph.edge("references_ci", key, target, sorted(graph.evidence[key].items())[0][1])
 
 
 def statements(graph, reader, path, lines, scope=None, evidence_for=None, extra=None):
@@ -329,12 +331,9 @@ def statements(graph, reader, path, lines, scope=None, evidence_for=None, extra=
     A ``Process:`` line opens (or reuses) a process for the lines after it; ``Actor:`` / ``Role:`` /
     ``System:`` / ``Feed:`` lines join it (``participates_in``), ``Rule:`` / ``Governed by:`` lines govern it
     (``governed_by``), and ``Depends on:`` / ``Uses CI:`` lines are resolved after every document is read."""
-    current, fenced = scope, False
+    current, code = scope, records.fenced_lines(lines)
     for number, text in lines:
-        if text.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-            continue
-        found = None if fenced else records.statement(text)
+        found = None if number in code else records.statement(text)
         if found is None:
             continue
         label, value = found
@@ -383,7 +382,7 @@ def learned(graph, reader, snapshot):
                     "also": [{**other, "attribution": attribution} for other in found[1:]]}
         scope = next((key for key, row in sorted(graph.rows["business_processes"].items())
                       if record["scope"] and records.normal(row["name"]) == records.normal(record["scope"])), None)
-        statements(graph, reader, evidence["path"], [(1, record["summary"])], scope, lambda _n: evidence)
+        statements(graph, reader, evidence["path"], [(1, record["summary"])], scope, lambda _n, found=evidence: found)
 
 
 def resolve(graph):
@@ -430,11 +429,11 @@ def catalog_revisions(graph, connection):
 # ---------------------------------------------------------------------------------------- writing
 
 COLUMNS = {
-    "work_items": ("system", "type", "ref", "title", "status", "updated", "ci_ref", "collector_receipt",
+    "work_items": ("system", "instance", "type", "ref", "title", "status", "updated", "ci_ref", "collector_receipt",
                    "observed_at", "upstream_effective_at", "scan_completeness"),
-    "cmdb_items": ("sys_id", "name", "sys_class_name", "operational_status", "collector_receipt", "observed_at",
+    "cmdb_items": ("instance", "sys_id", "name", "sys_class_name", "operational_status", "collector_receipt", "observed_at",
                    "upstream_effective_at", "scan_completeness"),
-    "cmdb_relationships": ("sys_id", "type", "parent_sys_id", "child_sys_id", "parent_item_id", "child_item_id",
+    "cmdb_relationships": ("instance", "sys_id", "type", "parent_sys_id", "child_sys_id", "parent_item_id", "child_item_id",
                            "collector_receipt", "observed_at", "upstream_effective_at", "scan_completeness"),
     "business_processes": ("name", "kind"),
     "domain_entities": ("name", "kind"),

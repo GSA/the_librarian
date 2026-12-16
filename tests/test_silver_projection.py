@@ -307,6 +307,35 @@ class OntologyTests(SilverCase):
         self.assertEqual(shown["evidence"][0]["attribution"]["actor"], "agent")
         self.assertEqual(shown["edges"][0]["evidence"][0]["attribution"]["summary"], "Actor: Finance supervisor")
 
+    def test_a_fence_closes_only_on_a_matching_delimiter(self):
+        doc = ("Process: Outside\n````\n```\nProcess: In four-backtick code\n```\n````\n"
+               "~~~\nActor: In tilde code\n```\nActor: Still tilde code\n~~~\nActor: After code\n")
+        self.project([*work_events(), process_event(doc=doc)])
+        self.assertEqual(sorted(self.by_name("business_processes")), ["Outside"])
+        self.assertEqual(sorted(self.by_name("domain_entities")), ["After code"])
+        self.assertEqual(records.fenced_lines([(1, "```py\n"), (2, "x\n"), (3, "```\n"), (4, "y\n")]), {1, 2, 3})
+
+    def test_two_instances_with_the_same_numbers_and_sys_ids_stay_separate(self):
+        other = "https://other.example.invalid"
+
+        def ci(seq, number, instance, name):
+            return fx.servicenow_event(seq, number, "cmdb_ci", "ci0001", {"name": name, "sys_class_name": "cmdb_ci_appl",
+                                       "operational_status": "1"}, "2027-01-10T08:00:00Z", instance=instance)
+
+        def incident(seq, number, instance, title):
+            return fx.servicenow_event(seq, number, "incident", "inc0001", {"number": "INC0010001",
+                                       "short_description": title, "state": "2", "cmdb_ci": "ci0001"},
+                                       "2027-01-06T09:00:00Z", instance=instance)
+        result = self.project([ci(1, 1, fx.INSTANCE, "ledger-a"), ci(2, 2, other, "ledger-b"),
+                               incident(3, 3, fx.INSTANCE, "Fails in A"), incident(4, 4, other, "Fails in B")])
+        self.assertEqual((result["work_items"], result["cmdb_items"]), (2, 2))
+        self.assertEqual(sorted(r["instance"] for r in self.rows("SELECT * FROM cmdb_items")),
+                         sorted([fx.INSTANCE, other]))
+        items = {r["name"]: r["id"] for r in self.rows("SELECT * FROM cmdb_items")}
+        work = {r["title"]: r["id"] for r in self.rows("SELECT * FROM work_items")}
+        self.assertEqual({(e["from_id"], e["to_id"]) for e in self.rows("SELECT * FROM ontology_edges")},
+                         {(work["Fails in A"], items["ledger-a"]), (work["Fails in B"], items["ledger-b"])})
+
     def test_the_cli_status_and_query_read_the_fresh_projection(self):
         import io
         from unittest import mock
