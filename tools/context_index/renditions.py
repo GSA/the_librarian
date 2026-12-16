@@ -14,7 +14,7 @@ from tools.context_index import confidence, forked, inline_data, qualification
 
 # One instance publishes a reviewed cohort (tens of thousands of files), not a hand-picked handful.
 # Sized for a 36,000-document cohort at the observed acceptance rate (about 13,000 selections) with
-# headroom; publish cost and manifest rewrite cost at this size are in docs/design/current-state.md.
+# headroom; publish cost and manifest rewrite cost at this size are in docs/design/current-state/intake-and-review.md ("Publishing a cohort-sized manifest").
 MAX_SELECTIONS = 75000
 DOCLING_MAX_PAGES = 100
 DOCLING_MAX_RECORDS = 10000

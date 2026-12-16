@@ -1,4 +1,4 @@
-"""Catalog receipts bind to file identity and never expire (Kata 91h5; docs/design/current-state.md, "What a catalog write validates")."""
+"""Catalog receipts bind to file identity and never expire (Kata 91h5; docs/design/current-state/catalog-validation-writers-and-cost.md, "What a catalog write validates")."""
 from contextlib import closing
 import datetime
 import json
