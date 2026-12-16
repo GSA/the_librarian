@@ -161,7 +161,8 @@
   `tests/test_intake_evidence.py::IngestTests` (every class, replay and overlap, correction supersession,
   non-qualifying revision, partial scan, CMDB, unretained), `::FailClosedTests` (each refusal writes
   nothing), `::ContractTests` (closed `collector` declaration, version gating). The normalized
-  `work_items`/`cmdb_items` tables are `#fqr3`; this intake keeps the exact records they will project.
+  `work_items`/`cmdb_items` tables are built from these records by the Silver projection
+  ([silver-projection.md](../silver-projection.md)).
 - **Ingest follows correction-chain heads.** `ingest` and `qualify` report an
   extraction or registration through the head of its validated `correction_of`
   chain, never by request name: a repaired entry is `extracted` with the head's
@@ -483,7 +484,7 @@
   (at least 4000 output characters); the actor is `agent:<label>` and the tool takes none
   (`tests/test_contradictions_mcp.py`). `tools.initialize`, `tools.backups` (`--store agent-contradictions`),
   `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
-  targets named by a Silver ontology or entity ID (`#fqr3`) and surfacing in Silver structured queries
+  targets named by a Silver ontology or entity ID (`#a420`; the projection is `#fqr3`) and surfacing in Silver structured queries
   (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
 - **Document validity windows and successors, evaluated at read time** (Kata 252m). Standing
   policies, SOPs and contracts change; receipt-level `correction_of` supersession only says a receipt
