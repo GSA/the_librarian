@@ -6,7 +6,7 @@ import unittest
 
 from tests import evidence_fixtures as fx
 from tests.test_intake_evidence import EvidenceCase, INDEX, MANIFEST
-from tools.context_index import context_index as index, silver, silver_records as records
+from tools.context_index import confidence, context_index as index, silver, silver_records as records
 from tools.context_index.context_index import IndexError_
 from tools.review_events import corrections, learnings
 
@@ -40,6 +40,20 @@ def work_events():
 
 
 class RecordTests(unittest.TestCase):
+    def test_a_collector_ticket_is_read_by_its_description_text_and_comment_bodies(self):
+        ticket = fx.ticket("EX-7", "Open", "Title", "Intro.\nAffects CI: invoice-service, payment-gateway\n",
+                           "2027-01-01T00:00:00Z", comments=["Seen again.\n**CI**: ledger-db"]).decode()
+        found = records.structured(ticket)[1]
+        self.assertEqual(found["ci_refs"], ["invoice-service", "payment-gateway", "ledger-db"])
+        self.assertIn("Intro.", found["body"])
+        legacy = json.dumps({"key": "EX-8", "summary": "S", "status": "Open", "description": "CI: svc-a"})
+        self.assertEqual(records.structured(legacy)[1]["ci_refs"], ["svc-a"])
+
+    def test_affects_ci_inside_code_or_unlabelled_text_is_not_a_reference(self):
+        body = "```\nAffects CI: hidden\n```\nThe CI: is described elsewhere? No label here\n"
+        self.assertEqual(records.ci_references(body), [])
+
+
     def test_structured_records_read_their_own_fields(self):
         ticket = fx.ticket("EX-1", "Open", "Title", "Body", "2027-01-01T00:00:00Z").decode()
         self.assertEqual(records.structured(ticket)[0], "work_item")
@@ -79,8 +93,16 @@ class SilverCase(EvidenceCase):
     def reading(self):
         manifest = self.root / MANIFEST
         config, checksum = index.load_manifest(manifest, self.root)
-        with silver.open_projection(self.root, manifest, self.root / INDEX, config, checksum) as (_, target):
+        with silver.open_projection(self.root, manifest, self.root / INDEX, config, checksum) as (_, target, _c):
             yield target
+
+    @contextlib.contextmanager
+    def serving(self):
+        """``(projection, currency)`` as the CLI reads it: the last published projection and what it lags."""
+        manifest = self.root / MANIFEST
+        config, checksum = index.load_manifest(manifest, self.root)
+        with silver.open_projection(self.root, manifest, self.root / INDEX, config, checksum) as (_, target, currency):
+            yield target, currency
 
     def rows(self, sql, *args):
         with contextlib.closing(sqlite3.connect(self.silver)) as db:
@@ -126,6 +148,28 @@ class ProjectionTests(SilverCase):
         self.assertIn(("depends_on", service["id"], gateway["id"]), edges)
         incident = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "INC0010001")
         self.assertIn(("references_ci", incident["id"], service["id"]), edges)
+
+    def test_a_jira_ticket_names_its_cis_on_an_affects_ci_line_and_gets_references_ci_edges(self):
+        events = [*work_events(), fx.jira_event(
+            40, 90, "EX-500", "Open", "2027-01-18T09:00:00Z", description="Export fails.\nAffects CI: invoice-service\n",
+            comments=["Seen again.\nCI: payment-gateway, missing-ci"])]
+        result = self.project(events)
+        ticket = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-500")
+        cmdb = {r["name"]: r["id"] for r in self.rows("SELECT * FROM cmdb_items")}
+        edges = {(e["from_id"], e["to_id"]) for e in self.rows("SELECT * FROM ontology_edges")
+                 if e["edge_type"] == "references_ci"}
+        self.assertTrue({(ticket["id"], cmdb["invoice-service"]), (ticket["id"], cmdb["payment-gateway"])} <= edges)
+        self.assertEqual(result["unresolved_references"], 1)  # missing-ci, never guessed
+        self.assertEqual(ticket["ci_refs"], "invoice-service; payment-gateway; missing-ci")
+
+    def test_an_open_correction_on_one_of_several_evidence_lines_is_never_hidden_by_a_normal_one(self):
+        normal = {"locator": "a#line-1", "confidence": confidence.label(), "correction_status": "none"}
+        opened = {"locator": "a#line-2", "correction_status": "open",
+                  "confidence": confidence.label([confidence.reason("open-correction", ["cor-1 dispute"])])}
+        label = silver.merged([normal, opened])
+        self.assertEqual((label["level"], [r["code"] for r in label["reasons"]]), ("low", ["open-correction"]))
+        self.assertEqual(silver.merged([normal, normal]), confidence.label())
+        self.assertEqual(silver.correction_of([normal, opened]), "open")
 
     def test_an_unmatched_ci_reference_is_never_guessed(self):
         events = work_events()
@@ -370,21 +414,40 @@ class FreshnessTests(SilverCase):
         self.build_silver()
         self.assertEqual(self.dump(), first)
 
-    def test_a_missing_projection_and_a_stale_index_are_refused(self):
+    def test_a_missing_projection_is_refused_and_new_documents_never_refuse_reads(self):
         self.project()
         self.silver.unlink()
         with self.assertRaisesRegex(IndexError_, "projection missing"), self.reading():
             pass
         self.build_silver()
-        with self.reading() as target:
+        with self.serving() as (target, currency):
             self.assertEqual(silver.counts(target)["work_items"], 2)
+            self.assertTrue(currency.summary()["projection_current"])
+        # A new ticket is qualified and published to the index (the manifest and rendition identity change) but
+        # not projected: reads still succeed on the old rows and report the new document as pending.
         self.stage([fx.jira_event(20, 60, "EX-202", "Open", "2027-01-20T09:00:00Z")])
-        self.qualify()  # publishes a new index: the old projection is pinned to the previous one
-        with self.assertRaisesRegex(IndexError_, "Silver projection is stale"), self.reading():
-            pass
+        self.qualify()
+        with self.serving() as (target, currency):
+            result = silver.query(target, "work_items", text="EX-101", currency=currency)
+            self.assertEqual([r["ref"] for r in result["rows"]], ["EX-101"])
+            self.assertNotIn("behind", result["rows"][0])
+            self.assertEqual(silver.query(target, "work_items", text="EX-202", currency=currency)["matching"], 0)
+            summary = result["projection"]
+            self.assertEqual((summary["projection_current"], summary["pending"]["documents"]), (False, 1))
+            self.assertEqual(len(summary["pending"]["paths"]), 1)
+            self.assertIn("index.manifest_hash", summary["metadata_differs"])
         self.build_silver()
-        with self.reading() as target:
+        with self.serving() as (target, currency):
             self.assertEqual(silver.counts(target)["work_items"], 3)
+            self.assertEqual(currency.summary()["pending"]["documents"], 0)
+
+    def test_a_wholly_foreign_projection_is_still_refused(self):
+        self.project()
+        with contextlib.closing(sqlite3.connect(self.silver)) as db:
+            db.execute("UPDATE metadata SET value='0' WHERE key='engine_fingerprint'")
+            db.commit()
+        with self.assertRaisesRegex(IndexError_, "built by other code"), self.reading():
+            pass
 
     def test_a_failed_build_keeps_the_prior_projection(self):
         self.project()
@@ -402,7 +465,7 @@ class FreshnessTests(SilverCase):
         self.assertEqual(self.dump(), before)
         self.assertEqual([p.name for p in self.silver.parent.glob(".*.build-*")], [])
 
-    def test_a_claim_correction_makes_the_projection_stale_and_marks_rows_open(self):
+    def test_a_claim_correction_flags_only_the_rows_it_touches_until_the_next_build(self):
         self.project()
         corrections.initialize(self.root)
         item = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")
@@ -412,18 +475,63 @@ class FreshnessTests(SilverCase):
             "summary": "The ticket key was mistyped.",
             "source": {"type": "question", "question": "Which key?", "answer": "EX-100", "answered_by": "owner",
                        "answered_on": "2024-05-01"}}], "tester", "req-c1", state)
-        with self.assertRaisesRegex(IndexError_, "stale"), self.reading():
-            pass
+        with self.serving() as (target, currency):  # not refused: served, the touched row is flagged
+            shown = {r["ref"]: r for r in silver.query(target, "work_items", currency=currency)["rows"]}
+            self.assertEqual(shown["EX-101"]["behind"], ["corrections-changed"])
+            self.assertNotIn("behind", shown["INC0010001"])
+            self.assertEqual(shown["EX-101"]["confidence"], {"level": "normal", "reasons": []})  # the old snapshot
         self.build_silver()
         row = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")
         label = json.loads(row["confidence"])
         self.assertEqual(row["correction_status"], "open")
         self.assertIn("open-correction", [r["code"] for r in label["reasons"]])
         self.assertEqual(label["level"], "low")
+        with self.serving() as (target, currency):
+            shown = {r["ref"]: r for r in silver.query(target, "work_items", currency=currency)["rows"]}
+            self.assertNotIn("behind", shown["EX-101"])
+
+    def test_an_unreviewed_learning_changes_nothing_but_an_accepted_one_flags_its_cited_rows(self):
+        self.project()
+        item = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")
+        learnings.initialize(self.root)
+        cite = {"type": "corpus", "locator": item["locator"], "receipt_id": None, "ref": None}
+        draft = {"kind": "finding", "summary": "Process: Reopen", "detail": None, "basis": "observed",
+                 "scope": None, "citations": [cite], "tags": [], "task_ref": None, "session_ref": None}
+        learnings.append(self.root, [draft], "agent", "req-l9", learnings.read(self.root).state["state_token"])
+        before = self.dump()
+        with self.serving() as (target, currency):
+            result = silver.query(target, "work_items", currency=currency)
+            self.assertTrue(all("behind" not in r for r in result["rows"]))
+            self.assertTrue(result["projection"]["projection_current"])  # an unreviewed learning is not Silver input
+        self.build_silver()
+        self.assertEqual(self.dump(), before)  # and a rebuild is byte-identical
+        record = learnings.read(self.root).learnings[0]
+        learnings.append(self.root, [{"learning_id": record["learning_id"], "disposition": "accepted",
+                                      "reason": "Confirmed.", "superseded_by": None}], "operator", "req-l10",
+                         learnings.read(self.root).state["state_token"])
+        with self.serving() as (target, currency):
+            shown = {r["ref"]: r for r in silver.query(target, "work_items", currency=currency)["rows"]}
+            self.assertEqual(shown["EX-101"]["behind"], ["learnings-changed"])
+            self.assertNotIn("behind", shown["INC0010001"])
+
+    def test_a_row_whose_receipt_was_superseded_is_withheld_while_the_rest_is_served(self):
+        self.project()
+        self.stage([fx.jira_event(30, 80, "EX-101", "Done", "2027-01-25T09:00:00Z", correction_of=1)])
+        self.qualify()  # the newer revision is published to the index but the projection was not rebuilt
+        with self.serving() as (target, currency):
+            result = silver.query(target, "work_items", currency=currency)
+            self.assertEqual([r["ref"] for r in result["rows"]], ["INC0010001"])
+            self.assertEqual(result["withheld"], 1)
+            self.assertEqual(silver.query(target, "cmdb_items", currency=currency)["matching"], 2)
+            self.assertEqual(result["projection"]["pending"]["documents"], 1)
+        self.build_silver()
+        with self.serving() as (target, currency):
+            shown = silver.query(target, "work_items", text="EX-101", currency=currency)["rows"]
+            self.assertEqual([r["status"] for r in shown], ["Done"])
 
 
 class QueryTests(SilverCase):
-    def test_a_query_returns_rows_with_edges_and_evidence_and_cli_refuses_when_stale(self):
+    def test_a_query_returns_rows_with_edges_and_evidence(self):
         self.project()
         with self.reading() as target:
             result = silver.query(target, "cmdb_items", text="invoice-service")

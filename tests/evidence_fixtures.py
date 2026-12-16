@@ -39,15 +39,20 @@ class Blob:
                 "path": "blobs/sha256/%s/%s" % (digest[:2], digest) if retained else None, **self.extra}
 
 
-def ticket(issue, status, summary, description, updated):
-    return canonical({"key": issue, "summary": summary, "status": status, "description": description,
-                      "updated": updated, "comments": []})
+def ticket(issue, status, summary, description, updated, comments=()):
+    """A Collector ``normalized-ticket`` (``description_text``, ``comments[*].body_text``; the_collector
+    ``connectors/atlassian.py``), with the fields this toolkit does not read left out."""
+    return canonical({"key": issue, "url": "https://tracker.example.invalid/browse/" + issue, "summary": summary,
+                      "type": "Bug", "status": status, "priority": "Medium", "created": updated, "updated": updated,
+                      "description_text": description, "acceptance_criteria_text": None, "custom_fields": {},
+                      "comments": [{"id": str(n), "author": "Example Author", "created": updated, "body_text": text}
+                                   for n, text in enumerate(comments, 1)]})
 
 
 def jira_event(seq, number, issue, status, updated, *, correction_of=None, complete=True, summary=None,
-               description="Customers see a duplicate invoice line after a manual retry."):
+               description="Customers see a duplicate invoice line after a manual retry.", comments=()):
     summary = summary or "Duplicate invoice line after retry (" + issue + ")"
-    body = ticket(issue, status, summary, description, updated)
+    body = ticket(issue, status, summary, description, updated, comments)
     markdown = ("# %s\n\nStatus: %s\n\n%s\n" % (summary, status, description)).encode()
     raw = canonical({"key": issue, "fields": {"status": status}})
     blobs = [Blob("artifact", issue + ".json", "application/json", raw),

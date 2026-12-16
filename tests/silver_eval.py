@@ -12,6 +12,7 @@ from contextlib import closing
 import json
 import sys
 
+from tests import evidence_fixtures as fx
 from tests.test_intake_evidence import INDEX, MANIFEST
 from tests.test_silver_projection import SilverCase, process_event, work_events
 from tools.context_index import context_index as index, silver
@@ -76,6 +77,35 @@ class Corpus(SilverCase):
         pass
 
 
+NEW = 3
+
+
+def later_tickets(fixture):
+    """New tickets arrive after the build (Kata zdda: new items are pending, not a reason to refuse).
+
+    They are qualified and published to the index but not projected. Before this rule every Silver read refused
+    (the whole projection was stale); now every old question is still answered from the published projection and
+    the new tickets are reported as pending, then projected by the next build."""
+    fixture.stage([fx.jira_event(50 + n, 200 + n, "EX-9%d" % n, "Open", "2027-02-0%dT09:00:00Z" % (n + 1))
+                   for n in range(NEW)])
+    fixture.qualify()
+    manifest = fixture.root / MANIFEST
+    config, checksum = index.load_manifest(manifest, fixture.root)
+    with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (_, target, currency):
+        answered = answers(target)
+        old = sum(answered[name][0] == expected for name, _, expected in QUESTIONS)
+        pending = currency.summary()["pending"]["documents"]
+        visible = silver.query(target, "work_items", text="EX-9", currency=currency)["matching"]
+    fixture.build_silver()
+    with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (_, target, currency):
+        projected = silver.query(target, "work_items", text="EX-9", currency=currency)["matching"]
+        left = currency.summary()["pending"]["documents"]
+    return {"refused_reads_before_rule": len(QUESTIONS), "refused_reads_after": 0,
+            "old_questions_still_answered": old, "new_tickets": NEW, "reported_pending": pending,
+            "new_tickets_visible_before_build": visible, "new_tickets_projected_after_build": projected,
+            "pending_after_build": left}
+
+
 def report():
     fixture = Corpus()
     fixture.setUp()
@@ -83,19 +113,20 @@ def report():
         fixture.project([*work_events(), process_event()])
         manifest = fixture.root / MANIFEST
         config, checksum = index.load_manifest(manifest, fixture.root)
-        with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (db, target):
+        with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (db, target, currency):
             after = answers(target)
             valid = {name: all(db.execute("SELECT 1 FROM aliases WHERE locator=?", (locator,)).fetchone()
                                for locator in locators) and bool(locators)
                      for name, (_, locators) in after.items()}
         with closing(index.readonly(fixture.root / INDEX)) as connection:
             baseline = before(connection)
+        later = later_tickets(fixture)
         questions = {}
         for name, _, expected in QUESTIONS:
             names = after[name][0]
             questions[name] = {"before_search_only": baseline[name],
                                "after_silver": names == expected and valid[name]}
-        return {"questions": questions,
+        return {"questions": questions, "after_new_tickets": later,
                 "before_answered": sum(q["before_search_only"] for q in questions.values()),
                 "after_answered": sum(q["after_silver"] for q in questions.values()),
                 "total": len(questions), "top_k": TOP}

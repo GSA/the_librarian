@@ -25,13 +25,13 @@ from pathlib import Path
 import sqlite3
 import sys
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from tools import policy
 from tools.context_index import confidence, corrections, silver_records as records
 from tools.context_index.context_index import (
     IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
-    read_overlay, receipt_number, validate_db_path,
+    read_overlay, readonly, receipt_number, validate_db_path,
 )
 
 SCHEMA = 1
@@ -47,7 +47,7 @@ DDL = """
 CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE work_items (
     id TEXT PRIMARY KEY, system TEXT NOT NULL, instance TEXT NOT NULL, type TEXT NOT NULL, ref TEXT NOT NULL, title TEXT NOT NULL,
-    status TEXT NOT NULL, updated TEXT NOT NULL, ci_ref TEXT NOT NULL, collector_receipt TEXT,
+    status TEXT NOT NULL, updated TEXT NOT NULL, ci_refs TEXT NOT NULL, collector_receipt TEXT,
     observed_at TEXT, upstream_effective_at TEXT, scan_completeness TEXT, receipt_id TEXT NOT NULL, path TEXT NOT NULL, locator TEXT NOT NULL, source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL CHECK (correction_status IN ('none','open','resolved')));
 CREATE TABLE cmdb_items (
     id TEXT PRIMARY KEY, instance TEXT NOT NULL, sys_id TEXT NOT NULL, name TEXT NOT NULL, sys_class_name TEXT NOT NULL,
@@ -71,7 +71,10 @@ CREATE TABLE ontology_edges (
 CREATE TABLE evidence (
     owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
     source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
-    attribution TEXT, PRIMARY KEY (owner_id, locator));
+    attribution TEXT, whole INTEGER NOT NULL DEFAULT 0, open_corrections TEXT NOT NULL DEFAULT '[]',
+    learnings TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
+CREATE TABLE projected_documents (
+    path TEXT PRIMARY KEY, receipt_id TEXT NOT NULL, source_hash TEXT NOT NULL);
 CREATE INDEX ontology_edges_from ON ontology_edges(from_id);
 CREATE INDEX ontology_edges_to ON ontology_edges(to_id);
 
@@ -104,12 +107,27 @@ def overlays(root):
             read_overlay("learnings", "Agent-learning", root))
 
 
+ACCEPTED = "accepted-learnings"
+# Metadata of the projection that makes the *whole* file unreadable when it differs: the file format, the code
+# that wrote it and the audience, policy and corpus it was built for. Everything else (a new manifest entry, a
+# newly indexed receipt, a correction, a learning) is reported as pending or checked per row (``Checker``).
+REFUSING = ("schema_version", "engine_fingerprint", "index.audience", "index.policy_hash", "index.corpus_root")
+
+
+def accepted_learning_ids(snapshot):
+    """The IDs of accepted learnings; an unreviewed, rejected, superseded or retracted one is not Silver input."""
+    if snapshot is None:
+        return []
+    return sorted(record["learning_id"] for record in snapshot.learnings
+                  if snapshot.disposition(record["learning_id"]) == "accepted")
+
+
 def expected_metadata(lctx_metadata, correction_snapshot, learning_snapshot):
-    """The values a fresh projection records: every index metadata key, the overlay tokens and this engine."""
-    def token(snapshot):
-        return "absent" if snapshot is None else snapshot.state["state_token"]
+    """The values a fresh projection records: every index metadata key, the correction token, a digest of the
+    accepted learnings (an unreviewed learning does not change it) and this engine."""
     return {"schema_version": str(SCHEMA), "engine_fingerprint": engine_fingerprint(),
-            "corrections_state": token(correction_snapshot), "learnings_state": token(learning_snapshot),
+            "corrections_state": "absent" if correction_snapshot is None else correction_snapshot.state["state_token"],
+            ACCEPTED: digest(canonical(accepted_learning_ids(learning_snapshot)).encode("utf-8")),
             **{"index." + key: value for key, value in sorted(lctx_metadata.items())}}
 
 
@@ -122,8 +140,14 @@ def index_metadata(connection):
 class Reader:
     """The selected rendition documents of one fresh index, with confidence and correction placement."""
 
-    def __init__(self, root, connection, correction_snapshot):
+    def __init__(self, root, connection, correction_snapshot, learning_snapshot=None):
         self.root, self.connection = root, connection
+        self.cited = {}
+        for record in (learning_snapshot.learnings if learning_snapshot is not None else ()):
+            if learning_snapshot.disposition(record["learning_id"]) == "accepted":
+                for citation in record["citations"]:
+                    if citation["type"] == "corpus":
+                        self.cited.setdefault(citation["locator"], set()).add(record["learning_id"])
         placements = corrections.place(connection, correction_snapshot)
         self.by_section = corrections.sections(connection, placements)
         self.by_path = {}
@@ -174,7 +198,9 @@ class Reader:
             label = confidence.with_reason(label, *extra)
         source_hash, receipt_id, _ = self.known[path]
         return {"locator": locator, "path": path, "source_hash": source_hash, "receipt_id": receipt_id,
-                "confidence": label, "correction_status": "open" if opened else "resolved" if placed else "none"}
+                "confidence": label, "correction_status": "open" if opened else "resolved" if placed else "none",
+                "whole": whole, "open_corrections": sorted(p["entry"]["correction_id"] for p in opened),
+                "learnings": sorted(self.cited.get(locator, set()) | self.cited.get(path, set()))}
 
 
 def anchor_line(lines, anchor):
@@ -183,11 +209,14 @@ def anchor_line(lines, anchor):
 
 
 def merged(evidence):
-    """A node's label: normal when any of its evidence is normal, else every reason of its evidence."""
+    """A node's label: normal when any of its evidence is normal, else every reason of its evidence. An open
+    correction on any evidence is never hidden by other evidence: its ``open-correction`` reason always stays."""
     labels = [item["confidence"] for item in evidence]
-    if any(label["level"] == "normal" for label in labels):
-        return confidence.label()
-    return confidence.label(reason for label in labels for reason in label["reasons"])
+    reasons = [] if any(label["level"] == "normal" for label in labels) else [
+        reason for label in labels for reason in label["reasons"]]
+    reasons.extend(reason for item in evidence if item["correction_status"] == "open"
+                   for reason in item["confidence"]["reasons"] if reason["code"] == "open-correction")
+    return confidence.label(reasons)
 
 
 def correction_of(evidence):
@@ -208,6 +237,7 @@ class Graph:
         self.evidence = {}
         self.revisions = {}
         self.pending = []
+        self.documents = []
         self.unresolved = 0
 
     def add(self, table, node_id, row, evidence):
@@ -248,7 +278,7 @@ def collectors(root, receipts):
 
 def gather(root, connection, correction_snapshot, learning_snapshot):
     """The ``Graph`` of the index behind ``connection`` and the counts of structured and prose documents."""
-    reader = Reader(root, connection, correction_snapshot)
+    reader = Reader(root, connection, correction_snapshot, learning_snapshot)
     graph, structured, prose = Graph(), [], []
     for entry in sorted(reader.documents(), key=lambda e: (receipt_number(e[0]), e[0])):
         found = records.structured("".join(text for _, text in entry[3])) if reader.known[entry[0]][2] == "text" else None
@@ -264,8 +294,8 @@ def gather(root, connection, correction_snapshot, learning_snapshot):
         origin["collector_receipt"] = collector.get("receipt_id")
         if kind == "work_item":
             key = records.identifier("wi", fields["system"], fields["instance"], fields["ref"])
-            row = {name: fields[name] for name in ("system", "instance", "type", "ref", "title", "status", "updated",
-                                                   "ci_ref")}
+            row = {name: fields[name] for name in ("system", "instance", "type", "ref", "title", "status", "updated")}
+            row["ci_refs"] = "; ".join(fields["ci_refs"])
             history = graph.revisions.setdefault(key, {})
             for older in history.values():
                 older["state"], older["superseded_by"] = "superseded", receipt_id
@@ -287,6 +317,7 @@ def gather(root, connection, correction_snapshot, learning_snapshot):
     learned(graph, reader, learning_snapshot)
     resolve(graph)
     catalog_revisions(graph, connection)
+    graph.documents = sorted((path, receipt_id, source_hash) for path, (source_hash, receipt_id, _) in reader.known.items())
     return graph, len(structured), len(prose)
 
 
@@ -304,25 +335,28 @@ def link_cmdb(graph):
 
 
 def reference_cis(graph, reader, structured):
-    """``references_ci`` edges from a work item to the one CMDB item of its own instance that its ``cmdb_ci`` field
-    names (by sys_id, else by unique name). A reference that names nothing, or two items, is counted unresolved."""
-    by_sys = {(row["instance"], row["sys_id"]): key for key, row in graph.rows["cmdb_items"].items()}
-    by_name = {}
-    for key, row in graph.rows["cmdb_items"].items():
-        by_name.setdefault((row["instance"], records.normal(row["name"])), []).append(key)
+    """``references_ci`` edges from a work item to each CMDB item that it names (a ServiceNow ``cmdb_ci`` field, or an
+    explicit ``Affects CI:`` line of a ticket or record body), by sys_id, else by name.
+
+    A ServiceNow record names items of its own instance only. A Jira ticket carries no instance, so it may name an
+    item of any instance, but only when exactly one item answers. A reference that names nothing, or two items, is
+    counted unresolved and gets no edge."""
+    items = graph.rows["cmdb_items"]
     for (path, _, _, lines), (kind, fields) in structured:
-        if kind != "work_item" or not fields["ci_ref"]:
+        if kind != "work_item" or not fields["ci_refs"]:
             continue
         key = records.identifier("wi", fields["system"], fields["instance"], fields["ref"])
         if graph.rows["work_items"].get(key) is None or sorted(graph.evidence[key])[0].split("#")[0] != path:
             continue
-        scope = fields["instance"]
-        named = by_name.get((scope, records.normal(fields["ci_ref"])), [])
-        target = by_sys.get((scope, fields["ci_ref"])) or (named[0] if len(named) == 1 else None)
-        if target is None:
-            graph.unresolved += 1
-            continue
-        graph.edge("references_ci", key, target, sorted(graph.evidence[key].items())[0][1])
+        scope = [(k, row) for k, row in sorted(items.items())
+                 if not fields["instance"] or row["instance"] == fields["instance"]]
+        for reference in fields["ci_refs"]:
+            found = [k for k, row in scope if row["sys_id"] == reference] or [
+                k for k, row in scope if records.normal(row["name"]) == records.normal(reference)]
+            if len(found) != 1:
+                graph.unresolved += 1
+                continue
+            graph.edge("references_ci", key, found[0], sorted(graph.evidence[key].items())[0][1])
 
 
 def statements(graph, reader, path, lines, scope=None, evidence_for=None, extra=None):
@@ -429,7 +463,7 @@ def catalog_revisions(graph, connection):
 # ---------------------------------------------------------------------------------------- writing
 
 COLUMNS = {
-    "work_items": ("system", "instance", "type", "ref", "title", "status", "updated", "ci_ref", "collector_receipt",
+    "work_items": ("system", "instance", "type", "ref", "title", "status", "updated", "ci_refs", "collector_receipt",
                    "observed_at", "upstream_effective_at", "scan_completeness"),
     "cmdb_items": ("instance", "sys_id", "name", "sys_class_name", "operational_status", "collector_receipt", "observed_at",
                    "upstream_effective_at", "scan_completeness"),
@@ -452,10 +486,13 @@ def write(connection, graph):
             connection.execute(f"INSERT INTO {table} (id,{','.join(columns)},receipt_id,path,locator,source_hash,"
                                f"confidence,correction_status) VALUES ({marks})", values)
             connection.executemany(
-                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 [(key, item["locator"], item["receipt_id"], item["path"], item["source_hash"],
                   canonical(item["confidence"]), item["correction_status"],
-                  canonical(item["attribution"]) if item.get("attribution") else None) for item in evidence])
+                  canonical(item["attribution"]) if item.get("attribution") else None, int(bool(item.get("whole"))),
+                  canonical(item.get("open_corrections", [])), canonical(item.get("learnings", [])))
+                 for item in evidence])
+    connection.executemany("INSERT INTO projected_documents VALUES (?,?,?)", graph.documents)
     for key, history in sorted(graph.revisions.items()):
         if key in graph.rows["work_items"]:
             connection.executemany(
@@ -471,7 +508,9 @@ def counts(connection):
 
 
 def build(root, manifest, db, config, manifest_hash, *, silver=None):
-    """Publish the projection of the fresh index at ``db``; the prior projection stays if anything fails."""
+    """Publish the projection of the fresh index at ``db``; the prior projection stays if anything fails.
+
+    Publication stays strict: it needs a current index (no pending documents), unlike reads of the result."""
     silver = Path(silver) if silver else location(db)
     if no_symlinks(silver) != silver or silver == db:
         fail("The projection must be its own regular file beside the index")
@@ -520,17 +559,102 @@ def build(root, manifest, db, config, manifest_hash, *, silver=None):
 
 # ---------------------------------------------------------------------------------------- reading
 
+WITHHOLD = ("superseded", "source-changed", "withdrawn")  # the row's cited text is no longer current
+FLAG = ("corrections-changed", "learnings-changed")       # newer, unprojected review of the cited locator
+LISTED = 20
+
+
+class Currency:
+    """What the published projection has not caught up with, and which of its rows that touches.
+
+    The projection is a snapshot: new manifest entries, newly indexed receipts and newer corrections or learnings
+    never make it unreadable. They are reported as ``pending`` and checked per row (``reasons``): a row whose cited
+    receipt was superseded or deselected, or whose source hash changed, is withheld; a row whose cited locator has
+    different open corrections, or a different set of accepted learnings, than it was built with is flagged."""
+
+    def __init__(self, target, connection, config, correction_snapshot, learning_snapshot, differing):
+        self.target, self.differing = target, differing
+        selected = {item["path"]: item for item in config.get("renditions", [])}
+        projected = {row[0]: row[1:] for row in target.execute("SELECT path,receipt_id,source_hash FROM projected_documents")}
+        indexed = {path for (path,) in connection.execute("SELECT path FROM rendition_documents")}
+        hashes = dict(connection.execute("SELECT path,hash FROM documents"))
+        self.superseded = {row[0] for row in connection.execute("SELECT receipt_id FROM superseded_receipts")}
+        pending = sorted((set(selected) | indexed) - set(projected))
+        self.pending = {"documents": len(pending), "paths": pending[:LISTED], "truncated": len(pending) > LISTED}
+        self.projected = projected
+        self.selected, self.indexed_hash = selected, hashes
+        self.connection = connection
+        placements = corrections.place(connection, correction_snapshot)
+        self.by_section = corrections.sections(connection, placements)
+        self.by_path = {}
+        for section_id, found in self.by_section.items():
+            path = connection.execute("SELECT path FROM sections WHERE id=?", (section_id,)).fetchone()[0]
+            self.by_path.setdefault(path, set()).update(p["entry"]["correction_id"] for p in found if p["open"])
+        self.accepted = {}
+        for record in (learning_snapshot.learnings if learning_snapshot is not None else ()):
+            if learning_snapshot.disposition(record["learning_id"]) == "accepted":
+                for citation in record["citations"]:
+                    if citation["type"] == "corpus":
+                        self.accepted.setdefault(citation["locator"], set()).add(record["learning_id"])
+        self.cache = {}
+
+    def open_now(self, row):
+        if row["whole"]:
+            return self.by_path.get(row["path"], set())
+        section = self.connection.execute(
+            "SELECT s.id FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+            (row["locator"],)).fetchone()
+        return {p["entry"]["correction_id"] for p in self.by_section.get(section["id"], []) if p["open"]} if section else set()
+
+    def row_reasons(self, row):
+        reasons = []
+        path = row["path"]
+        if row["receipt_id"] in self.superseded:
+            reasons.append("superseded")
+        if path not in self.selected or path not in self.indexed_hash:
+            reasons.append("withdrawn")  # deselected in the manifest, or gone from the published index
+        elif self.selected[path]["sha256"] != row["source_hash"] or self.indexed_hash[path] != row["source_hash"]:
+            reasons.append("source-changed")
+        if "withdrawn" not in reasons and set(json.loads(row["open_corrections"])) != self.open_now(row):
+            reasons.append("corrections-changed")
+        now = self.accepted.get(row["locator"], set()) | self.accepted.get(path, set())
+        if set(json.loads(row["learnings"])) != now:
+            reasons.append("learnings-changed")
+        return reasons
+
+    def reasons(self, owner):
+        """The reasons any evidence of ``owner`` is behind the sources, in a fixed order, without repeats."""
+        if owner not in self.cache:
+            found = set()
+            for row in self.target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,)):
+                found.update(self.row_reasons(row))
+            self.cache[owner] = [reason for reason in (*WITHHOLD, *FLAG) if reason in found]
+        return self.cache[owner]
+
+    def withheld(self, owner):
+        return any(reason in WITHHOLD for reason in self.reasons(owner))
+
+    def summary(self):
+        return {"projection_current": not self.differing and not self.pending["documents"],
+                "metadata_differs": self.differing, "pending": self.pending,
+                "note": "Rows are served from the last published projection. Pending documents are not in it yet; "
+                        "a row whose cited receipt was superseded or deselected, or whose source hash changed, is "
+                        "withheld; one with newer corrections or accepted-learning changes is flagged `behind`. "
+                        "Unreviewed learnings never affect it. Run silver build to catch up."}
+
+
 @contextmanager
 def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
-    """Yield ``(index connection, projection connection)`` after the same stale-read refusal ``LCTX`` reads make."""
+    """Yield ``(index connection, projection connection, Currency)`` for the last published projection.
+
+    Only a missing or foreign projection, or one written by other code, for another audience, policy or corpus
+    (``REFUSING``), is refused. New documents, a changed manifest, a rebuilt index and newer corrections or
+    learnings do not refuse anything: ``Currency`` reports them and judges each row."""
     silver = Path(silver) if silver else location(db)
-    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
-        reasons = stale()
-        if reasons:
-            fail("Index is stale; run build. " + "; ".join(reasons))
-        if not silver.is_file():
-            fail(f"Silver projection missing: {silver}; run silver build")
-        no_symlinks(silver)
+    if not silver.is_file():
+        fail(f"Silver projection missing: {silver}; run silver build")
+    no_symlinks(silver)
+    with closing(readonly(db)) as connection:
         target = sqlite3.connect(f"file:{silver}?mode=ro", uri=True)
         target.row_factory = sqlite3.Row
         try:
@@ -538,11 +662,15 @@ def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
                     or target.execute("PRAGMA user_version").fetchone()[0] != SCHEMA):
                 fail(f"Refusing non-projection database or unsupported schema: {silver}")
             actual = dict(target.execute("SELECT key,value FROM metadata"))
-            expected = expected_metadata(index_metadata(connection), *overlays(root))
-            changed = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
-            if changed:
-                fail("Silver projection is stale; run silver build. metadata changed: " + ", ".join(changed))
-            yield connection, target
+            correction_snapshot, learning_snapshot = overlays(root)
+            expected = expected_metadata(index_metadata(connection), correction_snapshot, learning_snapshot)
+            differing = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
+            refused = [key for key in differing if key in REFUSING]
+            if refused:
+                fail("Silver projection was built by other code or for another audience, policy or corpus; "
+                     "run silver build. metadata changed: " + ", ".join(refused))
+            yield connection, target, Currency(target, connection, config, correction_snapshot, learning_snapshot,
+                                               differing)
         finally:
             target.close()
 
@@ -575,31 +703,53 @@ def label_of(target, node_id):
     return None
 
 
-def query(target, table, *, text=None, node=None, limit=10):
+def query(target, table, *, text=None, node=None, limit=10, currency=None):
     """Rows of ``table`` whose name or title contains ``text`` (whole words, case folded), each with its
     evidence, confidence and open-correction status; with ``node`` the one row of that ID. Nodes carry
-    every edge touching them (``edges``), so one call answers who participates in, governs or depends on a node."""
+    every edge touching them (``edges``), so one call answers who participates in, governs or depends on a node.
+
+    With ``currency`` (from ``open_projection``) each row is judged against the sources it cites: a row, or an edge,
+    whose cited receipt was superseded or deselected or whose source hash changed is withheld and counted in
+    ``withheld``; one with newer corrections or accepted-learning changes stays and carries ``behind`` (the reasons).
+    The result's ``projection`` says what is pending, so an old row is served and a new document is reported."""
     if table not in NAMES:
         fail("--table must be one of " + ", ".join(NAMES))
     if type(limit) is not int or not 1 <= limit <= 100:
         fail("--limit must be between 1 and 100")
     column = NAMES[table]
-    rows = [row for row in target.execute(f"SELECT * FROM {table} ORDER BY id")
-            if (node is None or row["id"] == node)
-            and (text is None or records.normal(text) in records.normal(" ".join(
-                str(row[c]) for c in (column, *( ("ref",) if table == "work_items" else ())))))]
+    rows, withheld = [], 0
+    for row in target.execute(f"SELECT * FROM {table} ORDER BY id"):
+        if ((node is not None and row["id"] != node) or (text is not None and records.normal(text) not in records.normal(
+                " ".join(str(row[c]) for c in (column, *(("ref",) if table == "work_items" else ())))))):
+            continue
+        if currency is not None and currency.withheld(row["id"]):
+            withheld += 1
+            continue
+        rows.append(row)
     shown = []
     for row in rows[:limit]:
         item = view(target, table, row)
-        item["edges"] = [{"edge_type": edge["edge_type"], "direction": "out" if edge["from_id"] == row["id"] else "in",
-                          "other_id": edge["to_id"] if edge["from_id"] == row["id"] else edge["from_id"],
-                          "other": label_of(target, edge["to_id"] if edge["from_id"] == row["id"] else edge["from_id"]),
-                          "confidence": confidence.codes(json.loads(edge["confidence"])),
-                          "correction_status": edge["correction_status"], "evidence": evidence_of(target, edge["id"])}
-                         for edge in target.execute("SELECT * FROM ontology_edges WHERE from_id=? OR to_id=? ORDER BY id",
-                                                    (row["id"], row["id"]))]
+        if currency is not None and currency.reasons(row["id"]):
+            item["behind"] = currency.reasons(row["id"])
+        item["edges"] = []
+        for edge in target.execute("SELECT * FROM ontology_edges WHERE from_id=? OR to_id=? ORDER BY id",
+                                   (row["id"], row["id"])):
+            other = edge["to_id"] if edge["from_id"] == row["id"] else edge["from_id"]
+            if currency is not None and (currency.withheld(edge["id"]) or currency.withheld(other)):
+                continue
+            entry = {"edge_type": edge["edge_type"], "direction": "out" if edge["from_id"] == row["id"] else "in",
+                     "other_id": other, "other": label_of(target, other),
+                     "confidence": confidence.codes(json.loads(edge["confidence"])),
+                     "correction_status": edge["correction_status"], "evidence": evidence_of(target, edge["id"])}
+            if currency is not None and currency.reasons(edge["id"]):
+                entry["behind"] = currency.reasons(edge["id"])
+            item["edges"].append(entry)
         shown.append(item)
-    return {"table": table, "matching": len(rows), "rows": shown, "truncated": len(rows) > limit}
+    result = {"table": table, "matching": len(rows), "rows": shown, "truncated": len(rows) > limit,
+              "withheld": withheld}
+    if currency is not None:
+        result["projection"] = currency.summary()
+    return result
 
 
 def main(argv=None):
@@ -610,7 +760,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build")
     commands.add_parser("status")
-    ask = commands.add_parser("query", help="Read-only rows with evidence; refuses a stale index or projection")
+    ask = commands.add_parser("query", help="Read-only rows with evidence from the last published projection; reports pending documents")
     ask.add_argument("--table", choices=sorted(NAMES), required=True)
     ask.add_argument("--text", help="whole-phrase match on the name, title or reference")
     ask.add_argument("--id")
@@ -624,10 +774,11 @@ def main(argv=None):
         if args.command == "build":
             result = build(root, manifest, db, config, manifest_hash)
         else:
-            with open_projection(root, manifest, db, config, manifest_hash) as (_, target):
-                result = ({"command": "silver-status", "fresh": True, **counts(target)} if args.command == "status"
-                          else {"command": "silver-query", **query(target, args.table, text=args.text,
-                                                                  node=args.id, limit=args.limit)})
+            with open_projection(root, manifest, db, config, manifest_hash) as (_, target, currency):
+                result = ({"command": "silver-status", **counts(target), "projection": currency.summary()}
+                          if args.command == "status"
+                          else {"command": "silver-query", **query(target, args.table, text=args.text, node=args.id,
+                                                                  limit=args.limit, currency=currency)})
         print(json.dumps({"notice": NOTICE, **result}, ensure_ascii=False))
         return 0
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:

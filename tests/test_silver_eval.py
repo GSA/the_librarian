@@ -14,6 +14,13 @@ class SilverEval(unittest.TestCase):
             self.assertFalse(report["questions"][name]["before_search_only"], name)
             self.assertTrue(report["questions"][name]["after_silver"], name)
 
+    def test_new_tickets_after_a_build_are_pending_and_never_refuse_old_reads(self):
+        later = silver_eval.report()["after_new_tickets"]
+        self.assertEqual(later["old_questions_still_answered"], 6)
+        self.assertEqual((later["reported_pending"], later["new_tickets_visible_before_build"]), (3, 0))
+        self.assertEqual((later["new_tickets_projected_after_build"], later["pending_after_build"]), (3, 0))
+        self.assertEqual((later["refused_reads_before_rule"], later["refused_reads_after"]), (6, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

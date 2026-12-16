@@ -51,7 +51,7 @@ def text_of(value):
 def structured(text):
     """``(kind, fields)`` for a retained structured record's text, else ``None``.
 
-    Kinds: ``work_item`` (``system``, ``type``, ``ref``, ``title``, ``status``, ``updated``, ``body``, ``ci_ref``, ``instance``),
+    Kinds: ``work_item`` (``system``, ``type``, ``ref``, ``title``, ``status``, ``updated``, ``body``, ``ci_refs``, ``instance``),
     ``cmdb_item`` (``sys_id``, ``name``, ``sys_class_name``, ``operational_status``) and
     ``cmdb_relationship`` (``sys_id``, ``type``, ``parent``, ``child``).
     """
@@ -70,7 +70,9 @@ def structured(text):
                 "system": "servicenow", "type": table, "ref": text_of(value.get("number")) or sys_id,
                 "title": text_of(fields.get("short_description")), "status": text_of(fields.get("state")),
                 "updated": text_of(fields.get("sys_updated_on")) or text_of(value.get("upstream_version")),
-                "body": text_of(fields.get("description")), "ci_ref": text_of(fields.get("cmdb_ci")),
+                "body": text_of(fields.get("description")),
+                "ci_refs": list(dict.fromkeys(
+                    [r for r in [text_of(fields.get("cmdb_ci"))] if r] + ci_references(text_of(fields.get("description"))))),
                 "instance": instance, "anchor": '"sys_id"'}
         if table == "cmdb_rel_ci":
             return "cmdb_relationship", {
@@ -83,11 +85,32 @@ def structured(text):
                 "operational_status": text_of(fields.get("operational_status")), "instance": instance, "anchor": '"sys_id"'}
         return None
     if all(isinstance(value.get(key), str) and value[key].strip() for key in ("key", "summary", "status")):
+        # The Collector's ``normalized-ticket`` holds ``description_text`` and ``comments[*].body_text``;
+        # ``description`` is read as a fallback for an older or hand-made record.
+        comments = [text_of(c.get("body_text", c.get("body"))) for c in value.get("comments") or ()
+                    if isinstance(c, dict)]
+        body = "\n".join([text_of(value.get("description_text") or value.get("description")), *comments])
         return "work_item", {
             "system": "jira", "type": "jira_issue", "ref": value["key"].strip(), "title": value["summary"].strip(),
-            "status": value["status"].strip(), "updated": text_of(value.get("updated")),
-            "body": text_of(value.get("description")), "ci_ref": "", "instance": "", "anchor": '"key"'}
+            "status": value["status"].strip(), "updated": text_of(value.get("updated")), "body": body,
+            "ci_refs": ci_references(body), "instance": "", "anchor": '"key"'}
     return None
+
+
+_CI_LINE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+)?(?:\*\*|__)?(?:affects ci|configuration items?|ci)(?:\*\*|__)?\s*:\s*(\S.*?)\s*$", re.I)
+
+
+def ci_references(text):
+    """The configuration items a ticket or record body names on explicit ``Affects CI:`` / ``CI:`` /
+    ``Configuration item:`` lines (outside fenced code), comma or semicolon separated, in order, without repeats."""
+    lines = list(enumerate(text.splitlines(), 1))
+    code = fenced_lines(lines)
+    found = []
+    for number, line in lines:
+        match = None if number in code else _CI_LINE.match(line)
+        if match:
+            found.extend(name.strip(" `*_.") for name in re.split(r"[;,]", match[1]) if name.strip(" `*_."))
+    return list(dict.fromkeys(found))
 
 
 def statement(line):
