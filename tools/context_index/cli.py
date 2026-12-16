@@ -13,6 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
     search, validate_db_path,
 )
+from tools.context_index import snapshot as published
 from tools.context_index import (
     answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
@@ -266,13 +267,13 @@ def main(argv=None):
                 result = build(root, manifest, db, config, manifest_hash)
         else:
             with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
-                reasons = stale()
-                if reasons:
+                state = published.assess(connection, root, manifest, db, config, manifest_hash)
+                if state.reasons:
                     if args.command == "status":
-                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
+                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
                                                   database=str(db), **count_index(connection)), ensure_ascii=False))
-                    fail("Index is stale; run build. " + "; ".join(reasons))
-                retriever = (registry.retriever("local", connection=connection, root=root, config=config,
+                    fail("Index is stale; run build. " + "; ".join(state.reasons))
+                retriever = (registry.retriever("local", connection=connection, root=root, config=state.config,
                                                 as_of=getattr(args, "as_of", None))
                              if args.command in RETRIEVER_COMMANDS else None)
                 if args.command == "status":
@@ -283,7 +284,10 @@ def main(argv=None):
                                       claim_corrections=corrections.summary(connection, corrections.load(root)),
                                       validity=document_validity.read(connection, root, args.as_of).summary(connection),
                                       agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                      integrity=integrity_flags.load(connection).summary())
+                                      integrity=integrity_flags.load(connection).summary(),
+                                      stale_documents=len(state.stale),
+                                      stale_paths=[{"path": path, "reason": reason}
+                                                   for path, reason in sorted(state.stale.items())[:published.LISTED]])
                 elif args.command == "search":
                     result = search(connection, args.query, args.limit, args.path, root=root,
                                     low_confidence=args.low_confidence, as_of=args.as_of,
@@ -305,9 +309,11 @@ def main(argv=None):
                 elif args.command == "evidence-check":
                     result = evidence.check(connection, evidence_text, root=root)
                 # Refuse a result if the inputs changed while assembling it.
-                reasons = stale()
-                if reasons:
-                    fail("Index became stale during read; run build. " + "; ".join(reasons))
+                after = published.assess(connection, root, manifest, db, config, manifest_hash)
+                if after.reasons or after.stale != state.stale or after.pending != state.pending:
+                    fail("Index became stale during read; run build. " + "; ".join(after.reasons))
+                if args.command != "evidence-render":
+                    published.stamp_stale(state.stamp(result), state)
         if args.command == "evidence-render":
             sys.stdout.write(result)
             return 0

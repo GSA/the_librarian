@@ -12,7 +12,7 @@ from tools.context_index import (
     confidence, contradictions, corrections, flags as integrity_flags, renditions, validity as document_validity,
 )
 from tools.context_index.context_index import (
-    REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
+    REFERENCE, canonical_locator, envelope, fail, get_section, has_table, stale_documents, visible_lines,
 )
 
 
@@ -104,6 +104,20 @@ def superseded_packet(connection, requested, root=None, command="get"):
             f"replacement locator in {row['superseded_by_receipt']}."
         ),
     )
+
+
+def changed_packet(connection, requested, selected, reason, root=None, command="get"):
+    """A text-free ``status: "stale"`` packet for a published document that changed since publication."""
+    path = selected["path"]
+    current = connection.execute("SELECT hash FROM documents WHERE path=?", (path,)).fetchone()["hash"]
+    rendition = connection.execute("SELECT payload FROM rendition_documents WHERE path=?", (path,)).fetchone()
+    return envelope(
+        root=root, command=command, status="stale", requested_locator=requested, path=path,
+        reason=reason, published_source_hash=current,
+        receipt_id=None if rendition is None else json.loads(rendition[0]).get("receipt_id"),
+        caveat=(f"The published document {path} changed since the index was published ({reason}); its "
+                "published text is not served as current. Other documents are unaffected. Rebuild the "
+                "index to publish the change."))
 
 
 def validate_source_hash(value):
@@ -231,6 +245,9 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         return validity.stamp(unresolved)
     whole = _document_locators(connection, requested)
     selected = get_section(connection, whole[0] if whole else requested, root)
+    changed = stale_documents(connection).get(selected["path"])
+    if changed is not None:
+        return validity.stamp(changed_packet(connection, requested, selected, changed, root))
     if expected_source_hash is not None:
         stale = stale_packet(connection, requested, requested if whole else selected["locator"],
                              selected["path"], expected_source_hash, root=root)

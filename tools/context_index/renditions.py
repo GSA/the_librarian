@@ -198,7 +198,7 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True):
     for item in selections:
         piece, kept = _check_selection(work, item)
         if keep:
-            result.append(kept)
+            result.append((*kept, _pin(piece)))
         pieces.append(piece)
     return result, engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
 
@@ -209,6 +209,11 @@ def _combine(pieces, review_state, superseded_rows=()):
     if not superseded_rows:
         return base
     return "[" + base + ", " + json.dumps(list(superseded_rows), sort_keys=True) + "]"
+
+
+def _pin(piece):
+    """The per-document pin an index records for one selection's identity JSON."""
+    return hashlib.sha256(piece.encode("utf-8")).hexdigest()
 
 
 def pinned_identity(root, config, engine, review_snapshot=None):
@@ -224,6 +229,43 @@ def pinned_identity(root, config, engine, review_snapshot=None):
     selections = config.get("renditions", [])
     if not selections:
         return ""
+    pieces, review_state, superseded_rows = _pinned(root, config, engine, review_snapshot)
+    return engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+
+
+def pinned_pins(root, config, engine, paths):
+    """``{path: pin}`` of the selections named in ``paths``, from the catalog's pins alone (no file opened).
+
+    The same per-document pins a build records (``document_pins``); a snapshot reader compares them
+    to find which indexed renditions changed without refusing the whole index."""
+    chosen = {**config, "renditions": [i for i in config.get("renditions", []) if i["path"] in paths]}
+    if not chosen["renditions"]:
+        return {}
+    pieces, _, _ = _pinned(root, chosen, engine, None, supersession=False)
+    return {item["path"]: _pin(piece) for item, piece in zip(chosen["renditions"], pieces)}
+
+
+def newer_versions(root, config, engine, paths):
+    """The ``paths`` of selections whose original has a newer version in the catalog (a ``version-of``
+    edge into it): the document is superseded and must not be served as current."""
+    chosen = [item for item in config.get("renditions", []) if item["path"] in paths]
+    if not chosen:
+        return set()
+    from tools.catalog import pins
+    found = set()
+    with pins.snapshot(root) as snapshot:
+        for start in range(0, len(chosen), pins.CHUNK):
+            part = chosen[start:start + pins.CHUNK]
+            heads = {rid: json.loads(text) for rid, text in snapshot.texts(i["receipt_id"] for i in part).items()}
+            originals = {rid: head["data"]["artifact_id"] for rid, head in heads.items()}
+            newer = snapshot.version_children(originals.values())
+            found.update(item["path"] for item in part if newer.get(originals.get(item["receipt_id"])))
+    return found
+
+
+def _pinned(root, config, engine, review_snapshot, supersession=True):
+    """``(pieces, review state, superseded rows)`` of ``config``'s selections from the catalog pins."""
+    selections = config["renditions"]
     from tools.catalog import pins
     reviewed = any(item["format"] == "docling" or "review_event_ids" in item for item in selections)
     if reviewed and review_snapshot is None:
@@ -241,8 +283,8 @@ def pinned_identity(root, config, engine, review_snapshot=None):
                 name for item in part for name in _rendition_ids(item))
             for item in part:
                 pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
-        superseded_rows = _superseded(snapshot, selections, engine)
-    return engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+        superseded_rows = _superseded(snapshot, selections, engine) if supersession else []
+    return pieces, review_state, superseded_rows
 
 
 def _superseded(snapshot, selections, engine):
@@ -983,13 +1025,14 @@ def heading_sections(value, rows, lines):
 
 
 def store(connection, selected, engine, superseded_rows=()):
-    for item, raw, value, metadata, label in selected:
+    for item, raw, value, metadata, label, pin in selected:
         path = item["path"]
         connection.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (
             path, item["sha256"], "machine-rendition-not-independent-evidence", "[]", "{}",
         ))
         connection.execute("INSERT INTO document_confidence VALUES (?,?,?)",
                            (path, label["level"], json.dumps(label, ensure_ascii=False)))
+        connection.execute("INSERT INTO document_pins VALUES (?,?)", (path, pin))
         connection.execute("INSERT INTO rendition_documents VALUES (?,?)",
                            (path, json.dumps(metadata, ensure_ascii=False)))
         ids = {}

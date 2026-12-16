@@ -165,6 +165,7 @@
   "tools/context_index/corrections.py",
   "tools/context_index/validity.py",
   "tools/context_index/proof_cache.py",
+  "tools/context_index/snapshot.py",
   "tools/context_index/flags.py",
   "tools/context_index/evidence.py",
   "tools/context_index/forked.py",
