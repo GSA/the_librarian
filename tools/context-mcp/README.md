@@ -170,7 +170,7 @@ it is never retrieval context and no tool reads it. Summarize it without bodies:
 librarian-audit --root <root> report [--log PATH]
 ```
 
-See the [current-state design](../../docs/design/current-state.md) (observation).
+See the [current-state design](../../docs/design/current-state/observation-audit-log-and-diagnostics.md) (observation).
 
 ## Answer cards
 
