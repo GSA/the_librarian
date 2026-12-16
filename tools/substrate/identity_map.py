@@ -194,7 +194,7 @@ def repin(root, store, candidates):
     keys = ("artifact_id", "backend_document_id", "backend_version_id", "backend_blob_sha256")
 
     def apply(connection, state):
-        updates = []
+        updates, seen = [], set()
         for candidate in candidates:
             if not all(isinstance(candidate.get(key), str) for key in keys):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Candidate lacks " + ", ".join(keys))
@@ -203,11 +203,14 @@ def repin(root, store, candidates):
                 (store.name, candidate["artifact_id"])).fetchone()
             if row is None:
                 raise DocumentStoreFailure(UNKNOWN_BINDING, "No identity map binding for: " + candidate["artifact_id"])
+            if row["rowid"] in seen:
+                raise DocumentStoreFailure(AMBIGUOUS_BINDING, "More than one candidate for: " + row["artifact_id"])
+            seen.add(row["rowid"])
             pin = _pin(connection, row["artifact_id"])
             if candidate["backend_blob_sha256"] != pin["blob_sha256"]:
                 raise _mismatch(pin, candidate["backend_blob_sha256"])
-            if (row["source_sha256"], row["rendition_sha256"], row["backend_blob_sha256"]) == (
-                    pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"]):
+            if (row["source_sha256"], row["rendition_path"], row["rendition_sha256"], row["backend_blob_sha256"]) == (
+                    pin["source_sha256"], pin["rendition_path"], pin["rendition_sha256"], pin["blob_sha256"]):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Binding is not stale (use rebind): " + row["artifact_id"])
             updates.append((row["rowid"], pin, candidate))
         trigger = "substrate_identity_fixed"
@@ -215,10 +218,11 @@ def repin(root, store, candidates):
         done = []
         for rowid, pin, candidate in updates:
             connection.execute(
-                "UPDATE substrate_identity_map SET source_sha256=?,rendition_sha256=?,backend_blob_sha256=?,"
-                "backend_document_id=?,backend_version_id=?,bound_at_revision=?,bound_at=? WHERE rowid=?",
-                (pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"], candidate["backend_document_id"],
-                 candidate["backend_version_id"], state["revision"], now(), rowid))
+                "UPDATE substrate_identity_map SET source_sha256=?,rendition_path=?,rendition_sha256=?,"
+                "backend_blob_sha256=?,backend_document_id=?,backend_version_id=?,bound_at_revision=?,bound_at=? "
+                "WHERE rowid=?",
+                (pin["source_sha256"], pin["rendition_path"], pin["rendition_sha256"], pin["blob_sha256"],
+                 candidate["backend_document_id"], candidate["backend_version_id"], state["revision"], now(), rowid))
             done.append(dict(connection.execute("SELECT * FROM substrate_identity_map WHERE rowid=?",
                                                 (rowid,)).fetchone()))
         connection.execute(storage.IDENTITY_OBJECTS[trigger][1])
@@ -271,19 +275,50 @@ def _held(store, handle):
     return True
 
 
+def _current(snapshot, rows):
+    """``[(row, pin)]``: what the catalog pins now for each binding. ``pin["usable"]`` is false unless the
+    artifact is still a present, hashed original or rendition (and a rendition's original is too), so a
+    binding on a deleted, unresolved or unhashed artifact fails closed. ``pin["path"]`` is never null."""
+    data = {}
+    for artifact_id, text in snapshot.texts([row["artifact_id"] for row in rows]).items():
+        record = json.loads(text)
+        if record["kind"] == "artifact":
+            data[artifact_id] = record["data"]
+    parents = {key: json.loads(text)["data"] for key, text in snapshot.texts(
+        [d["parent_id"] for d in data.values() if d.get("parent_id")]).items() if json.loads(text)["kind"] == "artifact"}
+    found = []
+    for row in rows:
+        d = data.get(row["artifact_id"])
+        role = d["role"] if d else RENDITION if row["rendition_path"] else ORIGINAL
+        usable = d is not None and d["role"] in (ORIGINAL, RENDITION) and d["presence"] == "present" \
+            and d["sha256"] is not None
+        source = d["sha256"] if d else None
+        if usable and d["role"] == RENDITION:
+            parent = parents.get(d["parent_id"])
+            usable = parent is not None and parent["presence"] == "present" and parent["sha256"] is not None
+            source = parent["sha256"] if usable else None
+        found.append((row, {"path": (d and d["path"]) or row["rendition_path"] or row["artifact_id"], "role": role,
+                            "blob_sha256": d["sha256"] if usable else row["backend_blob_sha256"],
+                            "source_sha256": source, "usable": usable}))
+    return found
+
+
 def _binding(snapshot, store, version_id):
     rows = snapshot.identity_rows(backend_kind=store.name, version_id=version_id)
     if not rows:
         raise DocumentStoreFailure(UNKNOWN_BINDING, "No identity map binding for handle: " + version_id)
-    artifact = json.loads(snapshot.texts([rows[0]["artifact_id"]])[rows[0]["artifact_id"]])["data"]
-    pin = {"path": artifact["path"], "role": artifact["role"], "blob_sha256": artifact["sha256"]}
-    return rows[0], pin
+    [(row, pin)] = _current(snapshot, rows)
+    if not pin["usable"]:
+        raise _mismatch(pin, None, "missing")
+    return row, pin
 
 
 def _check(row, pin, found):
     """Raise ``IntegrityMismatch`` unless ``found`` is the hash the catalog pins and the binding recorded."""
-    if found != pin["blob_sha256"] or found != row["backend_blob_sha256"]:
-        raise _mismatch(pin, found, "hash-differs" if found != pin["blob_sha256"] else "binding-stale")
+    if found != pin["blob_sha256"]:
+        raise _mismatch(pin, found, "hash-differs")
+    if found != row["backend_blob_sha256"] or row["source_sha256"] != pin["source_sha256"]:
+        raise _mismatch(pin, found, "binding-stale")
 
 
 def get(root, store, version_id):
@@ -313,29 +348,35 @@ def read_verified(root, store, version_id):
 
 def audit(root, store, *, limit=1000):
     """Mismatches (the integrity audit's entries) among the bindings of ``store``: each blob is read and hashed
-    against the catalog pin. Read-only; ``integrity.audit(root, stores=[store])`` merges it into its report."""
+    against the catalog pin. Read-only; ``integrity.audit(root, stores=[store])`` merges it into its report.
+    A backend failure other than an unknown or altered blob (an outage, a timeout) is raised, not reported
+    as a change."""
     with pins.snapshot(root, write=False) as snapshot:
         rows = snapshot.identity_rows(backend_kind=store.name)
-        texts = snapshot.texts([row["artifact_id"] for row in rows])
+        current = _current(snapshot, rows)
     found = []
-    for row in rows:
-        data = json.loads(texts[row["artifact_id"]])["data"] if row["artifact_id"] in texts else None
-        if data is None:
-            problem, actual = "missing", None
+    for row, pin in current:
+        actual = problem = None
+        if not pin["usable"]:
+            problem = "missing"
         else:
-            problem, actual = None, None
             try:
                 actual = hashlib.sha256(store.read(row["backend_version_id"])).hexdigest()
             except DocumentStoreFailure as error:
-                problem = "hash-differs" if error.code == INTEGRITY_MISMATCH else "missing"
-            if problem is None and actual != data["sha256"]:
+                if error.code == INTEGRITY_MISMATCH:
+                    problem = "hash-differs"
+                elif error.code == UNKNOWN_VERSION:
+                    problem = "missing"
+                else:
+                    raise
+            if problem is None and actual != pin["blob_sha256"]:
                 problem = "hash-differs"
-            elif problem is None and actual != row["backend_blob_sha256"]:
+            elif problem is None and (actual != row["backend_blob_sha256"]
+                                      or row["source_sha256"] != pin["source_sha256"]):
                 problem = "binding-stale"
         if problem is not None:
             found.append({
-                "path": data["path"] if data else row["rendition_path"], "problem": problem,
-                "kind": integrity._kind(data["role"] if data else RENDITION if row["rendition_path"] else ORIGINAL),
-                "expected": data["sha256"] if data else row["backend_blob_sha256"], "found": actual,
+                "path": pin["path"], "problem": problem, "kind": integrity._kind(pin["role"]),
+                "expected": pin["blob_sha256"], "found": actual,
                 "record": row["artifact_id"], "receipt": row["receipt_id"], "backend": row["backend_kind"]})
     return found[:limit], len(found), len(rows)

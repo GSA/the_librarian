@@ -374,6 +374,103 @@ class AuditTests(MapCase):
         self.assertEqual(item["problem"], "missing")
 
 
+class FailClosedTests(MapCase):
+    def edit(self, artifact_id, receipt="D1", **changes):
+        record = next(r for r in catalog.read_records(self.root, receipt=receipt)["records"]
+                      if r["id"] == artifact_id)
+        record["data"].update(changes)
+        catalog.submit(self.root, [record], actor="test-runner", request_id="edit-" + "-".join(changes),
+                       expected_state=self.state()["state_token"], reason="Synthetic catalog change")
+
+    def test_a_deleted_or_unresolved_artifact_is_neither_served_nor_audited_clean(self):
+        for presence in ("reported-deleted", "unresolved"):
+            with self.subTest(presence=presence):
+                self.setUp()
+                ids = self.put("sub-1", ONE)
+                handle = self.bind(self.bank, ids["artifact_id"], ONE)["backend_version_id"]
+                self.edit(ids["artifact_id"], presence=presence)
+                for call in (identity_map.get, identity_map.read_verified):
+                    with self.assertRaises(integrity.IntegrityMismatch) as raised:
+                        call(self.root, self.bank, handle)
+                    self.assertEqual(raised.exception.mismatch["problem"], "missing")
+                [item] = [i for i in integrity.audit(self.root, stores=[self.bank])["items"] if i.get("backend")]
+                self.assertEqual((item["problem"], item["record"]), ("missing", ids["artifact_id"]))
+
+    def test_an_unhashed_pathless_original_fails_closed_with_a_named_audit_entry_that_flags_its_document(self):
+        self.put("sub-1", ONE)
+        self.select("D1")
+        original = "A-upload-sub-1-original"
+        handle = self.bind(self.bank, original, ONE)["backend_version_id"]
+        self.edit(original, presence="unresolved", path=None, sha256=None, hash_basis="unknown")
+        with self.assertRaises(integrity.IntegrityMismatch):  # not a TypeError
+            identity_map.read_verified(self.root, self.bank, handle)
+        report = integrity.audit(self.root, stores=[self.bank])
+        [item] = [i for i in report["items"] if i.get("backend")]
+        self.assertEqual((item["path"], item["kind"], item["receipt"]), (original, "original", "D1"))
+        self.assertTrue(flags.record(self.db, report, "2026-01-01T00:00:00+00:00", flags.identity(self.db)))
+        with closing(index.readonly(self.db)) as db:
+            self.assertIn("integrity-changed", json.dumps(index.search(db, "alpha", 10, None, root=self.root)))
+
+    def test_a_backend_outage_in_the_audit_is_raised_not_reported_as_a_missing_blob(self):
+        ids = self.put("sub-1", ONE)
+        handle = self.bind(self.bank, ids["artifact_id"], ONE)["backend_version_id"]
+
+        def outage(version_id):
+            raise DocumentStoreFailure("backend-unavailable")
+        self.bank.read = outage
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            identity_map.audit(self.root, self.bank)
+        self.assertEqual(raised.exception.code, "backend-unavailable")
+        del self.bank.read
+        self.assertEqual(identity_map.audit(self.root, self.bank)[1], 0)
+        self.assertEqual(identity_map.read_verified(self.root, self.bank, handle), ONE)
+
+    def test_a_rendition_whose_original_was_repinned_is_stale(self):
+        self.put("sub-1", ONE)
+        self.select("D1")
+        child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                     if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+        rendition_bytes = (self.root / child["data"]["path"]).read_bytes()
+        handle = self.bind(self.bank, child["id"], rendition_bytes)["backend_version_id"]
+        self.assertEqual(identity_map.read_verified(self.root, self.bank, handle), rendition_bytes)
+        self.edit("A-upload-sub-1-original", sha256=sha(TWO))
+        with self.assertRaises(integrity.IntegrityMismatch) as raised:
+            identity_map.read_verified(self.root, self.bank, handle)
+        self.assertEqual(raised.exception.mismatch["problem"], "binding-stale")
+        [item] = [i for i in integrity.audit(self.root, stores=[self.bank])["items"] if i.get("backend")]
+        self.assertEqual((item["problem"], item["kind"]), ("binding-stale", "extraction"))
+
+    def test_repin_refuses_two_candidates_for_one_artifact_and_writes_nothing(self):
+        ids = self.put("sub-1", ONE)
+        before = self.bind(self.bank, ids["artifact_id"], ONE)
+        self.edit(ids["artifact_id"], sha256=sha(TWO))
+        candidates = []
+        for _ in range(2):
+            new = self.bank.put_unchecked(TWO)
+            candidates.append({"artifact_id": ids["artifact_id"], "backend_document_id": new.document_id,
+                               "backend_version_id": new.version_id, "backend_blob_sha256": new.sha256})
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            identity_map.repin(self.root, self.bank, candidates)
+        self.assertEqual(raised.exception.code, AMBIGUOUS_BINDING)
+        self.assertEqual(self.rows(), [before])
+
+    def test_repin_follows_a_changed_rendition_path(self):
+        self.put("sub-1", ONE)
+        self.select("D1")
+        child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                     if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+        raw = (self.root / child["data"]["path"]).read_bytes()
+        self.bind(self.bank, child["id"], raw)
+        moved = child["data"]["path"] + ".moved"
+        (self.root / moved).write_bytes(raw + b"\nmore\n")
+        self.edit(child["id"], path=moved, sha256=sha(raw + b"\nmore\n"), bytes=len(raw) + 6)
+        new = self.bank.put_unchecked(raw + b"\nmore\n")
+        [row] = identity_map.repin(self.root, self.bank, [{
+            "artifact_id": child["id"], "backend_document_id": new.document_id,
+            "backend_version_id": new.version_id, "backend_blob_sha256": new.sha256}])
+        self.assertEqual((row["rendition_path"], row["rendition_sha256"]), (moved, sha(raw + b"\nmore\n")))
+
+
 class RebindTests(MapCase):
     def candidates(self, bank, blobs):
         found = []

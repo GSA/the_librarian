@@ -172,7 +172,8 @@
   successor; two successors raise `ambiguous-chain`.
 - **Integrity.** `read` re-hashes the retained file against the catalog pin (`context_index.integrity.read_verified`)
   and refuses changed, missing or unsafe bytes. `verify_integrity` returns `False` for those instead of
-  raising. `audit_integrity` is `integrity.audit` unchanged (report shape, exit status, `--record`).
+  raising. `audit_integrity` is `integrity.audit` unchanged (report shape, exit status, `--record`); with bound
+  backend stores, `integrity.audit(stores=[...])` also reports their changed blobs ([substrate identity map](../substrate-identity-map.md)).
 - **Change feed.** `changes(cursor)` lists original versions written after the cursor in catalog order, plus the
   version each one corrected (its `superseded_by` changed). The cursor is `<catalog store id>:<revision>:<ordinal>`.
   A cursor from another catalog, malformed, or at a position no write occupies (past the head, or between writes) raises `cursor-expired`; it never restarts from the
