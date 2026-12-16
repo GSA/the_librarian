@@ -13,7 +13,6 @@ publication and evals keep using it. A reader does not: ``assess`` splits what c
 
 The strict check runs first; only when it reports something does ``assess`` classify the difference.
 """
-from datetime import datetime, timezone
 import json
 
 from tools.context_index import context_index as index
