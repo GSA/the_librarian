@@ -28,6 +28,8 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/cli.py", "tools/context_index/compact_records.py",
     "tools/context_index/conflicts.py",
     "tools/context_index/answer_check.py",
+    "tools/context_index/silver.py", "tools/context_index/silver_queries.py", "tools/context_index/silver_records.py",
+    "tools/schemas/silver.sql",
     "tools/context_index/renditions.py", "tools/context_index/qualification.py",
     "tools/context_index/packets.py", "tools/context_index/confidence.py",
     "tools/context_index/inline_data.py",
@@ -90,6 +92,7 @@ class Config:
     learning_module: ClassVar[str] = "tools.review_events.learnings"
     contradiction_module: ClassVar[str] = "tools.review_events.contradictions"
     catalog_module: ClassVar[str] = "tools.catalog.catalog_store"
+    silver_module: ClassVar[str] = "tools.context_index.silver"
 
     @property
     def toolkit_root(self) -> Path:
