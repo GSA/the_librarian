@@ -2150,6 +2150,55 @@ class ThroughputTests(QualifyCase):
         self.assertEqual(second["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
 
 
+class AutoPublishTests(QualifyCase):
+    """qualify publishes by default and during the run; readers serve the snapshot meanwhile (Kata zdda)."""
+
+    def test_a_run_publishes_every_n_selections_and_once_at_the_end(self):
+        transport, _ = self._transport()
+        with unittest.mock.patch.object(cohort, "_publish", wraps=cohort._publish) as spy:
+            report = self._qualify(transport, publish_every=2)
+        self.assertEqual(spy.call_count, 4)  # 6 qualified: after the 2nd, 4th and 6th, then the end
+        self.assertEqual(report["counts"]["interim_publications"], 3)
+        self.assertEqual(report["counts"]["published"], 1)
+
+    def test_publish_every_zero_publishes_only_at_the_end(self):
+        transport, _ = self._transport()
+        with unittest.mock.patch.object(cohort, "_publish", wraps=cohort._publish) as spy:
+            report = self._qualify(transport, publish_every=0)
+        self.assertEqual(spy.call_count, 1)
+        self.assertNotIn("interim_publications", report["counts"])
+
+    def test_no_publish_leaves_the_selections_for_the_publish_command(self):
+        transport, _ = self._transport()
+        with unittest.mock.patch.object(cohort, "_publish", side_effect=AssertionError("published")):
+            report = self._qualify(transport, publish=False)
+        self.assertEqual(report["counts"]["published"], 0)
+        self.assertFalse((self.root / cohort.DEFAULT_INDEX).exists())
+
+    def test_an_interrupted_run_has_served_what_it_finished(self):
+        from tools.context_index import context_index as index
+        transport, _ = self._transport()
+        original, seen = cohort._publish, []
+
+        def once(*args):
+            result = original(*args)
+            seen.append(1)
+            if len(seen) == 2:
+                raise KeyboardInterrupt
+            return result
+        with unittest.mock.patch.object(cohort, "_publish", once):
+            with self.assertRaises(KeyboardInterrupt):
+                self._qualify(transport, publish_every=2)
+        with contextlib.closing(index.readonly(self.root / cohort.DEFAULT_INDEX)) as db:
+            self.assertGreaterEqual(db.execute("SELECT count(*) FROM documents").fetchone()[0], 2)
+
+    def test_invalid_options_are_refused(self):
+        transport, _ = self._transport()
+        for extra in ({"publish_every": -1}, {"publish_every": True}, {"publish": "yes"}):
+            with self.subTest(extra=extra), self.assertRaises(IntakeError):
+                self._qualify(transport, **extra)
+
+
 class PublishTests(QualifyCase):
     """The standalone ``publish`` command: the end-of-run publication, without a re-run."""
 
