@@ -1,11 +1,14 @@
 """Readers serve the last published index as a snapshot; new documents are pending (Kata zdda)."""
 from contextlib import closing, redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 import unittest
 
 from tools.context_index import context_index as index
+from tools.catalog import catalog_store as catalog
 from tests.support import WorkspaceCase
+from tests import test_workspace
 
 DOCS = {"documents/a.md": "# Alpha\n\nalphaword is here.\n", "documents/b.md": "# Beta\n\nbetaword is here.\n"}
 
@@ -135,6 +138,68 @@ class WholeIndexRefusals(SnapshotCase):
             connection.execute("DROP TABLE document_pins")
         self.assertIn("pin schema missing; run build", self.strict())
         self.assertEqual(self.cli("status")[0], 1)
+
+
+class RenditionSnapshot(WorkspaceCase):
+    registration = test_workspace.WorkspaceTests.registration
+    selected_text = test_workspace.WorkspaceTests.selected_text
+
+    def setUp(self):
+        super().setUp()
+        self.prepared = self.selected_text()
+        self.path = self.prepared["rendition"]
+
+    def cli(self, *operation):
+        return SnapshotCase.cli(self, *operation)
+
+    def newer_version(self):
+        raw = b"a newer revision of the notes\n"
+        (self.root / "sources/notes-v2.txt").write_bytes(raw)
+        original = catalog.read_records(self.root, receipt="D1")["records"]
+        original = next(r for r in original if r["data"].get("role") == "original")
+        records = [
+            {"id": "S2", "kind": "source", "data": {"category": "artifact", "provenance": []}},
+            {"id": "D2", "kind": "receipt", "data": {"source_ids": ["S2"], "artifact_id": "A-two",
+                                                     "provenance": []}},
+            {"id": "A-two", "kind": "artifact", "data": {
+                **original["data"], "path": "sources/notes-v2.txt", "receipt_id": "D2",
+                "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}},
+            {"id": "R-two", "kind": "relationship", "data": {
+                "from_id": "A-two", "to_id": original["id"], "relation": "version-of",
+                "scope": "Synthetic.", "basis": "reported", "provenance": []}}]
+        catalog.submit(self.root, records, actor="test-runner", request_id="newer-version",
+                       expected_state=catalog.status(self.root)["state_token"], reason="Newer revision")
+
+    def test_a_superseded_rendition_is_stale_alone_and_never_served_as_current(self):
+        self.assertEqual(json.loads(self.cli("get", self.path)[1]).get("status"), None)
+        self.newer_version()
+        result = json.loads(self.cli("get", self.path)[1])
+        self.assertEqual((result["status"], result["reason"]), ("stale", "superseded"))
+        self.assertNotIn("pieces", result)
+        found = json.loads(self.cli("search", "first")[1])
+        self.assertNotIn(self.path, {hit["path"] for hit in found["hits"]})
+        self.assertEqual(found["stale_paths"], [{"path": self.path, "reason": "superseded"}])
+        self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
+
+    def test_an_unchanged_rendition_stays_current_after_unrelated_catalog_writes(self):
+        catalog.submit(self.root, [{"id": "S9", "kind": "source",
+                                    "data": {"category": "artifact", "provenance": []}}],
+                       actor="test-runner", request_id="unrelated",
+                       expected_state=catalog.status(self.root)["state_token"], reason="Unrelated")
+        self.assertTrue(json.loads(self.cli("search", "first")[1])["hits"])
+
+
+class StrictConsumers(SnapshotCase):
+    def test_evals_refuse_pending_documents(self):
+        from tools.evals import runner
+        self.select("documents/c.md", "# Gamma\n\ngammaword is here.\n")
+        document = {"cases": [{"id": "c1", "origin": "synthetic", "query": "alphaword", "k": 3,
+                               "expect_paths": ["documents/a.md"]}]}
+        with self.assertRaisesRegex(runner.EvalError, "Index is stale"):
+            runner.run(self.root, document, "0" * 64, manifest=self.manifest, db=self.db)
+        self.build()
+        self.assertEqual(runner.run(self.root, document, "0" * 64, manifest=self.manifest,
+                                    db=self.db)["aggregates"]["cases"], 1)
 
 
 if __name__ == "__main__":

@@ -58,7 +58,11 @@ def assess(connection, root, manifest, db, config, manifest_hash, *, reuse=True)
             raise
         reasons = [str(error)]
     if not reasons:
-        return install(connection, State(published_at=published_at(connection), config=config))
+        # Fresh by the strict check; a newer catalog version of a published original still supersedes it.
+        paths = {item["path"] for item in config.get("renditions", [])}
+        newer = index.renditions.newer_versions(root, config, index.rendition_api(root), paths) if paths else ()
+        return install(connection, State(stale={path: "superseded" for path in newer},
+                                         published_at=published_at(connection), config=config))
     return install(connection, _classify(connection, root, manifest, db, config, manifest_hash, reuse))
 
 
