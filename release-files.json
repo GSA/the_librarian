@@ -29,7 +29,6 @@
   "docs/design/current-state/observation-audit-log-and-diagnostics.md",
   "docs/design/current-state/relationship-traversal.md",
   "docs/design/retriever-port.md",
-  "docs/design/review-store-base.md",
   "release-files.json",
   "tests/test_workspace.py",
   "tests/test_packaging.py",
