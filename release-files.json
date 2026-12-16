@@ -7,6 +7,7 @@
   "SECURITY.md",
   "context/answer-check.md",
   "context/containers.md",
+  "context/evidence-batch-settlement.md",
   "context/intake.md",
   "context/integrity.md",
   "context/retrieval-evals.md",
@@ -189,6 +190,7 @@
   "tools/diagnostics/catalog_contention_budget.py",
   "tools/diagnostics/catalog_daily_replay_benchmark.py",
   "tools/diagnostics/catalog_lock_benchmark.py",
+  "tools/diagnostics/evidence_batch_eval.py",
   "tools/diagnostics/ingest_benchmark.py",
   "tools/diagnostics/inspection_form_ab.py",
   "tools/diagnostics/ledger_scale_benchmark.py",
@@ -309,5 +311,6 @@
   "tests/test_license.py",
   "tests/test_intake_evidence.py",
   "tests/evidence_fixtures.py",
-  "tools/intake/evidence.py"
+  "tools/intake/evidence.py",
+  "tests/test_intake_evidence_followup.py"
 ]
