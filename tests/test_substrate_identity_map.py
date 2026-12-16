@@ -40,7 +40,7 @@ class MapCase(WorkspaceCase):
         super().setUp()
         ledger.initialize(self.root)
         catalog.initialize(self.root)
-        self.local = registry.document_store(self.root, "local")
+        self.local = registry.document_store("local", root=self.root)
         self.bank = FakeDocBank("A")
         self.outside = self.root / "outside-inbox"
         self.outside.mkdir()

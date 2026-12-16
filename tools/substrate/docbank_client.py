@@ -150,7 +150,7 @@ class Client:
             connection.request(method, target, body=body, headers=sent)
             response = connection.getresponse()
             data = response.read()
-            return Response(response.status, response, data, getattr(response, "trailers", None))
+            return Response(response.status, response.headers, data, getattr(response, "trailers", None))
         except (OSError, http.client.HTTPException) as error:
             raise DocumentStoreFailure(BACKEND_UNAVAILABLE, "docbank is not reachable: " + type(error).__name__) from error
         finally:

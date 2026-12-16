@@ -1,5 +1,9 @@
-"""Named backends per port. Callers ask for a port by name instead of importing a backend module."""
-from tools.substrate.ports import Backup, DocumentStore, Extractor, Retriever
+"""Named backends per port. Callers ask for a port by name instead of importing a backend module.
+
+Every factory has the shape ``registry.<port>(name, *, root=...)``."""
+from pathlib import Path
+
+from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
 
 
 def _local_backup():
@@ -17,13 +21,30 @@ def _local_retriever(**context):
     return LocalRetriever(**context)
 
 
-def _local_document_store(root):
+def _local_document_store(root=None, **options):
     from tools.substrate.local_document_store import LocalDocumentStore  # lazy: it imports intake and the catalog
+    if root is None:
+        raise ValueError("The local document store needs an instance root")
     return LocalDocumentStore(root)
 
 
+def _docbank_document_store(root=None, *, url=None, api_key=None, api_key_file=None, vault_root=None):
+    """The docbank backend. The daemon URL and key come from the arguments or the instance's ignored
+    ``config/docbank.local.json`` (never the repository); the daemon must be in substrate mode."""
+    from tools.substrate import docbank_client  # lazy: only a docbank deployment needs the client
+    from tools.substrate.docbank_document_store import DocbankDocumentStore
+    settings = docbank_client.load_config(root) if root is not None else {}
+    key_file = api_key_file or settings.get("api_key_file")
+    if api_key is None and key_file:
+        key_path = Path(key_file)
+        api_key = docbank_client.read_key(key_path if key_path.is_absolute() or root is None else Path(root) / key_path)
+    client = docbank_client.Client(url or settings.get("url"), api_key)
+    return DocbankDocumentStore(client, root=root, vault_root=vault_root or settings.get("vault_root")
+                                or docbank_client.DEFAULT_VAULT_ROOT)
+
+
 _BACKUPS = {"local": _local_backup}
-_DOCUMENT_STORES = {"local": _local_document_store}
+_DOCUMENT_STORES = {"local": _local_document_store, "docbank": _docbank_document_store}
 _EXTRACTORS = {"local": _local_extractor}
 _RETRIEVERS = {"local": _local_retriever}
 BACKENDS = {"backup": frozenset(_BACKUPS), "document_store": frozenset(_DOCUMENT_STORES),
@@ -48,12 +69,21 @@ def extractor(name="local", *, root=None, settings=None) -> Extractor:
     return factory(root, settings)
 
 
-def document_store(root, name="local") -> DocumentStore:
+def document_store(name="local", *, root=None, **options) -> DocumentStore:
+    """The document store backend ``name``. ``root`` is the instance root (the local backend needs it; docbank
+    reads its settings and binds identity-map rows there); ``options`` are backend settings (docbank: ``url``,
+    ``api_key``, ``api_key_file``, ``vault_root``)."""
     try:
         factory = _DOCUMENT_STORES[name]
     except KeyError:
         raise ValueError(f"Unknown document store backend: {name}") from None
-    return factory(root)
+    return factory(root, **options)
+
+
+def file_intake(root) -> FileIntake:
+    """The local file intake (``submit_file``, ``stage_files``): catalog receipts for files and drops. It is
+    the local backend by design; a document bank does not declare it (see ``ports.FileIntake``)."""
+    return _local_document_store(root)
 
 
 def retriever(name="local", **context) -> Retriever:

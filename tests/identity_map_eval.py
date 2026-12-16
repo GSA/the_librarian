@@ -63,7 +63,7 @@ def report():
     try:
         base = facts(case)
         from tools.substrate import identity_map, registry
-        local = registry.document_store(case.root, "local")
+        local = registry.document_store("local", root=case.root)
         for ids in case.ids:
             identity_map.bind(case.root, local, ids["artifact_id"], local.get_version(ids["artifact_id"]))
         rows = identity_map.bindings(case.root)

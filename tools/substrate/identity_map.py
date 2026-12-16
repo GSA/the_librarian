@@ -79,11 +79,11 @@ def _same(row, wanted):
         == wanted["backend_document_id"] and row["backend_version_id"] == wanted["backend_version_id"]
 
 
-def pinned_sha256(root, artifact_id):
-    """The SHA-256 the catalog pins for ``artifact_id`` (a present, hashed original or rendition): what a backend
-    blob must hash to before it can be bound. Refuses an artifact that ``bind`` would refuse."""
+def pin_of(root, artifact_id):
+    """What the catalog pins for ``artifact_id`` (a present, hashed original or rendition): its receipt, path and
+    ``blob_sha256``, the hash a backend blob must have before it can be bound. Refuses what ``bind`` refuses."""
     with pins.snapshot(root, write=False) as snapshot:
-        return _pin(snapshot.connection, artifact_id)["blob_sha256"]
+        return _pin(snapshot.connection, artifact_id)
 
 
 def bind(root, store, artifact_id, version, *, upstream_key=None, collector_receipt_id=None):
