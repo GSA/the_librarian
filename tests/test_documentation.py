@@ -77,9 +77,9 @@ class Documentation(unittest.TestCase):
                 continue
             for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", source.read_text()):
                 path, _, anchor = target.partition("#")
-                if "://" in target or not anchor or not path.endswith(".md"):
+                if "://" in target or not anchor or (path and not path.endswith(".md")):
                     continue
-                linked = (source.parent / path).resolve()
+                linked = (source.parent / path).resolve() if path else source
                 headings = {slug(h) for h in re.findall(r"^#+ (.*)$", linked.read_text(), re.M)}
                 with self.subTest(document=name, target=target):
                     self.assertIn(anchor, headings)
