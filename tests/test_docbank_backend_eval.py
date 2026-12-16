@@ -14,6 +14,7 @@ class DocbankBackendEval(unittest.TestCase):
                 found = result[name]
                 self.assertEqual((found["versions"], found["bound"], found["mismatches"], found["percent_bound_matching"]),
                                  (total, total, 0, 100.0))
+                self.assertEqual((found["supersession_checked"], found["percent_supersession_correct"]), (total, 100.0))
         if "docbank" in names:
             self.assertEqual(result["docbank"]["percent_receipts_recoverable"], 100.0)
             self.assertIs(result["docbank"]["supersession_chain_kept"], True)

@@ -21,10 +21,9 @@ import json
 import re
 import uuid
 
-from tools.context_index.integrity import IntegrityMismatch
 from tools.substrate import docbank_client, identity_map
 from tools.substrate.errors import (
-    AMBIGUOUS_CHAIN, BACKEND_REFUSED, BACKEND_UNAVAILABLE, CURSOR_EXPIRED, DIGEST_MISMATCH, DocumentStoreFailure,
+    AMBIGUOUS_CHAIN, BACKEND_UNAVAILABLE, CURSOR_EXPIRED, DIGEST_MISMATCH, DocumentStoreFailure,
     INTEGRITY_MISMATCH, INVALID_PROVENANCE, STALE_REVISION, INTAKE_NOT_API_ONLY, DAEMON_UPGRADE_REQUIRED, RECEIPT_CONFLICT, SUPERSESSION_REFUSED,
     UNKNOWN_DOCUMENT, UNKNOWN_VERSION)
 from tools.substrate.values import ChangePage, Version

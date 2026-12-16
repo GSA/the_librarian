@@ -9,7 +9,6 @@ On the PR base commit ``docbank`` is not a registered backend, so it reports ``a
 All documents are synthetic text written here; no instance data is read."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -49,7 +48,7 @@ def drop(root, outside):
 
 def run(backend, root, delivered, bank):
     started, bound, matching = time.perf_counter(), 0, 0
-    superseded_ok = True
+    handles = {}  # artifact id -> the backend handle its binding holds
     for origin, receipt, ids, raw in delivered:
         if backend == "local":
             version = bank.get_version(ids["artifact_id"])
@@ -61,11 +60,22 @@ def run(backend, root, delivered, bank):
                 "origin_locator": "origin://example/" + origin[:4], "name": "x.txt"})
             row = next(r for r in identity_map.bindings(root, backend_kind=backend)
                        if r["artifact_id"] == ids["artifact_id"])
+        handles[ids["artifact_id"]] = row["backend_version_id"]
         bound += 1
         matching += row["backend_blob_sha256"] == sha(raw) == row["source_sha256"]
     elapsed = time.perf_counter() - started
+    # Supersession: every re-collected version must be superseded by the next one of its origin, and the
+    # newest of each origin by nothing, as the catalog's correction chain says.
+    chains = {}
+    for origin, _, ids, _ in delivered:
+        chains.setdefault(origin, []).append(handles[ids["artifact_id"]])
+    expected = {handle: (chain[index + 1] if index + 1 < len(chain) else None)
+                for chain in chains.values() for index, handle in enumerate(chain)}
+    correct = sum(bank.get_version(handle).superseded_by == successor for handle, successor in expected.items())
     report = {"available": True, "versions": len(delivered), "bound": bound, "bound_matching_hash": matching,
               "percent_bound_matching": round(100 * matching / len(delivered), 1), "mismatches": bound - matching,
+              "supersession_checked": len(expected), "supersession_correct": correct,
+              "percent_supersession_correct": round(100 * correct / len(expected), 1),
               "versions_per_second": round(len(delivered) / elapsed, 1)}
     if backend == "docbank":
         from tools.substrate.docbank_document_store import COLLECTOR_KIND

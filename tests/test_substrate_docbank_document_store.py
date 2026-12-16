@@ -15,7 +15,7 @@ from tools.catalog import catalog_store as catalog
 from tools.context_index import integrity
 from tools.intake import store as ledger, upload
 from tools.substrate import docbank_client, identity_map, registry
-from tools.substrate.docbank_document_store import COLLECTOR_KIND, DocbankDocumentStore, LIBRARIAN_KIND
+from tools.substrate.docbank_document_store import COLLECTOR_KIND, LIBRARIAN_KIND
 from tools.substrate.errors import DocumentStoreFailure
 from tools.substrate.ports import DocumentStore
 
