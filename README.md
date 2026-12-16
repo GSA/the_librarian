@@ -253,7 +253,7 @@ the `promoted` disposition; repeating the command repairs a failure between the 
 report visible while a work item handles it; `rejected` and `retracted` close it. Backups, `tools.backups
 --store agent-contradictions`, `tools.store_audit` and `tools.instance_backup` cover the store when it exists.
 Reports about a Silver ontology or entity ID, and surfacing in Silver structured queries, follow when those
-land (`#fqr3`, `#dj9f`).
+land (`#a420`, `#dj9f`; the projection itself is `docs/design/silver-projection.md`).
 
 ## Configuration and evaluation
 
