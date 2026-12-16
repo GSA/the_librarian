@@ -17,8 +17,8 @@ Columns: `receipt_id`, `artifact_id`, `source_id`, `rendition_path`, `source_sha
 `(receipt_id, backend_kind, artifact_id)` and `(rendition_path, backend_kind)` where the path is not null; lookup
 indexes on `(source_sha256, origin_key)` and `collector_receipt_id`. A `CHECK` requires
 `backend_blob_sha256 = COALESCE(rendition_sha256, source_sha256)`. Triggers make every key column immutable
-(only the two handle columns and the bound-at columns change, by rebind; the three hash columns change only to
-the artifact's current catalog pin, by `repin`) and refuse deletes.
+(only the two handle columns and the bound-at columns change, by rebind) and refuse deletes. `repin` alone lifts
+the key trigger, inside its own transaction, and restores it before commit.
 Evidence: `tests/test_substrate_identity_map.py::StorageTests`.
 
 ## Where it lives in the catalog
@@ -69,7 +69,7 @@ selection manifest and the context index are unchanged, and a version pin answer
 unbound artifacts are reported.
 
 `repin(root, store, candidates)` recovers a binding after a catalog re-pin. Given the artifact and the handle now
-holding its current pinned bytes, it moves the row's hashes and handles to the current pin (refused unless the
+holding its current pinned bytes, it moves the row's hashes and handles to the current pin, with no schema change (refused unless the
 binding is stale and the blob hash is the pin, all or nothing) and leaves every Librarian identity and the catalog
 history unchanged; reads and the audit are clean afterwards
 (`StorageTests::test_a_stale_binding_is_recovered_by_repin_and_the_audit_is_clean`,

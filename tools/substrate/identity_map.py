@@ -17,7 +17,7 @@ Nothing here reads or returns document text except ``read_verified``, which retu
 import hashlib
 import json
 
-from tools.catalog import catalog_store, pins
+from tools.catalog import catalog_store, pins, storage
 from tools.catalog.contracts import CatalogError, now
 from tools.context_index import integrity
 from tools.context_index.integrity import IntegrityMismatch
@@ -188,11 +188,13 @@ def repin(root, store, candidates):
     differ from the catalog's current pin of that artifact) can be re-pinned, and the replacement's blob hash
     must equal the current pin (``IntegrityMismatch`` otherwise). The row's hashes and handles follow the
     pin; receipt, source, artifact and rendition identity and the catalog history are untouched. All or
-    nothing. Returns the repinned rows."""
+    nothing. The immutability trigger is lifted only inside this transaction, only after every candidate is
+    checked against the pin, and restored from the contract before it commits, so no schema change is needed.
+    Returns the repinned rows."""
     keys = ("artifact_id", "backend_document_id", "backend_version_id", "backend_blob_sha256")
 
     def apply(connection, state):
-        done = []
+        updates = []
         for candidate in candidates:
             if not all(isinstance(candidate.get(key), str) for key in keys):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Candidate lacks " + ", ".join(keys))
@@ -207,13 +209,19 @@ def repin(root, store, candidates):
             if (row["source_sha256"], row["rendition_sha256"], row["backend_blob_sha256"]) == (
                     pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"]):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Binding is not stale (use rebind): " + row["artifact_id"])
+            updates.append((row["rowid"], pin, candidate))
+        trigger = "substrate_identity_fixed"
+        connection.execute("DROP TRIGGER " + trigger)
+        done = []
+        for rowid, pin, candidate in updates:
             connection.execute(
                 "UPDATE substrate_identity_map SET source_sha256=?,rendition_sha256=?,backend_blob_sha256=?,"
                 "backend_document_id=?,backend_version_id=?,bound_at_revision=?,bound_at=? WHERE rowid=?",
                 (pin["source_sha256"], pin["rendition_sha256"], pin["blob_sha256"], candidate["backend_document_id"],
-                 candidate["backend_version_id"], state["revision"], now(), row["rowid"]))
-            done.append(dict(connection.execute(
-                "SELECT * FROM substrate_identity_map WHERE rowid=?", (row["rowid"],)).fetchone()))
+                 candidate["backend_version_id"], state["revision"], now(), rowid))
+            done.append(dict(connection.execute("SELECT * FROM substrate_identity_map WHERE rowid=?",
+                                                (rowid,)).fetchone()))
+        connection.execute(storage.IDENTITY_OBJECTS[trigger][1])
         return done
     try:
         rows = catalog_store.commit_identity_map(root, apply)
