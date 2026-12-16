@@ -382,11 +382,35 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
     report = ingest(root, directory, profile=profile, audience=audience, actor=actor, allow_cui=allow_cui)
     manifest_name = options["manifest"]
 
+    def supersede(entry):
+        entry.update(qualification="superseded", review_code="superseded-in-batch")
+        for key in ("review_status", "transport_code", "superseded_event"):
+            entry.pop(key, None)
+
+    def served_newer(entry, selected):
+        """True when a selected later revision of ``entry``'s record exists (a replay of an older window)."""
+        return bool(selected & set(_descendants(root, upload.correlation(entry["submission_id"]))))
+
+    def selected_receipts():
+        return {r["receipt_id"] for r in cohort._manifest_renditions(root, manifest_name)}
+
+    # A revision a selected newer one already replaced (the older window of a batch is replayed, or reviewed
+    # late) is never reviewed or selected again: ``qualify_ingested`` skips ``superseded`` entries.
+    if (root / manifest_name).is_file():
+        selected = selected_receipts()
+        for entry in report["entries"]:
+            if entry.get("outcome") == "extracted" and served_newer(entry, selected):
+                supersede(entry)
+
     def retire(_):
         entries = report["entries"]
         qualified = [e for e in entries if e.get("qualification") == "qualified"]
-        older = sorted({receipt for e in qualified for receipt in e.get("supersedes", ())},
-                       key=lambda r: int(r[1:]))
+        selected = selected_receipts()
+        older = {receipt for e in qualified for receipt in e.get("supersedes", ())}
+        # A batch revision that is selected while a selected newer one exists loses its selection too.
+        older |= {e["receipt_id"] for e in entries if e.get("outcome") == "extracted" and e["receipt_id"] in selected
+                  and served_newer(e, selected)}
+        older = sorted(older, key=lambda r: int(r[1:]))
         if older:
             result = deselect.deselect(root, manifest_name, actor=actor, receipts=older, apply=True,
                                        reason="Superseded by a newer Collector revision")
@@ -395,19 +419,8 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
         # qualified or left as a pending-review omission, whether it was retired now or on a replay.
         for entry in entries:
             if entry.get("outcome") == "extracted" and entry.get("receipt_id") in older:
-                entry.update(qualification="superseded", review_code="superseded-in-batch")
-                for key in ("review_status", "transport_code", "superseded_event"):
-                    entry.pop(key, None)
-        selected = {r["receipt_id"] for r in cohort._manifest_renditions(root, manifest_name)}
-        # A revision a newer one outside this window already replaced (a replay of an older window) stays
-        # superseded: the newer revision is selected and serves the record's path.
-        for entry in entries:
-            if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
-                    and entry.get("receipt_id") not in selected
-                    and selected & set(_descendants(root, upload.correlation(entry["submission_id"])))):
-                entry.update(qualification="superseded", review_code="superseded-in-batch")
-                for key in ("review_status", "transport_code", "superseded_event"):
-                    entry.pop(key, None)
+                supersede(entry)
+        selected = selected_receipts()
         # A revision that did not qualify while an older one is still selected leaves the record served by
         # that older one: it must not write an omission row over the record's path.
         for entry in entries:

@@ -30,8 +30,10 @@ A replay changes nothing that is already settled.
 - A revision that does not qualify never writes an omission row for a path an older selected revision (or
   another qualified revision of the same path) still serves, so the omission lookup does not answer a false
   `not-indexed`.
-- Replaying only an older window after a newer revision qualified (in a separate batch) keeps the older
-  revision `superseded`: the ledger's correction chain shows a selected newer descendant.
+- An older revision is never reviewed or selected once a newer revision of its record is selected: replaying
+  only an older window (or qualifying a revision that was only ingested) after the newer one qualified marks
+  it `superseded` before review, and a batch revision that is selected while a selected newer one exists is
+  retired. The ledger's correction chain is the evidence.
 
 ## Origin kind
 
@@ -54,8 +56,8 @@ A long or unusual filename is made a valid upload name rather than refused.
 `python3 tools/diagnostics/evidence_batch_eval.py --tree CHECKOUT [--metrics ...]` builds synthetic
 multi-revision batches in temporary instances, uses a fake reviewer and prints aggregate counts only: false
 `not-indexed` answers, qualified-count accuracy, acknowledge cursors on unsettled runs, origins labelled
-`declared-remote` for a `local-path` event, and partial writes on malformed batches. Run it on an
+`declared-remote` for a `local-path` event, records left with several revisions selected after an older revision follows a selected newer one, and partial writes on malformed batches. Run it on an
 `origin/main` worktree and on the branch to compare; results belong in the Kata and the PR.
 
 Tests: `tests/test_intake_evidence_followup.py` (`OmissionRowTests`, `SupersessionTests`, `AcknowledgeTests`,
-`OriginTests`, `LineageTests`, `PreflightTests`, `EvalTests`).
+`OriginTests`, `LineageTests`, `PreflightTests`, `OlderRevisionAfterNewerTests`, `EvalTests`).

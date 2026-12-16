@@ -9,7 +9,9 @@ Builds invented multi-revision ``collector.batch/v1`` batches in temporary insta
 * ``unsettled_acknowledged``: unsettled runs (reviewer error, full selection manifest, narrowed review)
   that still named an acknowledge cursor;
 * ``mislabelled_origin``: sidecars that say ``declared-remote`` for an event declared ``local-path``;
-* ``malformed``: malformed batches that were refused whole, accepted anyway, or left a partial write.
+* ``malformed``: malformed batches that were refused whole, accepted anyway, or left a partial write;
+* ``older_after_newer``: cases where an older revision is qualified or replayed after its correction is selected,
+  and how many left more than one revision of the record selected.
 
 Run it against two checkouts with ``--tree`` (for example an ``origin/main`` worktree and this branch):
 
@@ -23,7 +25,7 @@ import sys
 import tempfile
 import unittest.mock
 
-METRICS = ("not_indexed", "qualified", "ack", "origin", "malformed")
+METRICS = ("not_indexed", "qualified", "ack", "origin", "malformed", "older_after_newer")
 MANIFEST = "config/selection.local.json"
 POLICY = "config/standing-policy.local.json"
 DONE = "Resolved: retries no longer duplicate the invoice line."
@@ -231,9 +233,33 @@ def malformed():
     return {"batches": len(cases), "refused_whole": refused, "accepted": accepted, "partial_writes": partial}
 
 
+def older_after_newer():
+    """Selections of one record's revisions after v1 is qualified or replayed once v2 is selected."""
+    cases = double = 0
+    with lab() as l:  # v1 never qualified (reviewer error), v2 selected, v1 replayed
+        l.stage([l.jira(1, 1, "Open")])
+        l.qualify(l.transport(fail=("EX-101",)))
+        l.stage([l.jira(2, 5, "Done", of=1, text=DONE)])
+        l.qualify()
+        l.stage([l.jira(1, 1, "Open")])
+        l.qualify()
+        cases += 1
+        double += len(l.selected()) > 1
+    with lab() as l:  # v1 ingested only, v2 qualified, then v1 qualified
+        l.stage([l.jira(1, 1, "Open")])
+        l.evidence.ingest(l.root, l.batch, profile=l.fx.PROFILE, audience=l.fx.AUDIENCE, actor="eval-runner")
+        l.stage([l.jira(2, 5, "Done", of=1, text=DONE)])
+        l.qualify()
+        l.stage([l.jira(1, 1, "Open")])
+        l.qualify()
+        cases += 1
+        double += len(l.selected()) > 1
+    return {"cases": cases, "records_with_several_selected": double}
+
+
 def run(selected):
     table = {"not_indexed": not_indexed, "qualified": qualified, "ack": ack, "origin": origin,
-             "malformed": malformed}
+             "malformed": malformed, "older_after_newer": older_after_newer}
     return {name: table[name]() for name in selected}
 
 

@@ -252,11 +252,12 @@ class EvalTests(unittest.TestCase):
         import sys
         from tests.support import ROOT
         done = subprocess.run([sys.executable, "tools/diagnostics/evidence_batch_eval.py", "--tree", str(ROOT),
-                               "--metrics", "origin,malformed"], cwd=ROOT, capture_output=True, text=True)
+                               "--metrics", "origin,malformed,older_after_newer"], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         results = json.loads(done.stdout)["results"]
         self.assertEqual(results["origin"], {"batches_refused": 1, "labelled_declared_remote": 0, "local_path_events": 1})
         self.assertEqual((results["malformed"]["refused_whole"], results["malformed"]["partial_writes"]), (6, 0))
+        self.assertEqual(results["older_after_newer"], {"cases": 2, "records_with_several_selected": 0})
 
 
 class ReplayAfterNewerTests(EvidenceCase):
@@ -288,3 +289,42 @@ class PublicationTests(EvidenceCase):
         counts = self.qualify()[0]["counts"]
         self.assertEqual(counts["published"], 0)
         self.assertEqual((counts["acknowledge"], counts["unsettled"]), (None, ["publication-failed"]))
+
+
+class OlderRevisionAfterNewerTests(EvidenceCase):
+    """Qualifying or replaying v1 after its correction v2 is selected must never select both."""
+
+    def assert_only_newest(self, report, newest):
+        self.assertEqual([r["receipt_id"] for r in self.selected()], [newest])
+        self.assertEqual(report["counts"]["qualification"], {"superseded": 1})
+        self.assertEqual(len(self.search("Resolved")), 1)
+        self.assertEqual(self.search("Open"), [])
+
+    def test_a_v1_that_never_qualified_stays_superseded_when_replayed_after_v2_is_selected(self):
+        self.stage([jira(1, 1, "Open")])
+        self.run_qualify_failing()
+        self.assertEqual(self.selected(), [])
+        self.stage([jira(2, 5, "Done", of=1, text=DONE)])
+        self.qualify()
+        (newest,) = [r["receipt_id"] for r in self.selected()]
+        self.stage([jira(1, 1, "Open")])
+        replay, _ = self.qualify()
+        self.assert_only_newest(replay, newest)
+
+    def test_ingesting_v1_then_v2_then_qualifying_v1_selects_only_v2(self):
+        self.stage([jira(1, 1, "Open")])
+        self.ingest()
+        self.stage([jira(2, 5, "Done", of=1, text=DONE)])
+        self.qualify()
+        (newest,) = [r["receipt_id"] for r in self.selected()]
+        self.stage([jira(1, 1, "Open")])
+        report, _ = self.qualify()
+        self.assert_only_newest(report, newest)
+
+    def run_qualify_failing(self):
+        def transport(model, messages):
+            raise model_review.TransportError("http-500")
+        return evidence.qualify(
+            self.root, self.batch, profile=fx.PROFILE, audience=fx.AUDIENCE, actor="evidence-runner",
+            policy_path="config/standing-policy.local.json", manifest=MANIFEST, model="gpt-5.6-terra",
+            transport=transport, context=["documents/context.md"])
