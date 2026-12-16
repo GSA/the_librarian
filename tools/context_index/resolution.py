@@ -1,0 +1,98 @@
+"""Resolve a cited section anchor in the current index, fail closed (Kata dhtr).
+
+A citation is ``<path>#<anchor>``; ``resolve`` answers which section it names now, by what means, and whether
+the text under it still hashes as it did when cited. It is the one place the local backend turns a cited
+anchor into a section, so ``get``, ``get_many``, ``10ee`` source-hash pins and claim corrections share it.
+
+``status`` is one of:
+
+- ``resolved``: one section. ``tier`` says how: ``anchor`` (the section's own anchor), ``alias`` (an
+  unambiguous alias of it: a leaf slug, an explicit ``<a id>`` anchor or a flat slug earlier indexes used), or
+  ``claim-quote`` (the anchor is gone but the caller's quoted claim is in the own text of exactly one section of
+  the same document).
+- ``stale``: the section is found (``tier`` says how) but its text no longer hashes as ``expected_content_sha256``;
+  the result names ``current_content_sha256`` and never carries text.
+- ``missing``: no section matches, or the quote is in several sections or none. Nothing is guessed: a specific
+  anchor never resolves to a neighbouring section or to the whole document.
+- ``superseded``: the receipt was replaced via ``correction_of``; the result names the replacement.
+
+The local backend does exact anchor or alias, and the quote fallback; a backend's own chunk identifiers never
+appear in ``resolved_locator``. No section text is returned.
+"""
+import re
+
+from tools.context_index import anchors
+from tools.context_index.context_index import canonical_locator, fail
+
+SHA256 = re.compile(r"[0-9a-f]{64}")
+QUOTE_KINDS = ("rendition-heading",)  # heading spans overlap the line records they group
+
+
+def _normalize(text):
+    return " ".join(text.split())
+
+
+def section_hash(text):
+    """The content hash of one section's Markdown (``anchors.section_sha256``)."""
+    return anchors.section_sha256(text.encode("utf-8"))
+
+
+def _result(requested, status, **values):
+    return {"status": status, "requested_locator": requested, "tier": None, "resolved_locator": None,
+            "resolved_anchor": None, **values}
+
+
+def _found(requested, tier, locator, text, expected):
+    found = _result(requested, "resolved", tier=tier, resolved_locator=locator,
+                    resolved_anchor=locator.partition("#")[2], content_sha256=section_hash(text))
+    if expected is not None and expected != found["content_sha256"]:
+        found = {key: value for key, value in found.items() if key != "content_sha256"}
+        found.update(status="stale", expected_content_sha256=expected,
+                     current_content_sha256=section_hash(text))
+    return found
+
+
+def by_quote(connection, path, claim):
+    """The one section of ``path`` whose own text (its lead-in, before any subsection) holds the
+    whitespace-collapsed ``claim``, else None: a claim in several sections, or in none, is never guessed."""
+    found = [row for row in connection.execute(
+        "SELECT locator,text,lead_text,kind FROM sections WHERE path=? ORDER BY id", (path,))
+        if row["kind"] not in QUOTE_KINDS and claim in _normalize(row["lead_text"])]
+    return found[0] if len(found) == 1 else None
+
+
+def section_for(connection, locator):
+    """The section row whose own anchor or alias is ``locator`` (already canonical), else None: exact only."""
+    return connection.execute("SELECT s.* FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+                              (locator,)).fetchone()
+
+
+def resolve(connection, locator, *, expected_content_sha256=None, claim=None, root=None):
+    """The section ``locator`` names in the current index; see the module docstring for the result."""
+    if expected_content_sha256 is not None and (
+            not isinstance(expected_content_sha256, str) or SHA256.fullmatch(expected_content_sha256) is None):
+        fail("Expected content hash must be 64 lowercase hexadecimal characters (SHA-256)")
+    if claim is not None and (not isinstance(claim, str) or not _normalize(claim)):
+        fail("A claim to follow must be a nonempty string")
+    requested = canonical_locator(locator, root)
+    row = section_for(connection, requested)
+    if row is not None:
+        return _found(requested, "anchor" if row["locator"] == requested else "alias", row["locator"],
+                      row["text"], expected_content_sha256)
+    path, _, fragment = requested.partition("#")
+    if not fragment and connection.execute("SELECT 1 FROM rendition_documents WHERE path=?", (path,)).fetchone():
+        text = "".join(item[0] for item in connection.execute(
+            "SELECT text FROM sections WHERE path=? AND kind!='rendition-heading' ORDER BY id", (path,)))
+        return _found(requested, "anchor", path, text, expected_content_sha256)
+    if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
+        from tools.context_index import packets
+        superseded = packets.superseded_packet(connection, requested, root=root, command="resolve")
+        if superseded is None:
+            fail(f"Locator not indexed: {requested}; use search or select a manifest-listed section")
+        return _result(requested, "superseded", **{key: superseded[key] for key in (
+            "superseded_by_receipt", "replacement_locator", "replacement_document_locator")})
+    if claim is not None:
+        section = by_quote(connection, path, _normalize(claim))
+        if section is not None:
+            return _found(requested, "claim-quote", section["locator"], section["text"], expected_content_sha256)
+    return _result(requested, "missing")

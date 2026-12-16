@@ -1,0 +1,55 @@
+# Section anchors and citation resolution (Kata dhtr)
+
+Part of the substrate ports described in [current-state.md](current-state.md); see also the
+[Retriever port](retriever-port.md).
+
+A citation is `<rendition_path>#<anchor>`. docbank owns the anchor grammar
+(`docbank-section-anchor/v1`, docbank `docs/architecture/section-anchors.md`); the Librarian conforms to it, so a
+saved locator, a `10ee` version pin or a `review_events` claim correction names the same section whichever
+backend serves it, and a backend swap or re-chunking does not strand it.
+
+- **Grammar.** `tools/context_index/anchors.py` implements it for the local backend. A Markdown heading's anchor
+  is the slug path of its headings, joined by `/` (`guide/setup/notes`); a repeated sibling slug gets `-2`, `-3`
+  (suffixes are per parent). A leaf alias (the last slug alone) is offered when exactly one section ends in it
+  and no section has it as its full anchor. Text before the first heading is cited `page-<n>` (paged
+  renditions whose envelope names the page) or `line-<n>`. `content_sha256`, line spans and the heading path
+  are verification metadata, not identity. `context_index.parse_document` builds its sections from this module.
+- **No migration.** The flat slugs earlier indexes gave headings (`notes`, `notes-1`, `setup-1`, numbered over the
+  whole document) stay citable as aliases whenever they name nothing else, so every stored locator, pin and
+  correction still resolves. Locators that the index returns are the grammar's anchors.
+- **Shared fixture.** `tests/docbank_anchor_golden/` mirrors the synthetic golden fixture docbank commits at
+  `document/testdata/anchors/golden-v1/` (docbank#sdts). It is imported by pinned docbank commit
+  (`PINNED_COMMIT` in `tests/docbank_anchor_fixture.py`), never edited: `python -m tests.docbank_anchor_fixture
+  sync <docbank checkout>` rewrites it from the pin and records each file's SHA-256 in `MANIFEST.json`;
+  `tests/test_anchor_contract.py` fails on a hand edit, compares the mirror with a docbank checkout when
+  `DOCBANK_CHECKOUT` is set, and checks that the local grammar gives every anchor, alias, heading path, content
+  hash, line span and `page-<n>` / `line-<n>` fallback the fixture lists. The docbank-backend case is skipped
+  until that backend exists (Kata ezpw); docbank pins the same fixture with its own
+  `TestSectionAnchorGoldenV1`.
+- **Resolve port call.** `Retriever.resolve(locator, expected_content_sha256=None, claim=None)` returns a
+  body-free result: `status` (`resolved`, `stale`, `missing`, `superseded`), `tier`, `resolved_locator`,
+  `resolved_anchor`, and `content_sha256` (or `current_content_sha256` when stale). The local backend
+  (`tools/context_index/resolution.py`) does exact anchor or alias, and, when the anchor is gone and the caller
+  gave a quote, the claim-quote fallback: the one section of the same document whose own text holds the
+  whitespace-collapsed quote (tier `claim-quote`; a quote in several sections or none stays `missing`). It
+  never returns a neighbouring section or the whole document for a specific anchor. A docbank backend maps
+  docbank's exact anchor and content-hash check (docbank#622q) onto the same statuses and uses the same
+  quote fallback.
+- **Callers.** `get`, `get_many` and `10ee` pins decide through `resolve`: a resolved anchor reads as before, a
+  superseded receipt returns its replacement, an anchor the changed document no longer has returns the typed
+  `stale` packet when pinned and refuses otherwise (the roborev 1180 fail-closed guarantee). Backend chunk
+  identifiers never appear in a `locator` field.
+- **Claim corrections.** When a correction's locator no longer resolves but exactly one section of the same
+  document still holds the quoted claim, the correction follows it there and stays active: its entry shows
+  `relocated_to` and, only when the source changed, `drift: source-changed`. A claim in several sections, or in
+  none, keeps the existing drift states (`locator-missing`, `locator-and-claim-missing`, `claim-not-found`).
+  `corrections.sql` and the stored target are unchanged: no fingerprint columns. A stored locator that is a
+  flat alias still finds its section.
+- **Not here.** SimHash and Jaccard similarity matching was dropped from the plan: docbank resolves the exact
+  anchor plus content hash, and the Librarian adds only the exact quote fallback.
+- **Evidence.** `tests/test_anchor_contract.py` (fixture, flat aliases), `tests/substrate_contract.py`
+  `RetrieverContract` resolve cases run by `tests/test_substrate_local_retriever.py` (exact, alias, missing,
+  stale, quote, malformed hash, unselected document, returned locators), `tests/test_corrections.py` (a renamed
+  heading stays active; a claim in several sections is not guessed; a changed claim still drifts).
+  `tests/retriever_eval_golden.json` and `tests/identity_map_eval_golden.json` were regenerated: the only
+  differences are nested sections now listed under their full anchor.

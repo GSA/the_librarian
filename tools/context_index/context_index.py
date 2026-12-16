@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote
 import uuid
 
 from tools import policy
-from tools.context_index import confidence, flags as integrity_flags, proof_cache, renditions
+from tools.context_index import anchors as anchors_grammar, confidence, flags as integrity_flags, proof_cache, renditions
 
 
 SCHEMA = 1
@@ -275,16 +275,46 @@ def visible_lines(lines):
     return result
 
 
+def legacy_slug_aliases(titles):
+    """The flat slugs earlier indexes gave headings (``github_slug`` with ``-1``, ``-2`` suffixes over the whole
+    document), in heading order. They stay citable as aliases so no saved locator needs a migration."""
+    used, slugs = set(), []
+    for title in titles:
+        base = github_slug(title)
+        slug, suffix = base, 0
+        while slug in used:
+            suffix += 1
+            slug = f"{base}-{suffix}"
+        used.add(slug)
+        slugs.append(slug)
+    return slugs
+
+
 def parse_document(path, text):
+    """Sections of one Markdown document. A heading's anchor and leaf alias follow the shared grammar
+    (``tools.context_index.anchors``, docbank-section-anchor/v1); the flat slug earlier indexes used stays
+    an alias when it names nothing else."""
     lines = text.splitlines(keepends=True)
     visible = visible_lines(lines)
+    envelope = anchors_grammar.envelope_length(text.encode("utf-8"))
+    skipped = text.encode("utf-8")[:envelope].count(b"\n")
+    found = anchors_grammar.scan_lines(lines[skipped:])
+    for heading in found:
+        heading["first"] += skipped
+        heading["last"] += skipped
+    assigned = anchors_grammar.assign([(heading["level"], heading["plain"]) for heading in found])
+    legacy = dict(zip((number for number, heading in enumerate(found) if heading["kind"] == "atx"),
+                      legacy_slug_aliases([heading["source"] for heading in found if heading["kind"] == "atx"])))
+    heading_at = {heading["first"]: number for number, heading in enumerate(found)}
+    heading_titles = {number: heading["source"] for number, heading in enumerate(found)}
+    resume = 0
     nodes = [{
         "anchor": "", "aliases": [], "title": path, "start": 0,
         "end": len(lines), "level": 0, "parent": None, "kind": "document",
     }]
     heading_stack = [0]
-    used_slugs = set()
     pending = []
+    derived = {}
 
     def add(anchor, aliases, title, start, level, kind, parent):
         nodes.append({
@@ -307,30 +337,30 @@ def parse_document(path, text):
             pending.clear()
 
     for number, line in enumerate(visible):
+        if number < resume:
+            continue
         if not line and lines[number].strip():
             flush()
         stripped = line.strip()
         anchors = ANCHOR.findall(line)
         standalone = bool(anchors) and not ANCHOR.sub("", stripped).strip()
-        if standalone:
+        if standalone and number not in heading_at:
             pending.append((number, anchors))
             continue
-        heading = HEADING.match(line.rstrip("\r\n"))
-        if heading:
-            level = len(heading[1])
-            title = re.sub(r"[ \t]+#+[ \t]*$", "", heading[2] or "").strip()
-            base = github_slug(title)
-            slug, suffix = base, 0
-            while slug in used_slugs:
-                suffix += 1
-                slug = f"{base}-{suffix}"
-            used_slugs.add(slug)
-            aliases = [a for _, group in pending for a in group] + anchors
+        if number in heading_at:
+            which = heading_at[number]
+            heading = found[which]
+            level = heading["level"]
+            resume = heading["last"] + 1
+            aliases = [a for _, group in pending for a in group] + ANCHOR.findall("".join(
+                visible[heading["first"]:heading["last"] + 1]))
             start = pending[0][0] if pending else number
             pending.clear()
             while len(heading_stack) > 1 and nodes[heading_stack[-1]]["level"] >= level:
                 heading_stack.pop()
-            node_id = add(slug, aliases, title, start, level, "heading", heading_stack[-1])
+            node_id = add(assigned[which]["anchor_id"], aliases, heading_titles[which], start, level, "heading",
+                          heading_stack[-1])
+            derived[node_id] = [assigned[which]["alias"], legacy.get(which)]
             heading_stack.append(node_id)
         elif stripped:
             flush()
@@ -365,6 +395,14 @@ def parse_document(path, text):
             if anchor in aliases and aliases[anchor] != index:
                 fail(f"Ambiguous duplicate anchor in {path}: #{anchor}")
             aliases[anchor] = index
+    # Derived aliases never replace an anchor or an explicit alias, and the leaf alias outranks the old flat slug.
+    for position in (0, 1):
+        for index, names in derived.items():
+            name = names[position]
+            if name and name not in aliases:
+                aliases[name] = index
+                nodes[index]["aliases"].append(name)
+    for index, node in enumerate(nodes):
         node["text"] = "".join(lines[node["start"]:node["end"]])
         node["lead_text"] = "".join(lines[node["start"]:node["lead_end"]])
         node["table_header"] = None

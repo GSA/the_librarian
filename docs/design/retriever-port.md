@@ -2,7 +2,8 @@
 
 Part of the substrate ports described in [current-state.md](current-state.md).
 
-- **Port.** `Retriever` (`tools/substrate/ports.py`) has `lanes`, `search`, `absence`, `get`, `outline` and `get_many`.
+- **Port.** `Retriever` (`tools/substrate/ports.py`) has `lanes`, `search`, `absence`, `get`, `outline`, `resolve` (see
+  [section anchors](section-anchor-resolution.md)) and `get_many`.
   `search(query, limit=, filters=)` returns a `SearchResult` (`values.py`): section-level `SearchHit`s (locator,
   `version_id` = the document's source SHA-256, raw `score`, the `lane` and `mode` actually used (each lane declares its own score direction; the contract takes a `score_direction` hook, and local bm25 is `lower`), excerpt and the
   backend's full discovery `record`), the result's lane and mode, the confidence block, the count of passages

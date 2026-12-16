@@ -141,20 +141,46 @@ class Corrections(WorkspaceCase):
         self.assertNotIn("corrections", self.search("Backups")["hits"][0])
         self.assertIn("corrections", self.search("Legal")["hits"][0])
 
-    def test_renamed_heading_keeps_the_warning_on_the_claim(self):
+    def test_renamed_heading_keeps_the_correction_active_on_the_section_that_now_holds_the_claim(self):
         correction = self.record("req-1")["correction_ids"][0]
         self.write(POLICY.replace("# Retention policy", "# Retention rules"))
         self.build()
         piece = self.get("documents/policy.md#retention-rules")["pieces"][0]
-        self.assertEqual((piece["corrections"][0]["drift"], piece["confidence"]["level"]),
-                         ("locator-missing", "low"))
+        entry = piece["corrections"][0]
+        self.assertEqual((entry["drift"], entry["status"], piece["confidence"]["level"]),
+                         ("source-changed", "open", "low"))
+        self.assertEqual(entry["relocated_to"], "documents/policy.md#retention-rules")
         self.assertEqual(self.search("Backups")["hits"][0]["corrections"]["open"], [correction])
         self.assertNotIn("corrections", self.get("documents/policy.md#exceptions")["pieces"][0])
+        with closing(index.readonly(self.db)) as connection:
+            summary = reading.summary(connection, corrections.read(self.root))
+        self.assertEqual((summary["open"], summary["open_drifted"]), (1, {"source-changed": 1}))
+
+    def test_a_claim_in_several_sections_is_not_guessed_and_a_changed_claim_still_drifts(self):
+        self.record("req-1")
+        # The renamed section and a new sibling both hold the quote: the correction does not pick one.
+        self.write(POLICY.replace("# Retention policy", "# Retention rules")
+                   + "\n## Copy\n\nBackups are kept for 30 days elsewhere.\n")
+        self.build()
+        piece = self.get("documents/policy.md#retention-rules")["pieces"][0]
+        self.assertEqual(piece["corrections"][0]["drift"], "locator-missing")
+        self.assertNotIn("relocated_to", piece["corrections"][0])
         # With the claim gone as well, the whole document carries the warning.
         self.write(POLICY.replace("# Retention policy", "# Retention rules").replace("30 days", "90 days"))
         self.build()
         piece = self.get("documents/policy.md#exceptions")["pieces"][0]
         self.assertEqual(piece["corrections"][0]["drift"], "locator-and-claim-missing")
+
+    def test_a_correction_recorded_under_a_flat_locator_still_finds_its_section(self):
+        nested = "# Policies\n\n## Retention policy\n\nBackups are kept for 30 days before deletion.\n"
+        self.write(nested)
+        self.build()
+        self.record("req-1")  # the flat locator earlier indexes gave this nested heading
+        with closing(index.readonly(self.db)) as connection:
+            placement = reading.place(connection, corrections.read(self.root))[0]
+        self.assertIsNone(placement["drift"])
+        self.assertEqual(placement["section"]["path"], "documents/policy.md")
+        self.assertNotIn("relocated_to", placement["entry"])
 
     def test_refusals_leave_the_store_unchanged(self):
         before = self.state()

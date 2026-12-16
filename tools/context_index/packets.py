@@ -9,7 +9,8 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from tools.context_index import (
-    confidence, contradictions, corrections, flags as integrity_flags, renditions, validity as document_validity,
+    confidence, contradictions, corrections, flags as integrity_flags, renditions, resolution,
+    validity as document_validity,
 )
 from tools.context_index.context_index import (
     REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
@@ -139,7 +140,9 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
 
 def _unresolved(connection, requested, expected_source_hash, root, command="get"):
     """A text-free superseded or stale packet for a locator the index no longer serves, else None."""
-    if connection.execute("SELECT 1 FROM aliases WHERE locator=?", (requested,)).fetchone() is not None:
+    # The retriever port's resolve call decides whether the citation names a section (exact anchor or alias);
+    # anything else is fail-closed: a superseded or pinned-stale packet without text, else get_section refuses.
+    if resolution.resolve(connection, requested, root=root)["status"] == "resolved":
         return None
     superseded = superseded_packet(connection, requested, root=root, command=command)
     if superseded is not None:

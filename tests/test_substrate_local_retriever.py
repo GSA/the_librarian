@@ -79,6 +79,9 @@ class LocalRetrieverContract(RetrieverContract, unittest.TestCase):
             "uncombined_query": "saffron kepler",
             "locator": "documents/orbit.md#orbital-mechanics", "other_locator": "documents/garden.md#irrigation",
             "superseded": (RECEIPT + "#orbital-mechanics", "documents/orbit.md"),
+            "missing_locator": "documents/orbit.md#no-such-section",
+            "claim": ("documents/policy.md#renamed-section", "Legal holds suspend deletion",
+                      "documents/policy.md#retention-policy/exceptions"),
         }
 
 

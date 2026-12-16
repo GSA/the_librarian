@@ -5,7 +5,9 @@ Corrections are applied when text is read, never built into the index, so record
 rebuild. A correction applies to indexed text on the same path whose coordinates overlap the corrected
 section and that contains the quoted claim (whitespace-collapsed); when the claim is no longer in that
 section (``claim-not-found``) it applies to all overlapping text. When the locator is gone but the
-document is still indexed it follows the claim within that document (``locator-missing``), or marks
+document is still indexed it follows the quoted claim to the one section that holds it and stays active
+(``relocated_to`` names that section, and the retriever port's claim-quote resolution makes the same
+choice), else it follows the claim within that document (``locator-missing``), or marks
 the whole document when the claim is gone too (``locator-and-claim-missing``). A drifted open
 correction therefore stays visible until it is confirmed or retracted; only a document that left the
 index (``document-missing``) shows it in status alone.
@@ -14,7 +16,7 @@ index (``document-missing``) shows it in status alone.
 import json
 
 from tools import policy
-from tools.context_index import confidence
+from tools.context_index import confidence, resolution
 from tools.context_index.context_index import (
     fail, get_section, load_manifest, open_index, overlay_store, read_overlay, validate_db_path,
 )
@@ -57,7 +59,7 @@ def _cite(source):
     return None if source is None else {key: value for key, value in source.items() if value is not None}
 
 
-def _entry(snapshot, record, drift):
+def _entry(snapshot, record, drift, moved_to=None):
     value = {"correction_id": record["correction_id"], "kind": record["kind"], "status": snapshot.status(record),
              "claim": record["target"]["claim"]}
     if record["statement"] is not None:
@@ -66,6 +68,8 @@ def _entry(snapshot, record, drift):
                  recorded_at=record["recorded_at"])
     if drift is not None:
         value["drift"] = drift
+    if moved_to is not None:
+        value["relocated_to"] = moved_to
     resolver = snapshot.resolved_by.get(record["correction_id"])
     if resolver is not None:
         resolution = snapshot.by_id[resolver]
@@ -75,15 +79,32 @@ def _entry(snapshot, record, drift):
     return value
 
 
+# A stored locator names a section by its anchor or by any alias (a leaf slug, or the flat slug earlier indexes
+# used), so a correction recorded before the anchors followed the shared grammar still resolves.
+SECTION = ("SELECT s.id,s.path,s.line_start,s.line_end,s.text,d.hash FROM aliases a "
+           "JOIN sections s ON s.id=a.section_id JOIN documents d ON d.path=s.path WHERE a.locator=?")
+
+
+def relocated(connection, target_):
+    """The section the correction's quoted claim moved to when its locator no longer resolves: the one
+    section of the same document whose own text holds the quote (the retriever port's claim-quote
+    resolution), else None. A claim in several sections, or in none, is never guessed."""
+    found = resolution.by_quote(connection, target_["path"], _store().normalize(target_["claim"]))
+    return None if found is None else connection.execute(SECTION, (found["locator"],)).fetchone()
+
+
 def drift(connection, target_):
     """``(section, drift)``: where the quoted claim of a stored target sits in the current index, and how
-    it moved (None when claim, locator and source are all unchanged)."""
+    it moved (None when claim, locator and source are all unchanged). When the locator is gone but exactly
+    one section of the document still holds the quote, the correction follows it there and stays active
+    (``section`` is that section; ``relocated`` names it)."""
     store = _store()
-    section = connection.execute(
-        "SELECT s.id,s.path,s.line_start,s.line_end,s.text,d.hash FROM sections s "
-        "JOIN documents d ON d.path=s.path WHERE s.locator=?", (target_["locator"],)).fetchone()
+    section = connection.execute(SECTION, (target_["locator"],)).fetchone()
     claim = store.normalize(target_["claim"])
     if section is None:
+        section = relocated(connection, target_)
+        if section is not None:
+            return section, ("source-changed" if section["hash"] != target_["source_hash"] else None)
         texts = [row[0] for row in connection.execute("SELECT text FROM sections WHERE path=?",
                                                       (target_["path"],))]
         if not texts:
@@ -109,9 +130,14 @@ def place(connection, snapshot):
             continue
         target_ = record["target"]
         section, drift_ = drift(connection, target_)
+        moved_to = None
+        if section is not None and connection.execute(
+                "SELECT 1 FROM aliases WHERE locator=? AND section_id=?", (target_["locator"], section["id"])
+        ).fetchone() is None:
+            moved_to = connection.execute("SELECT locator FROM sections WHERE id=?", (section["id"],)).fetchone()[0]
         placements.append({"path": target_["path"], "section": section, "claim": store.normalize(target_["claim"]),
                            "drift": drift_, "open": snapshot.status(record) == "open",
-                           "entry": _entry(snapshot, record, drift_)})
+                           "entry": _entry(snapshot, record, drift_, moved_to)})
     return placements
 
 
@@ -171,7 +197,7 @@ def matching(connection, pieces, placements):
         start, end = piece["line_start"], piece["line_end"]
         if start is None:
             row = connection.execute("SELECT line_start,line_end FROM sections WHERE locator=?",
-                                     (piece["locator"],)).fetchone()
+                                     (piece["locator"],)).fetchone()  # a piece's locator is canonical
             if row is None:
                 continue
             start, end = row

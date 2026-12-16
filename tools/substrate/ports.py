@@ -111,6 +111,16 @@ class Retriever(Protocol):
 
     def outline(self, locator: str) -> Mapping[str, Any]: ...
 
+    def resolve(self, locator: str, *, expected_content_sha256: str | None = None,
+                claim: str | None = None) -> Mapping[str, Any]:
+        """Which section a cited ``<path>#<anchor>`` names now; body-free. ``status`` is ``resolved`` (with the
+        ``tier`` used, ``resolved_locator``, ``resolved_anchor`` and ``content_sha256``), ``stale`` (the
+        section is found but ``expected_content_sha256`` no longer matches; ``current_content_sha256``), ``missing``
+        (nothing matches; never a neighbouring section or the whole document) or ``superseded``. The local
+        backend resolves an exact anchor or alias and, when the anchor is gone and ``claim`` is given, the one
+        section that holds the quote (tier ``claim-quote``); a docbank backend maps the same statuses onto
+        docbank's exact anchor and content-hash check (docbank#622q) and keeps the quote fallback here."""
+
     def get_many(self, locators: Sequence[str], *, max_chars: int = 30000, format: str = "compact",
                  expected_source_hashes: Mapping[str, str] | None = None) -> Mapping[str, Any]: ...
 
