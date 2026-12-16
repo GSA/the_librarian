@@ -97,6 +97,13 @@ class SilverCase(EvidenceCase):
             yield target
 
     @contextlib.contextmanager
+    def reading_with(self, config, checksum):
+        """``open_projection`` for a manifest read earlier (before an instance policy changed under it)."""
+        manifest = self.root / MANIFEST
+        with silver.open_projection(self.root, manifest, self.root / INDEX, config, checksum) as (_, target, _c):
+            yield target
+
+    @contextlib.contextmanager
     def serving(self):
         """``(projection, currency)`` as the CLI reads it: the last published projection and what it lags."""
         manifest = self.root / MANIFEST
@@ -108,6 +115,12 @@ class SilverCase(EvidenceCase):
         with contextlib.closing(sqlite3.connect(self.silver)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(sql, args)]
+
+    def project_process(self):
+        return self.project([*work_events(), process_event()])
+
+    def by_name(self, table):
+        return {r["name"]: r for r in self.rows(f"SELECT * FROM {table}")}
 
     def dump(self):
         with contextlib.closing(sqlite3.connect(self.silver)) as db:
@@ -216,12 +229,6 @@ def process_event(seq=20, number=70, doc=PROCESS_DOC):
 
 
 class OntologyTests(SilverCase):
-    def project_process(self):
-        return self.project([*work_events(), process_event()])
-
-    def by_name(self, table):
-        return {r["name"]: r for r in self.rows(f"SELECT * FROM {table}")}
-
     def edge_names(self):
         names = {}
         for row in self.rows("SELECT * FROM ontology_edges"):
@@ -441,6 +448,59 @@ class FreshnessTests(SilverCase):
             self.assertEqual(silver.counts(target)["work_items"], 3)
             self.assertEqual(currency.summary()["pending"]["documents"], 0)
 
+    def test_a_changed_policy_boundary_is_refused_before_any_index_rebuild(self):
+        self.project()
+        self.assertTrue(self.read_once()["projection_current"])
+        config, checksum = index.load_manifest(self.root / MANIFEST, self.root)  # read before the policy changed
+        policy_file = self.root / "config/policy.local.json"
+        policy_file.write_text(json.dumps({"audience": "another-audience"}))  # the index still has the old copy
+        with self.assertRaisesRegex(IndexError_, "audience, policy or corpus than this instance now has.*index.audience"), \
+                self.reading_with(config, checksum):
+            pass
+        policy_file.write_text(json.dumps({"audience": "authorized-local"}))
+        self.assertTrue(self.read_once()["projection_current"])  # restoring the boundary serves it again
+
+    def test_a_policy_change_that_leaves_the_audience_alone_is_refused_too(self):
+        self.project()
+        (self.root / "config/policy.local.json").write_text(
+            json.dumps({"audience": "authorized-local", "backup_retention_days": 3}))
+        with self.assertRaisesRegex(IndexError_, "index.policy_hash"), self.reading():
+            pass
+
+    def read_once(self):
+        with self.serving() as (target, currency):
+            return currency.summary()
+
+    def edit_manifest(self, change):
+        path = self.root / MANIFEST
+        value = json.loads(path.read_text())
+        change(value)
+        path.write_text(json.dumps(value))
+
+    def test_a_deselection_is_reported_and_withholds_only_its_rows(self):
+        self.project()
+        drop = next(r for r in self.rows("SELECT * FROM work_items") if r["ref"] == "EX-101")["path"]
+        self.edit_manifest(lambda m: m.update(renditions=[r for r in m["renditions"] if r["path"] != drop]))
+        with self.serving() as (target, currency):
+            summary = currency.summary()
+            self.assertEqual((summary["projection_current"], summary["pending"]["deselected"]), (False, 1))
+            self.assertEqual(summary["pending"]["deselected_paths"], [drop])
+            self.assertIn("index.manifest_hash", summary["metadata_differs"])
+            shown = silver.query(target, "work_items", currency=currency)
+            self.assertEqual(([r["ref"] for r in shown["rows"]], shown["withheld"]), (["INC0010001"], 1))
+            self.assertEqual(silver.query(target, "cmdb_items", currency=currency)["matching"], 2)
+
+    def test_an_in_place_manifest_change_reports_not_current_without_blocking_reads(self):
+        self.project()
+        self.edit_manifest(lambda m: m["renditions"][0]["context"].append("documents/context.md#extra")
+                           if False else m.update(context_rules={**m["context_rules"], "documents/context.md": []}))
+        with self.serving() as (target, currency):
+            summary = currency.summary()
+            self.assertEqual((summary["projection_current"], summary["pending"]["documents"]), (False, 0))
+            self.assertIn("index.manifest_hash", summary["metadata_differs"])
+            shown = silver.query(target, "work_items", currency=currency)
+            self.assertEqual((len(shown["rows"]), shown["withheld"]), (2, 0))
+
     def test_a_wholly_foreign_projection_is_still_refused(self):
         self.project()
         with contextlib.closing(sqlite3.connect(self.silver)) as db:
@@ -513,6 +573,70 @@ class FreshnessTests(SilverCase):
             shown = {r["ref"]: r for r in silver.query(target, "work_items", currency=currency)["rows"]}
             self.assertEqual(shown["EX-101"]["behind"], ["learnings-changed"])
             self.assertNotIn("behind", shown["INC0010001"])
+
+    def accepted_learning(self, summary="Actor: Finance supervisor", scope="Invoice reissue"):
+        self.project_process()
+        reissue = self.by_name("business_processes")["Invoice reissue"]
+        learnings.initialize(self.root)
+        cite = {"type": "corpus", "locator": reissue["locator"], "receipt_id": None, "ref": None}
+        learnings.append(self.root, [{"kind": "finding", "summary": summary, "detail": None, "basis": "observed",
+                                      "scope": scope, "citations": [cite], "tags": [], "task_ref": None,
+                                      "session_ref": None}], "agent", "req-w1",
+                         learnings.read(self.root).state["state_token"])
+        self.dispose(0, "accepted", "req-w2")
+        self.build_silver()
+        return reissue
+
+    def dispose(self, number, disposition, request, superseded_by=None):
+        record = learnings.read(self.root).learnings[number]
+        learnings.append(self.root, [{"learning_id": record["learning_id"], "disposition": disposition,
+                                      "reason": "Reviewed.", "superseded_by": superseded_by}], "operator", request,
+                         learnings.read(self.root).state["state_token"])
+
+    def test_rows_resting_only_on_a_learning_that_is_no_longer_accepted_are_withheld_before_a_rebuild(self):
+        reissue = self.accepted_learning()
+        with self.serving() as (target, currency):
+            shown = silver.query(target, "domain_entities", text="Finance supervisor", currency=currency)
+            self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))  # accepted: served
+        self.dispose(0, "rejected", "req-w3")
+        with self.serving() as (target, currency):
+            shown = silver.query(target, "domain_entities", text="Finance supervisor", currency=currency)
+            self.assertEqual((shown["matching"], shown["withheld"]), (0, 1))
+            row = silver.query(target, "business_processes", text="Invoice reissue", currency=currency)["rows"][0]
+            self.assertEqual(row["id"], reissue["id"])  # the document's own statement is still served
+            self.assertTrue(row["edges"])
+            self.assertTrue(all(e["other"] != "Finance supervisor" for e in row["edges"]))
+        self.build_silver()
+        self.assertNotIn("Finance supervisor", self.by_name("domain_entities"))
+
+    def test_a_retracted_learning_is_withheld_too(self):
+        self.accepted_learning()
+        self.dispose(0, "retracted", "req-w4")
+        with self.serving() as (target, currency):
+            self.assertEqual(silver.query(target, "domain_entities", text="Finance supervisor",
+                                          currency=currency)["withheld"], 1)
+
+    def test_a_superseded_learning_is_withheld_and_the_replacement_is_not_served_until_built(self):
+        self.accepted_learning()
+        learnings.append(self.root, [{"kind": "finding", "summary": "Actor: Finance lead", "detail": None,
+                                      "basis": "observed", "scope": "Invoice reissue", "citations": [], "tags": [],
+                                      "task_ref": None, "session_ref": None}], "agent", "req-w5",
+                         learnings.read(self.root).state["state_token"])
+        newer = learnings.read(self.root).learnings[1]["learning_id"]
+        self.dispose(0, "superseded", "req-w6", superseded_by=newer)
+        with self.serving() as (target, currency):
+            self.assertEqual(silver.query(target, "domain_entities", text="Finance supervisor",
+                                          currency=currency)["withheld"], 1)
+            self.assertEqual(silver.query(target, "domain_entities", text="Finance lead",
+                                          currency=currency)["matching"], 0)
+
+    def test_a_row_with_other_evidence_survives_a_revoked_learning_but_is_flagged(self):
+        self.accepted_learning(summary="Actor: Billing clerk")  # also stated by the document itself
+        self.dispose(0, "rejected", "req-w7")
+        with self.serving() as (target, currency):
+            shown = silver.query(target, "domain_entities", text="Billing clerk", currency=currency)
+            self.assertEqual((shown["matching"], shown["withheld"]), (1, 0))
+            self.assertEqual(shown["rows"][0]["behind"], ["learnings-changed"])
 
     def test_a_row_whose_receipt_was_superseded_is_withheld_while_the_rest_is_served(self):
         self.project()

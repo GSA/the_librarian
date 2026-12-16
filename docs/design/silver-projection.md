@@ -31,12 +31,19 @@ not a graph server and never an authority: delete it and `silver build` recomput
   which carries none, names an item of any instance only when one answers), and the catalog's version chain gives `supersedes` edges and `work_item_revisions`.
 - **Reads serve the last published projection (Kata zdda).** New manifest entries, newly indexed receipts, a rebuilt
   index, a new correction or an accepted learning never refuse a read; the projection is a snapshot. Only a missing or
-  foreign file, or one written by other code or for another audience, policy or corpus (`REFUSING`), is refused. `status`
+  foreign file, or one written by other code or for another audience, policy fingerprint or corpus root than the instance
+  has *now*, is refused. `live_boundary` reads those three from the instance at read time (not from the index, which a
+  rebuild would update), so a changed policy boundary refuses reads before any index rebuild. `status`
   and `query` carry `projection`: `projection_current`, `metadata_differs`, and `pending` (documents selected or indexed
-  but not projected: a count and up to 20 paths). Each row, and each edge, is judged against the sources its evidence cites
+  but not projected: a count and up to 20 paths; and `deselected`, projected documents the manifest no longer selects).
+  `projection_current` is false on pending or deselected documents and on any in-place manifest or metadata change, and
+  none of those blocks an unrelated read. Each row, and each edge, is judged against the sources its evidence cites
   (`Currency`): a row whose cited receipt was superseded or deselected, or whose source hash changed, is withheld and counted
   in `withheld`; a row whose cited locator has different open claim corrections, or a different set of accepted learnings,
-  than it was built with stays and carries `behind` (`corrections-changed`, `learnings-changed`). An unreviewed, rejected or
+  than it was built with stays and carries `behind` (`corrections-changed`, `learnings-changed`). A row whose evidence
+  rests only on learnings that are no longer accepted (rejected, retracted, superseded or gone from the store) is withheld
+  (`learning-revoked`) before any rebuild; one that still has other evidence, such as the document's own statement, stays
+  and is flagged `learnings-changed`. An unreviewed, rejected or
   retracted learning is not Silver input, so recording one changes nothing (the file records a digest of the accepted
   learning IDs, not the store's state token).
 - **Publication.** The file records the index's metadata, the correction state token, that digest and this module's
@@ -51,10 +58,11 @@ not a graph server and never an authority: delete it and `silver build` recomput
   to index locators, no guessed CI, partial scan and revision propagation; `OntologyTests`: labelled statements, ambiguous CI names,
   unlabelled prose, unresolved dependencies, open correction, accepted learnings with every indexed citation and their attribution, CLI; `SelectionBoundaryTests`;
   `FreshnessTests`: determinism, a foreign or missing file refused, new documents served as pending, corrections and accepted
-  learnings flagging only their rows, an unreviewed learning changing nothing, a superseded receipt withheld, a failed build
-  keeps the prior file).
+  learnings flagging only their rows, an unreviewed learning changing nothing, a superseded receipt withheld, a changed policy boundary refused before any index rebuild, a deselection and an in-place
+  manifest change reported without blocking reads, revoked learnings withheld, a failed build keeps the prior file).
   Retrieval-quality eval: `tests/silver_eval.py` / `tests/test_silver_eval.py` (synthetic corpus, six business
   questions; search alone answers three, the projection all six, each with locators the index holds; three new tickets added after the build leave every
-  old question answered, are reported pending, and are projected by the next build).
+  old question answered, are reported pending, and are projected by the next build; and a rejected learning and a deselected ticket are withheld before a rebuild while the
+  other questions still answer).
 - **Not built.** The MCP tool and bounded Silver query surface are Kata dj9f; agent corrections that name a Silver node ID
   are Kata a420. Process extraction from unlabelled prose needs a measured, model-free or reviewed approach first.

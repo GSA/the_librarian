@@ -106,6 +106,51 @@ def later_tickets(fixture):
             "pending_after_build": left}
 
 
+def revoked_and_deselected(fixture):
+    """Rows that rest on something no longer true are withheld before a rebuild; everything else is still served.
+
+    One accepted agent learning adds an actor, then is rejected; one ticket is deselected from the manifest. Without
+    the per-row check a stale-snapshot reader would serve both (before) or refuse everything (the whole-projection
+    rule); now exactly those two rows are withheld, the rest of the questions still answer, and the report says the
+    projection is not current."""
+    from tools.review_events import learnings
+    manifest = fixture.root / MANIFEST
+    config, checksum = index.load_manifest(manifest, fixture.root)
+    with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (_, target, _c):
+        reissue = silver.query(target, "business_processes", text="Invoice reissue")["rows"][0]["evidence"][0]["locator"]
+    learnings.initialize(fixture.root)
+    cite = {"type": "corpus", "locator": reissue, "receipt_id": None, "ref": None}
+    learnings.append(fixture.root, [{"kind": "finding", "summary": "Actor: Finance supervisor", "detail": None,
+                                     "basis": "observed", "scope": "Invoice reissue", "citations": [cite], "tags": [],
+                                     "task_ref": None, "session_ref": None}], "agent", "req-e1",
+                     learnings.read(fixture.root).state["state_token"])
+    record = learnings.read(fixture.root).learnings[0]["learning_id"]
+
+    def dispose(disposition, request):
+        learnings.append(fixture.root, [{"learning_id": record, "disposition": disposition, "reason": "Reviewed.",
+                                         "superseded_by": None}], "operator", request,
+                         learnings.read(fixture.root).state["state_token"])
+    dispose("accepted", "req-e2")
+    fixture.build_silver()
+    dispose("rejected", "req-e3")
+    import json as _json
+    value = _json.loads(manifest.read_text())
+    with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (_, target, currency):
+        ticket = silver.query(target, "work_items", text="EX-101", currency=currency)["rows"][0]["locator"]
+    value["renditions"] = [r for r in value["renditions"] if not ticket.startswith(r["path"])]
+    manifest.write_text(_json.dumps(value))
+    config, checksum = index.load_manifest(manifest, fixture.root)
+    with silver.open_projection(fixture.root, manifest, fixture.root / INDEX, config, checksum) as (_, target, currency):
+        answered = answers(target)
+        still = sum(answered[name][0] == expected for name, _, expected in QUESTIONS)
+        actor = silver.query(target, "domain_entities", text="Finance supervisor", currency=currency)
+        gone = silver.query(target, "work_items", text="EX-101", currency=currency)
+        current = currency.summary()["projection_current"]
+    return {"revoked_learning_rows_served": actor["matching"], "revoked_learning_rows_withheld": actor["withheld"],
+            "deselected_ticket_rows_served": gone["matching"], "deselected_ticket_rows_withheld": gone["withheld"],
+            "questions_still_answered": still, "reported_projection_current": current}
+
+
 def report():
     fixture = Corpus()
     fixture.setUp()
@@ -121,12 +166,13 @@ def report():
         with closing(index.readonly(fixture.root / INDEX)) as connection:
             baseline = before(connection)
         later = later_tickets(fixture)
+        revoked = revoked_and_deselected(fixture)
         questions = {}
         for name, _, expected in QUESTIONS:
             names = after[name][0]
             questions[name] = {"before_search_only": baseline[name],
                                "after_silver": names == expected and valid[name]}
-        return {"questions": questions, "after_new_tickets": later,
+        return {"questions": questions, "after_new_tickets": later, "revoked_and_deselected": revoked,
                 "before_answered": sum(q["before_search_only"] for q in questions.values()),
                 "after_answered": sum(q["after_silver"] for q in questions.values()),
                 "total": len(questions), "top_k": TOP}

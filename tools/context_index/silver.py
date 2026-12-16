@@ -111,7 +111,7 @@ ACCEPTED = "accepted-learnings"
 # Metadata of the projection that makes the *whole* file unreadable when it differs: the file format, the code
 # that wrote it and the audience, policy and corpus it was built for. Everything else (a new manifest entry, a
 # newly indexed receipt, a correction, a learning) is reported as pending or checked per row (``Checker``).
-REFUSING = ("schema_version", "engine_fingerprint", "index.audience", "index.policy_hash", "index.corpus_root")
+REFUSING = ("schema_version", "engine_fingerprint", "index.audience", "index.policy_hash", "index.corpus_root")  # see live_boundary
 
 
 def accepted_learning_ids(snapshot):
@@ -559,7 +559,8 @@ def build(root, manifest, db, config, manifest_hash, *, silver=None):
 
 # ---------------------------------------------------------------------------------------- reading
 
-WITHHOLD = ("superseded", "source-changed", "withdrawn")  # the row's cited text is no longer current
+# The row's cited text, or the only learning that asserts it, is no longer current.
+WITHHOLD = ("superseded", "source-changed", "withdrawn", "learning-revoked")
 FLAG = ("corrections-changed", "learnings-changed")       # newer, unprojected review of the cited locator
 LISTED = 20
 
@@ -580,7 +581,9 @@ class Currency:
         hashes = dict(connection.execute("SELECT path,hash FROM documents"))
         self.superseded = {row[0] for row in connection.execute("SELECT receipt_id FROM superseded_receipts")}
         pending = sorted((set(selected) | indexed) - set(projected))
-        self.pending = {"documents": len(pending), "paths": pending[:LISTED], "truncated": len(pending) > LISTED}
+        gone = sorted(set(projected) - set(selected))
+        self.pending = {"documents": len(pending), "paths": pending[:LISTED], "truncated": len(pending) > LISTED,
+                        "deselected": len(gone), "deselected_paths": gone[:LISTED]}
         self.projected = projected
         self.selected, self.indexed_hash = selected, hashes
         self.connection = connection
@@ -590,6 +593,9 @@ class Currency:
         for section_id, found in self.by_section.items():
             path = connection.execute("SELECT path FROM sections WHERE id=?", (section_id,)).fetchone()[0]
             self.by_path.setdefault(path, set()).update(p["entry"]["correction_id"] for p in found if p["open"])
+        self.disposition = ({} if learning_snapshot is None else
+                            {r["learning_id"]: learning_snapshot.disposition(r["learning_id"])
+                             for r in learning_snapshot.learnings})
         self.accepted = {}
         for record in (learning_snapshot.learnings if learning_snapshot is not None else ()):
             if learning_snapshot.disposition(record["learning_id"]) == "accepted":
@@ -620,14 +626,24 @@ class Currency:
         now = self.accepted.get(row["locator"], set()) | self.accepted.get(path, set())
         if set(json.loads(row["learnings"])) != now:
             reasons.append("learnings-changed")
+        attributed = json.loads(row["attribution"])["learning_id"] if row["attribution"] else None
+        if attributed is not None and self.disposition.get(attributed) != "accepted":
+            reasons.append("learning-revoked")  # rejected, retracted, superseded or no longer in the store
         return reasons
 
     def reasons(self, owner):
         """The reasons any evidence of ``owner`` is behind the sources, in a fixed order, without repeats."""
         if owner not in self.cache:
-            found = set()
+            found, rows = set(), []
             for row in self.target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,)):
-                found.update(self.row_reasons(row))
+                rows.append(self.row_reasons(row))
+            for reasons in rows:
+                found.update(reasons)
+            # A node asserted only by learnings that are no longer accepted is withheld; one that still has other
+            # evidence stays, flagged, so a revoked learning cannot hide what a source document still says.
+            if "learning-revoked" in found and not all("learning-revoked" in reasons for reasons in rows):
+                found.discard("learning-revoked")
+                found.add("learnings-changed")
             self.cache[owner] = [reason for reason in (*WITHHOLD, *FLAG) if reason in found]
         return self.cache[owner]
 
@@ -635,7 +651,8 @@ class Currency:
         return any(reason in WITHHOLD for reason in self.reasons(owner))
 
     def summary(self):
-        return {"projection_current": not self.differing and not self.pending["documents"],
+        return {"projection_current": not self.differing and not self.pending["documents"]
+                and not self.pending["deselected"],
                 "metadata_differs": self.differing, "pending": self.pending,
                 "note": "Rows are served from the last published projection. Pending documents are not in it yet; "
                         "a row whose cited receipt was superseded or deselected, or whose source hash changed, is "
@@ -647,9 +664,11 @@ class Currency:
 def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
     """Yield ``(index connection, projection connection, Currency)`` for the last published projection.
 
-    Only a missing or foreign projection, or one written by other code, for another audience, policy or corpus
-    (``REFUSING``), is refused. New documents, a changed manifest, a rebuilt index and newer corrections or
-    learnings do not refuse anything: ``Currency`` reports them and judges each row."""
+    Refused: a missing or foreign file, one written by other code, and one built for another audience, policy
+    fingerprint or corpus than the *live* ones (``live_boundary``, read from the instance now, not from the index, so
+    a changed boundary is refused before any index rebuild). Not refused: new documents, a deselection, a changed
+    manifest, a rebuilt index, newer corrections or learnings; ``Currency`` reports them (``projection_current`` is
+    false) and judges each row."""
     silver = Path(silver) if silver else location(db)
     if not silver.is_file():
         fail(f"Silver projection missing: {silver}; run silver build")
@@ -662,17 +681,31 @@ def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
                     or target.execute("PRAGMA user_version").fetchone()[0] != SCHEMA):
                 fail(f"Refusing non-projection database or unsupported schema: {silver}")
             actual = dict(target.execute("SELECT key,value FROM metadata"))
-            correction_snapshot, learning_snapshot = overlays(root)
-            expected = expected_metadata(index_metadata(connection), correction_snapshot, learning_snapshot)
-            differing = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
-            refused = [key for key in differing if key in REFUSING]
+            live = live_boundary(root, config)
+            refused = sorted(key for key, value in live.items() if actual.get(key) != value)
+            if actual.get("schema_version") != str(SCHEMA) or actual.get("engine_fingerprint") != engine_fingerprint():
+                refused.append("engine_fingerprint")
             if refused:
-                fail("Silver projection was built by other code or for another audience, policy or corpus; "
-                     "run silver build. metadata changed: " + ", ".join(refused))
+                fail("Silver projection was built by other code or for another audience, policy or corpus than this "
+                     "instance now has; run silver build. changed: " + ", ".join(sorted(set(refused))))
+            correction_snapshot, learning_snapshot = overlays(root)
+            expected = {**expected_metadata(index_metadata(connection), correction_snapshot, learning_snapshot),
+                        "index.manifest_hash": manifest_hash}
+            differing = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
             yield connection, target, Currency(target, connection, config, correction_snapshot, learning_snapshot,
                                                differing)
         finally:
             target.close()
+
+
+def live_boundary(root, config):
+    """The audience, policy fingerprint and corpus root the instance has now (not the published index's copy)."""
+    try:
+        return {"index.audience": policy.for_root(root)[0]["audience"],
+                "index.policy_hash": policy.fingerprint(root),
+                "index.corpus_root": policy.logical_corpus_root(root)}
+    except ValueError as error:
+        fail(str(error))
 
 
 def evidence_of(target, owner):

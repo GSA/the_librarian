@@ -21,6 +21,13 @@ class SilverEval(unittest.TestCase):
         self.assertEqual((later["new_tickets_projected_after_build"], later["pending_after_build"]), (3, 0))
         self.assertEqual((later["refused_reads_before_rule"], later["refused_reads_after"]), (6, 0))
 
+    def test_a_rejected_learning_and_a_deselected_ticket_are_withheld_before_a_rebuild_and_nothing_else_is(self):
+        found = silver_eval.report()["revoked_and_deselected"]
+        self.assertEqual((found["revoked_learning_rows_served"], found["revoked_learning_rows_withheld"]), (0, 1))
+        self.assertEqual((found["deselected_ticket_rows_served"], found["deselected_ticket_rows_withheld"]), (0, 1))
+        self.assertFalse(found["reported_projection_current"])
+        self.assertGreaterEqual(found["questions_still_answered"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
