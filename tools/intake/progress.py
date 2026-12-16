@@ -71,7 +71,7 @@ CODED = {"blocked", "dead-letter", "retryable"}  # statuses whose last attempt c
 
 # Verification state reused across renders in this process. ``_memo`` holds SHA-256 digests of
 # request and artifact bytes already proven (store.PageMemo); ``_cached`` holds the one finished
-# ledger summary, valid only for the exact file identity it was computed from (see "Intake ledger" in docs/design/current-state.md).
+# ledger summary, valid only for the exact file identity it was computed from (see "Intake ledger" in docs/design/current-state/catalog-validation-writers-and-cost.md).
 _memo = store.PageMemo()
 _cached = {}
 
@@ -500,7 +500,7 @@ def read_ledger(root, timeout=2.0, limit=50, runs=None):
     """Verify the whole ledger a page at a time and reduce it to counts and the few items shown.
 
     Every page is read in its own short read transaction and verified after it ends (so, as
-    described under "Intake ledger" in docs/design/current-state.md, no read lock is held across
+    described under "Intake ledger" in docs/design/current-state/catalog-validation-writers-and-cost.md, no read lock is held across
     digest or shape work). Only counters, the ``limit`` newest items per list and a few hundred
     bytes per document are kept, so memory follows the page and the document count, not the ledger.
     """

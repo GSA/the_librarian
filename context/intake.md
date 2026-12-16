@@ -32,20 +32,20 @@ named stage. The ledger is operational recovery state, never corpus authority.
   expiry; `event_store.py audit` and `python -m tools.store_audit` replay everything. An edit that
   restores identity and leaves the chain heads alone is seen only then (the catalog receipt's
   residual). Usage and evidence:
-  [design](../docs/design/current-state.md#review-event-validation).
-- Concurrent intake agents may share one instance ([design](../docs/design/current-state.md#concurrent-writers)).
+  [design](../docs/design/current-state/catalog-validation-writers-and-cost.md#review-event-validation).
+- Concurrent intake agents may share one instance ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#concurrent-writers)).
   The catalog writer lock waits up to 10s across processes. A catalog write
   validates only its delta when the database file identity (device, inode, size,
   mtime, ctime, SQLite change counter) matches a prior full validation
-  ([design](../docs/design/current-state.md#what-a-catalog-write-validates)), and replays all history otherwise
+  ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#what-a-catalog-write-validates)), and replays all history otherwise
   and under `status --audit`. There is no daily expiry (Kata 91h5): the first write of a UTC day
   holds the writer lock for the daily snapshot only (about 2 s at 132k revisions), not for a
   replay. The full replay is the scheduled `python -m tools.store_audit --root ROOT` (catalog,
   review events, claim corrections, intake ledger, newest backups; JSON report, exit 1 when any store is flagged;
-  [design](../docs/design/current-state.md#store-validation-cadence-kata-91h5)). A lost race is a
+  [design](../docs/design/current-state/catalog-validation-writers-and-cost.md#store-validation-cadence-kata-91h5)). A lost race is a
   retryable `catalog-stale-state` (another writer committed after the pin) or
   `catalog-busy` (lock wait exceeded) attempt, never `native-input`. Such an attempt wrote
-  nothing, so it does not spend `max_attempts` ([design](../docs/design/current-state.md#concurrent-writers)):
+  nothing, so it does not spend `max_attempts` ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#concurrent-writers)):
   it counts against a separate bound of 30 lost races per stage cycle, and one `settle`
   call retries at most 6 in a row (about 60 s at the 10 s catalog wait) before it returns
   the stage `retryable` for the next run to resume. Faults still spend `max_attempts`.
@@ -137,7 +137,7 @@ named stage. The ledger is operational recovery state, never corpus authority.
   validation report an unavailable ledger rather than claiming corruption.
 - A writer checks the ledger's structure, not every row: application ID and schema version on each
   lock, SQLite `integrity_check` and `foreign_key_check` once per process for each ledger file
-  ([design](../docs/design/current-state.md#intake-ledger)). Digests and the request, stage, attempt
+  ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#intake-ledger)). Digests and the request, stage, attempt
   and replay rules are verified by `python -m tools.intake.cli --root ROOT audit` (read-only, no
   writer lock, safe beside a live run; about 1 s per 36,000 requests) and by every `progress` read.
   A request or artifact digest edited while the ledger stays structurally sound is therefore **not**
@@ -255,7 +255,7 @@ python3 tools/diagnostics/catalog_commit_ceiling.py --size 1600 --workers 1,2,4
 python3 tools/diagnostics/ledger_scale_benchmark.py --ledger 36000 --catalog 25600 --files 40
 ```
 
-Planning a submission (`upload.records_for`) no longer scans history ([design](../docs/design/current-state.md#intake-ledger)):
+Planning a submission (`upload.records_for`) no longer scans history ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#intake-ledger)):
 the next `S`/`D` numbers come from the highest current ID per prefix in the catalog's primary-key index plus
 the highest promised by any `upload-*` request in the ledger, read incrementally (only requests added since the
 previous call, by row id, each decoded once per process; a different or smaller ledger resets it);
@@ -395,7 +395,7 @@ renders it as text or HTML and `progress_serve.py` serves it.
   database past its read timeout. The catalog uses its validated read path without writing a
   receipt: a read-validation receipt that covers this exact file (0017) or this process's own
   full inspection of the identical binding today vouches for it, otherwise the whole history is
-  inspected. Review events are validated in full on a miss of the in-process memo ([design](../docs/design/current-state.md#review-event-validation)), so a render after any review-event commit, restart or new UTC day replays them; the index check reuses an unchanged [freshness proof](../docs/design/current-state.md#index-freshness-proof-memo-kata-t5df) and reports freshness, stale
+  inspected. Review events are validated in full on a miss of the in-process memo ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#review-event-validation)), so a render after any review-event commit, restart or new UTC day replays them; the index check reuses an unchanged [freshness proof](../docs/design/current-state/catalog-validation-writers-and-cost.md#index-freshness-from-ingest-pins-and-the-integrity-audit-kata-xv0n-earlier-t5df-17b0) and reports freshness, stale
   reasons, indexed documents/sections and selected documents/renditions.
 - Nothing is re-verified while the ledger is unchanged. The finished summary is kept in
   memory keyed by the ledger's file identity (device, inode, size, mtime, ctime, SQLite change
@@ -555,7 +555,7 @@ to exactly the qualified ones, adding any that are missing. The cohort is the `-
 entry is the cohort's when its rendition was extracted by this run or its receipt's pinned
 `local-path` submission sidecar names that system. Every other entry (another cohort's, an
 operator's, or one whose submission cannot be proven) is left byte-identical and in place, so
-several inboxes can share one catalog, manifest and index ([design](../docs/design/current-state.md#3-intake-and-review)).
+several inboxes can share one catalog, manifest and index ([design](../docs/design/current-state/intake-and-review.md#3-intake-and-review)).
 Only an orphan (receipt missing from the catalog, or retained rendition file gone) is dropped. The
 read-modify-write of the manifest holds the ledger writer lock, so cohorts qualified in parallel
 processes keep each other's writes, and replacement is atomic (a new selection is appended in place

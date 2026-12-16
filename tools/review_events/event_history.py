@@ -233,7 +233,7 @@ class StoredHistory:
 
 
 # Validated results, one per database file (Kata r71k, m0tg, 91h5). The trust model is that of the
-# catalog's read receipt (docs/design/current-state.md, "What a catalog write validates"): a result is
+# catalog's read receipt (docs/design/current-state/catalog-validation-writers-and-cost.md, "What a catalog write validates"): a result is
 # reused only for the identical file (device, inode, size, mtime, ctime and SQLite change counter) and
 # the same contract, validator code and runtime, after the chain heads re-derived from the file still
 # equal the remembered state. It is stored only when the identity is the same before and after the
