@@ -3,7 +3,7 @@
 ``python -m tests.docbank_backend_eval`` ingests one synthetic Collector drop (several origins, re-collected
 versions, identical bytes from two origins) into a fresh catalog, then retains and binds every version through
 each backend: ``local`` and, when the registry has it and ``DOCBANK_BIN`` names a binary, ``docbank`` against a
-scratch substrate-mode daemon. Per backend it reports the versions bound with a hash equal to the catalog pin
+scratch API-only daemon. Per backend it reports the versions bound with a hash equal to the catalog pin
 (must be 100%), mismatches (must be 0), the receipts recoverable from the bank alone, and ingest throughput.
 On the PR base commit ``docbank`` is not a registered backend, so it reports ``available: false`` (before).
 All documents are synthetic text written here; no instance data is read."""

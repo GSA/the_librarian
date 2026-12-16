@@ -1,4 +1,4 @@
-"""The ``docbank`` DocumentStore backend against a scratch substrate-mode daemon (Kata 34vb).
+"""The ``docbank`` DocumentStore backend against a scratch API-only daemon (Kata 34vb).
 
 Skipped with a clear reason when no docbank binary is available (``DOCBANK_BIN`` or PATH). Every byte is
 synthetic. The shared contract runs unchanged; the specifics cover the HTTP wire, nodes, provenance and the
@@ -70,10 +70,10 @@ class DocbankSpecifics(DaemonCase):
         self.assertIsInstance(self.store, DocumentStore)
         self.assertEqual(self.store.name, "docbank")
 
-    def test_a_daemon_that_is_not_in_substrate_mode_is_refused(self):
+    def test_a_daemon_that_is_not_api_only_is_refused(self):
         with self.assertRaises(DocumentStoreFailure) as raised:
-            self.connect(self.daemon(substrate=False))
-        self.assertEqual(raised.exception.code, "substrate-disabled")
+            self.connect(self.daemon(api_only=False))
+        self.assertEqual(raised.exception.code, "intake-not-api-only")
 
     def test_a_wrong_key_and_an_unreachable_daemon_fail_with_codes(self):
         with self.assertRaises(DocumentStoreFailure) as raised:
@@ -131,6 +131,30 @@ class DocbankSpecifics(DaemonCase):
         self.assertEqual(self.put("receipt:D1", TWO, supersedes=first.version_id), second)
         self.assertEqual(len(self.store.versions(first.document_id)), 2)
 
+    def test_a_replacement_names_the_head_of_the_other_document_and_a_retry_reports_it(self):
+        old = self.put("receipt:D1", ONE)
+        first = self.put("receipt:D2", TWO)
+        head = self.put("receipt:D2", b"synthetic doc three\n")
+        with self.assertRaises(DocumentStoreFailure) as raised:  # B1 is not B's head: docbank links nodes, not versions
+            self.store.mark_superseded(old.version_id, first.version_id)
+        self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertIsNone(self.store.get_version(old.version_id).superseded_by)
+        self.assertEqual(self.store.mark_superseded(old.version_id, head.version_id).superseded_by, head.version_id)
+        self.assertEqual(self.store.mark_superseded(old.version_id, head.version_id).superseded_by, head.version_id)
+        with self.assertRaises(DocumentStoreFailure):  # the retry naming the older version is refused too
+            self.store.mark_superseded(old.version_id, first.version_id)
+
+    def test_retrying_an_older_receipt_after_a_newer_one_returns_its_version_and_changes_nothing(self):
+        a = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT)
+        b = self.put("collector:" + UPSTREAM, TWO, collector_receipt_id="rcpt-" + "cd34" * 6)
+        again = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT)
+        self.assertEqual((again.version_id, again.superseded_by), (a.version_id, b.version_id))
+        self.assertEqual([v.version_id for v in self.store.versions(a.document_id)], [a.version_id, b.version_id])
+        with self.assertRaises(DocumentStoreFailure) as raised:  # a receipt's bytes never change
+            self.put("collector:" + UPSTREAM, b"synthetic doc three\n", collector_receipt_id=COLLECTOR_RECEIPT)
+        self.assertEqual(raised.exception.code, "receipt-conflict")
+        self.assertEqual(len(self.store.versions(a.document_id)), 2)
+
     def test_a_missing_blob_of_an_older_version_is_an_integrity_failure_not_a_crash(self):
         first = self.put("receipt:D1", ONE)
         self.put("receipt:D1", TWO)
@@ -185,6 +209,18 @@ class DocbankSpecifics(DaemonCase):
         self.assertIs(self.store.verify_integrity(version.version_id), False)
         report = self.store.audit_integrity()
         self.assertEqual((report["clean"], report["mismatches"]), (False, 1))
+
+    def test_a_daemon_without_the_restrictions_route_needs_an_upgrade(self):
+        from unittest import mock
+        real = docbank_client.Client.send
+
+        def old_daemon(client, method, path, **options):
+            if path == "/api/v1/restrictions":
+                return docbank_client.Response(404, {}, b"{}", None)
+            return real(client, method, path, **options)
+        with mock.patch.object(docbank_client.Client, "send", old_daemon), self.assertRaises(DocumentStoreFailure) as raised:
+            self.connect(self.daemon_)
+        self.assertEqual(raised.exception.code, "daemon-upgrade-required")
 
     def test_a_changes_cursor_past_the_head_or_of_another_vault_is_expired(self):
         self.put("receipt:D1", ONE)
@@ -270,6 +306,32 @@ class IdentityMapTests(InstanceCase):
         b = self.put(second, ONE, upstream_key=UPSTREAM, collector_receipt_id="rcpt-" + "cd34" * 6)
         self.assertEqual(a.document_id, b.document_id)
         self.assertEqual(len(identity_map.bindings(self.root, backend_kind="docbank")), 2)
+
+    def test_a_retry_of_an_older_artifact_after_a_newer_receipt_keeps_its_binding(self):
+        first, second = self.submit("sub-1", ONE), self.submit("sub-2", TWO)
+        keys = dict(upstream_key=UPSTREAM)
+        a = self.put(first, ONE, collector_receipt_id=COLLECTOR_RECEIPT, **keys)
+        self.put(second, TWO, collector_receipt_id="rcpt-" + "cd34" * 6, **keys)
+        self.assertEqual(self.put(first, ONE, collector_receipt_id=COLLECTOR_RECEIPT, **keys).version_id, a.version_id)
+        self.assertEqual(len(self.store.versions(a.document_id)), 2)
+
+    def test_rebind_restores_two_receipts_of_one_unchanged_item_by_artifact(self):
+        ids = [self.submit("sub-1", ONE), self.submit("sub-2", ONE)]
+        receipts = (COLLECTOR_RECEIPT, "rcpt-" + "cd34" * 6)
+        for i, r in zip(ids, receipts):
+            self.put(i, ONE, upstream_key=UPSTREAM, collector_receipt_id=r)
+        daemon = self.daemon()
+        seeder = self.connect(daemon)
+        for r in receipts:
+            seeder.put(ONE, expected_sha256=sha(ONE), provenance={"origin_key": "collector:" + UPSTREAM,
+                                                                  "collector_receipt_id": r})
+        fresh = self.connect(daemon, root=self.root)
+        report = identity_map.rebind(self.root, fresh, fresh.rebind_candidates())
+        self.assertEqual((report["rebound"], report["unbound"], report["unmatched"]), (2, [], []))
+        handles = {r["artifact_id"]: r["backend_version_id"] for r in identity_map.bindings(self.root, backend_kind="docbank")}
+        self.assertEqual(len(set(handles.values())), 2)
+        for handle in handles.values():
+            self.assertEqual(identity_map.read_verified(self.root, fresh, handle), ONE)
 
     def test_catalog_supersession_reaches_the_bank_when_both_originals_are_bound(self):
         old = self.submit("sub-1", ONE)

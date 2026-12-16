@@ -1,4 +1,4 @@
-"""A scratch substrate-mode docbank daemon for tests (Kata 34vb).
+"""A scratch API-only-intake docbank daemon (``[intake] api_only = true``; needs a build with ``GET /api/v1/restrictions``) for tests (Kata 34vb).
 
 ``DOCBANK_BIN`` (or ``docbank`` on PATH) names the binary; without one, ``binary()`` is None and tests skip with
 a clear reason. Each daemon gets its own private vault and API key in a temporary directory, listens on an
@@ -21,12 +21,12 @@ def binary():
 
 
 class Daemon:
-    def __init__(self, *, substrate=True):
+    def __init__(self, *, api_only=True):
         self.directory = Path(tempfile.mkdtemp(prefix="librarian-docbank-"))
         self.home = self.directory / "vault"
         self.home.mkdir(mode=0o700)
         self.key = secrets.token_hex(16)
-        (self.home / "config.toml").write_text("[substrate]\nenabled = true\n" if substrate else "")
+        (self.home / "config.toml").write_text("[intake]\napi_only = true\n" if api_only else "")
         env = {**os.environ, "DOCBANK_HOME": str(self.home), "DOCBANK_API_PORT": "0", "DOCBANK_API_KEY": self.key,
                "DOCBANK_TELEMETRY_ENABLED": "0", "TELEMETRY_ENABLED": "0", "TMPDIR": str(self.directory)}
         self.log = (self.directory / "log").open("wb")

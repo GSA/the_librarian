@@ -25,7 +25,7 @@ from tools.context_index.integrity import IntegrityMismatch
 from tools.substrate import docbank_client, identity_map
 from tools.substrate.errors import (
     AMBIGUOUS_CHAIN, BACKEND_REFUSED, BACKEND_UNAVAILABLE, CURSOR_EXPIRED, DIGEST_MISMATCH, DocumentStoreFailure,
-    INTEGRITY_MISMATCH, INVALID_PROVENANCE, STALE_REVISION, SUBSTRATE_DISABLED, SUPERSESSION_REFUSED,
+    INTEGRITY_MISMATCH, INVALID_PROVENANCE, STALE_REVISION, INTAKE_NOT_API_ONLY, DAEMON_UPGRADE_REQUIRED, RECEIPT_CONFLICT, SUPERSESSION_REFUSED,
     UNKNOWN_DOCUMENT, UNKNOWN_VERSION)
 from tools.substrate.values import ChangePage, Version
 
@@ -61,9 +61,15 @@ class DocbankDocumentStore:
 
     def __init__(self, client, *, root=None, vault_root=docbank_client.DEFAULT_VAULT_ROOT):
         self.client, self.root, self.vault_root = client, root, vault_root
-        status = client.call("GET", "/api/v1/substrate").json()
-        if status.get("enabled") is not True:
-            raise DocumentStoreFailure(SUBSTRATE_DISABLED, "The docbank daemon is not in substrate mode; refusing to use it")
+        response = client.send("GET", "/api/v1/restrictions")
+        if response.status == 404:  # a daemon from before docbank PR 26 only has GET /api/v1/substrate
+            raise DocumentStoreFailure(DAEMON_UPGRADE_REQUIRED, "The docbank daemon has no /api/v1/restrictions; "
+                                       "upgrade it to a build with [intake] api_only")
+        if response.status != 200:
+            raise docbank_client.refusal(response)
+        if response.json().get("intake_api_only") is not True:
+            raise DocumentStoreFailure(INTAKE_NOT_API_ONLY, "The docbank daemon does not run with [intake] api_only = true; "
+                                       "refusing to use it")
 
     # -- port ---------------------------------------------------------------------------------------------
 
@@ -101,7 +107,10 @@ class DocbankDocumentStore:
         elif version is None:
             current = self._node(node)
             head = self._version(node, current["current_version_id"])
-            if head.sha256 == sha and self._holds(head, fact):  # a retry of the same receipt converges
+            version = self._retry_of(node, artifact, fact, sha, strict=bool(provenance.get("collector_receipt_id") or artifact))
+            if version is not None:
+                pass  # a retry of a receipt this node already holds converges, even after newer versions were added
+            elif head.sha256 == sha and self._holds(head, fact):
                 version = head
             else:  # a new upstream version, or the same bytes under another receipt: its own version
                 reply = self._replace(current, header, content)
@@ -112,6 +121,25 @@ class DocbankDocumentStore:
             identity_map.bind(self.root, self, artifact, version, upstream_key=provenance.get("upstream_key"),
                               collector_receipt_id=provenance.get("collector_receipt_id"))
         return version
+
+    def _retry_of(self, node, artifact, fact, sha, *, strict):
+        """The version of ``node`` this receipt (or its already bound artifact) holds, when the put is a retry; a
+        receipt that holds other bytes is refused (``receipt-conflict``) when ``strict`` (a real receipt's bytes
+        never change). None when the receipt has no version on this node."""
+        chain = {v.version_id: v for v in self._versions(node)}
+        if artifact is not None and self.root is not None:
+            for row in identity_map.bindings(self.root, backend_kind=self.name):
+                if row["artifact_id"] == artifact and row["backend_version_id"] in chain:
+                    return chain[row["backend_version_id"]]
+        held = [chain[item["content_version_id"]] for item in
+                self.receipt_versions(fact["source_kind"], fact["source_description"])
+                if item["active"] and item["content_version_id"] in chain]
+        for version in held:
+            if version.sha256 == sha:
+                return version
+        if held and strict:
+            raise DocumentStoreFailure(RECEIPT_CONFLICT, "The receipt already holds other bytes on this node")
+        return None
 
     def _holds(self, version, fact):
         """True when docbank recorded ``fact``'s receipt against exactly ``version``."""
@@ -157,9 +185,14 @@ class DocbankDocumentStore:
             raise DocumentStoreFailure(SUPERSESSION_REFUSED)  # an older version already has its successor
         successors = self._successors(node)
         if successors == [int(new.document_id)]:
-            return old
+            if old.superseded_by == new.version_id:  # the retry of a link made to this version
+                return old
+            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The node's replacement is another version")
         if successors:
             raise DocumentStoreFailure(SUPERSESSION_REFUSED)
+        if self._versions(int(new.document_id))[-1].version_id != new.version_id:
+            # docbank records a replacement between nodes, not between versions: only a head can be named
+            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "Only the newest version of a document can replace another")
         for attempt in range(2):
             response = self.client.send("PUT", f"/api/v1/nodes/{node}/superseded-by/{new.document_id}",
                                         headers={"If-Match": str(self._node(node)["revision"]),
@@ -268,7 +301,8 @@ class DocbankDocumentStore:
                     if item["blob_hash"] == row["backend_blob_sha256"] and item["active"]}
             if len(held) == 1:
                 node, version = held.pop()
-                found.append({"backend_document_id": str(node), "backend_version_id": version,
+                found.append({"artifact_id": row["artifact_id"], "backend_document_id": str(node),
+                              "backend_version_id": version,
                               "backend_blob_sha256": row["backend_blob_sha256"],
                               "source_sha256": row["source_sha256"], "origin_key": row["origin_key"],
                               "rendition_sha256": row["rendition_sha256"]})

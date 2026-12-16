@@ -10,19 +10,32 @@ intake (catalog receipt) -> `DocumentStore(docbank).put` -> docbank, with every 
 (`url`, `api_key_file`, optional `vault_root`, default `/librarian`); arguments (`url`, `api_key`,
 `api_key_file`, `vault_root`) override it. The key file is a regular file readable only by its owner, relative
 to the instance root or absolute. A plain `http` URL is accepted only for a loopback host. The constructor calls
-`GET /api/v1/substrate` and refuses to start (`substrate-disabled`) unless `enabled` is true. No URL or key is in
+`GET /api/v1/restrictions` and refuses to start unless `intake_api_only` is true (`intake-not-api-only`). No URL or key is in
 the repository. Failures are `DocumentStoreFailure` with `backend-config`, `backend-unavailable`,
 `backend-refused` and the shared codes; messages hold the HTTP status and docbank's problem code, never its
 detail text or bytes. Evidence: `tests/test_substrate_docbank_document_store.py` (`DocbankSpecifics`,
 `ConfigTests`); the contract tests run against a scratch daemon (`tests/docbank_daemon.py`) and skip with a
 reason when `DOCBANK_BIN`/`docbank` is absent.
 
+## Daemon upgrade requirement
+
+The backend needs a docbank build with `GET /api/v1/restrictions` and the `[intake] api_only = true` setting
+(docbank PR 26, which replaced `[substrate]` and `GET /api/v1/substrate`) plus the upload provenance header and
+`GET /api/v1/provenance/versions` (docbank PR 16). Against an older daemon (no `/api/v1/restrictions`) the
+constructor fails with `daemon-upgrade-required`; an operator must replace `[substrate] enabled = true` in the
+vault's `config.toml` with `[intake] api_only = true` and restart. The Librarian path stays `/librarian` (set
+`vault_root` in `config/docbank.local.json` to change it) and the provenance fact format
+(`collector.receipt/v1` or `librarian.receipt/v1`) is unchanged; docbank's own guide now words it
+source-neutrally and the daemon treats `source_kind` as an opaque string.
+
 ## Port mapping
 
 - **Nodes.** One node per upstream item: its directory is derived from the join origin key
   (`collector:<upstream_key>` or `receipt:<receipt id>`), so equal bytes from two origins are two nodes. A
   `Version` is a docbank content version; the document ID is the node ID.
-- **put.** Checks the digest, then (with `artifact_id`) the catalog pin before any byte is sent. First version:
+- **put.** A retry of a receipt the node already holds (found by the bound artifact, else the receipt lookup) returns
+  that version even after newer versions exist; a receipt that would hold other bytes is `receipt-conflict`.
+  Unchanged bytes under a new receipt are a new version of the node, so each receipt keeps its own version. Checks the digest, then (with `artifact_id`) the catalog pin before any byte is sent. First version:
   `POST /api/v1/uploads` with `X-Docbank-Blob-Hash`/`Size`. A new upstream version (or `supersedes`):
   `PUT /api/v1/nodes/{id}/content` on the same node. Same bytes as the head converge on the node. Both calls carry
   `X-Docbank-Provenance` (docbank#c9n0): `source_kind = collector.receipt/v1`, `source_description =
@@ -35,14 +48,20 @@ reason when `DOCBANK_BIN`/`docbank` is absent.
 - **versions / get_version.** `GET /nodes/{id}/versions` (oldest first); a version's `superseded_by` is the next
   version of its node, or for the newest one the head of the node that replaced it.
 - **mark_superseded.** Same node: confirms the next version. Different nodes:
-  `PUT /nodes/{id}/superseded-by/{successor}` for the newest version of the old node; idempotent; a cycle, a
-  self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
+  `PUT /nodes/{id}/superseded-by/{successor}` for the newest version of the old node, naming the newest version
+  of the successor node (docbank links nodes, not versions, so naming an older version is `supersession-refused`);
+  idempotent; a cycle, a self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
 - **verify_integrity / audit_integrity.** `POST /nodes/{id}/verify`; the audit lists every document under the vault
   root and, with an instance root, every bound blob against the catalog pin.
-- **changes.** `GET /api/v1/changes`; directory and derivative events are skipped; a rejected cursor is
-  `cursor-expired`.
+- **changes.** `GET /api/v1/changes`; directory and derivative events are skipped; a node that gained a version
+  reports its whole chain; a rejected cursor is `cursor-expired`. **Known gap:** docbank writes no change event
+  for a node-level supersession (checked on a scratch daemon), so linking two existing documents is not in the
+  feed. The catalog stays the source of truth: `identity_map.propagate_supersession` is idempotent and re-runs on
+  bind and rebind, and a consumer resyncs supersession from `versions()`. A feed event needs a docbank change.
 - **Rebind.** `rebind_candidates()` finds what a wiped or re-seeded bank holds for each docbank binding by
-  `GET /api/v1/provenance/versions` (receipt lookup), and `identity_map.rebind` updates the handles only.
+  `GET /api/v1/provenance/versions` (receipt lookup), and `identity_map.rebind` updates the handles only. Each
+  candidate carries its `artifact_id`, so two receipts of one unchanged item (same bytes and origin key) rebind
+  without ambiguity.
 
 ## Port gaps
 

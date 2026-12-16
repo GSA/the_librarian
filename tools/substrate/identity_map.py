@@ -134,7 +134,8 @@ def rebind(root, store, candidates, *, propagate=True):
     """Point existing bindings at a re-seeded backend's new handles; no Librarian identity changes.
 
     Each candidate is ``{backend_document_id, backend_version_id, backend_blob_sha256, source_sha256,
-    origin_key[, rendition_sha256]}``, what the backend now holds. It matches the one binding with that
+    origin_key[, rendition_sha256][, artifact_id]}``, what the backend now holds. An ``artifact_id`` narrows the
+    match to that artifact: two receipts of one unchanged upstream item share every other key. It matches the one binding with that
     ``(source_sha256, origin_key, rendition_sha256)`` and its blob hash must equal the catalog's pin
     (``IntegrityMismatch`` otherwise). A candidate matching no binding or two is refused (all-or-nothing:
     nothing is written). Returns ``{rebound, unchanged, unmatched, unbound}``: the number of handles
@@ -149,8 +150,9 @@ def rebind(root, store, candidates, *, propagate=True):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Candidate lacks " + ", ".join(CANDIDATE))
             rows = connection.execute(
                 "SELECT rowid,* FROM substrate_identity_map WHERE backend_kind=? AND source_sha256=? "
-                "AND origin_key=? AND rendition_sha256 IS ?",
-                (kind, candidate["source_sha256"], candidate["origin_key"], candidate.get("rendition_sha256"))
+                "AND origin_key=? AND rendition_sha256 IS ? AND (? IS NULL OR artifact_id=?)",
+                (kind, candidate["source_sha256"], candidate["origin_key"], candidate.get("rendition_sha256"),
+                 candidate.get("artifact_id"), candidate.get("artifact_id"))
             ).fetchall()
             if not rows:
                 unmatched.append({key: candidate[key] for key in ("source_sha256", "origin_key")}

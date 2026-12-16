@@ -30,7 +30,7 @@ def _local_document_store(root=None, **options):
 
 def _docbank_document_store(root=None, *, url=None, api_key=None, api_key_file=None, vault_root=None):
     """The docbank backend. The daemon URL and key come from the arguments or the instance's ignored
-    ``config/docbank.local.json`` (never the repository); the daemon must be in substrate mode."""
+    ``config/docbank.local.json`` (never the repository); the daemon must run with ``[intake] api_only = true`` (``GET /api/v1/restrictions``)."""
     from tools.substrate import docbank_client  # lazy: only a docbank deployment needs the client
     from tools.substrate.docbank_document_store import DocbankDocumentStore
     settings = docbank_client.load_config(root) if root is not None else {}
