@@ -1,0 +1,295 @@
+"""The ``docbank`` DocumentStore backend against a scratch substrate-mode daemon (Kata 34vb).
+
+Skipped with a clear reason when no docbank binary is available (``DOCBANK_BIN`` or PATH). Every byte is
+synthetic. The shared contract runs unchanged; the specifics cover the HTTP wire, nodes, provenance and the
+identity map."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from tests import docbank_daemon
+from tests.substrate_contract import DocumentStoreContract
+from tools.catalog import catalog_store as catalog
+from tools.context_index import integrity
+from tools.intake import store as ledger, upload
+from tools.substrate import docbank_client, identity_map, registry
+from tools.substrate.docbank_document_store import COLLECTOR_KIND, DocbankDocumentStore, LIBRARIAN_KIND
+from tools.substrate.errors import DocumentStoreFailure
+from tools.substrate.ports import DocumentStore
+
+ONE, TWO = b"synthetic doc one\n", b"synthetic doc two\n"
+UPSTREAM, OTHER_UPSTREAM = "0f" * 12, "1e" * 12
+COLLECTOR_RECEIPT = "rcpt-" + "ab12" * 6
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+@unittest.skipUnless(docbank_daemon.binary(), docbank_daemon.SKIP)
+class DaemonCase(unittest.TestCase):
+    def daemon(self, **options):
+        daemon = docbank_daemon.Daemon(**options)
+        self.addCleanup(daemon.stop)
+        return daemon
+
+    def connect(self, daemon, **options):
+        return registry.document_store("docbank", url=daemon.url, api_key=daemon.key, **options)
+
+
+class DocbankContract(DocumentStoreContract, DaemonCase):
+    cross_document_supersession = True
+
+    def make_backend(self):
+        self.daemons = getattr(self, "daemons", [])
+        daemon = self.daemon()
+        self.daemons.append(daemon)
+        return self.connect(daemon)
+
+    def provenance(self, key, supersedes=None):
+        value = {"origin_key": "receipt:" + key, "name": key + ".txt"}
+        if supersedes is not None:
+            value["supersedes"] = supersedes
+        return value
+
+    def tamper(self, version):
+        self.daemons[0].blob(version.sha256).write_bytes(b"synthetic damaged bytes\n")
+
+
+class DocbankSpecifics(DaemonCase):
+    def setUp(self):
+        self.daemon_ = self.daemon()
+        self.store = self.connect(self.daemon_)
+
+    def put(self, key, content, **extra):
+        return self.store.put(content, expected_sha256=sha(content), provenance={"origin_key": key, **extra})
+
+    def test_it_satisfies_the_port_and_is_registered(self):
+        self.assertIsInstance(self.store, DocumentStore)
+        self.assertEqual(self.store.name, "docbank")
+
+    def test_a_daemon_that_is_not_in_substrate_mode_is_refused(self):
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.connect(self.daemon(substrate=False))
+        self.assertEqual(raised.exception.code, "substrate-disabled")
+
+    def test_a_wrong_key_and_an_unreachable_daemon_fail_with_codes(self):
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            registry.document_store("docbank", url=self.daemon_.url, api_key="wrong-key")
+        self.assertEqual(raised.exception.code, "backend-refused")
+        self.assertNotIn("wrong-key", str(raised.exception))
+        self.daemon_.stop()
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.put("receipt:D1", ONE)
+        self.assertEqual(raised.exception.code, "backend-unavailable")
+
+    def test_one_node_per_origin_with_a_new_version_for_each_re_collected_change(self):
+        first = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT, name="a.txt")
+        second = self.put("collector:" + UPSTREAM, TWO, collector_receipt_id="rcpt-" + "cd34" * 6, name="a.txt")
+        self.assertEqual(second.document_id, first.document_id)
+        chain = self.store.versions(first.document_id)
+        self.assertEqual([v.version_id for v in chain], [first.version_id, second.version_id])
+        self.assertEqual(chain[0].superseded_by, second.version_id)
+        self.assertEqual(self.store.read(first.version_id), ONE)
+        self.assertEqual(self.store.read(second.version_id), TWO)
+
+    def test_identical_bytes_from_two_origins_are_two_nodes_that_each_keep_their_receipt(self):
+        a = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT)
+        b = self.put("collector:" + OTHER_UPSTREAM, ONE, collector_receipt_id="rcpt-" + "cd34" * 6)
+        self.assertNotEqual((a.document_id, a.version_id), (b.document_id, b.version_id))
+        self.assertEqual(a.sha256, b.sha256)
+        [found] = self.store.receipt_versions(COLLECTOR_KIND, COLLECTOR_RECEIPT)
+        self.assertEqual((str(found["node_id"]), found["content_version_id"], found["blob_hash"]),
+                         (a.document_id, a.version_id, sha(ONE)))
+
+    def test_the_provenance_fact_is_written_with_the_version_and_records_the_origin(self):
+        version = self.put("receipt:D1", ONE, origin_locator="origin://example/a", receipt_id="D1")
+        [found] = self.store.receipt_versions(LIBRARIAN_KIND, "D1")
+        self.assertEqual((found["content_version_id"], found["original_path"]), (version.version_id, "origin://example/a"))
+
+    def test_a_reingest_of_the_same_bytes_converges_without_a_new_version(self):
+        first = self.put("receipt:D1", ONE)
+        self.assertEqual(self.put("receipt:D1", ONE), first)
+        self.assertEqual(len(self.store.versions(first.document_id)), 1)
+
+    def test_a_digest_mismatch_sends_nothing(self):
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.put(ONE, expected_sha256=sha(TWO), provenance={"origin_key": "receipt:D1"})
+        self.assertEqual(raised.exception.code, "digest-mismatch")
+        self.assertEqual(self.store.audit_integrity()["checked"], 0)
+
+    def test_provenance_without_an_origin_is_refused(self):
+        for bad in ({}, {"origin_key": "../escape"}, {"origin_key": "other:D1"}):
+            with self.subTest(provenance=bad), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.put(ONE, expected_sha256=sha(ONE), provenance=bad)
+            self.assertEqual(raised.exception.code, "invalid-provenance")
+
+    def test_a_superseded_chain_across_nodes_and_idempotent_marking(self):
+        a, b, c = (self.put("receipt:D" + n, raw) for n, raw in (("1", ONE), ("2", TWO), ("3", b"synthetic three\n")))
+        self.assertEqual(self.store.mark_superseded(a.version_id, b.version_id).superseded_by, b.version_id)
+        self.assertEqual(self.store.mark_superseded(a.version_id, b.version_id).superseded_by, b.version_id)
+        self.store.mark_superseded(b.version_id, c.version_id)
+        self.assertEqual([self.store.get_version(v.version_id).superseded_by for v in (a, b, c)],
+                         [b.version_id, c.version_id, None])
+        for old, new in ((c, a), (a, a), (a, c)):  # a cycle, a self link, a second successor
+            with self.subTest(old=old.version_id[:4], new=new.version_id[:4]), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.mark_superseded(old.version_id, new.version_id)
+            self.assertEqual(raised.exception.code, "supersession-refused")
+
+    def test_a_read_whose_bytes_differ_from_the_recorded_hash_fails_closed_and_a_missing_blob_too(self):
+        version = self.put("receipt:D1", ONE)
+        self.daemon_.blob(version.sha256).write_bytes(b"synthetic damaged bytes\n")
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.read(version.version_id)
+        self.assertEqual(raised.exception.code, "integrity-mismatch")
+        self.daemon_.blob(version.sha256).unlink()
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.read(version.version_id)
+        self.assertEqual(raised.exception.code, "integrity-mismatch")
+        self.assertIs(self.store.verify_integrity(version.version_id), False)
+        report = self.store.audit_integrity()
+        self.assertEqual((report["clean"], report["mismatches"]), (False, 1))
+
+    def test_a_changes_cursor_past_the_head_or_of_another_vault_is_expired(self):
+        self.put("receipt:D1", ONE)
+        cursor = self.store.changes(None).cursor
+        other = self.connect(self.daemon())
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            other.changes(cursor)
+        self.assertEqual(raised.exception.code, "cursor-expired")
+
+    def test_the_client_refuses_a_remote_plain_http_url_and_an_open_key_file(self):
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            docbank_client.Client("http://docbank.example.test", "key")
+        self.assertEqual(raised.exception.code, "backend-config")
+        path = self.daemon_.key_file()
+        path.chmod(0o644)
+        with self.assertRaises(DocumentStoreFailure):
+            docbank_client.read_key(path)
+
+
+class InstanceCase(DaemonCase):
+    """A catalog instance, a scratch daemon and the docbank backend bound to that instance."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "instance"
+        (self.root / "config").mkdir(parents=True)
+        ledger.initialize(self.root)
+        catalog.initialize(self.root)
+        self.outside = Path(directory.name) / "drop"
+        self.outside.mkdir()
+        self.daemon_ = self.daemon()
+        self.store = self.connect(self.daemon_, root=self.root)
+
+    def submit(self, sid, raw, **extra):
+        path = self.outside / (sid + ".md")
+        path.write_bytes(raw)
+        value = upload.descriptor(submission_id=sid, format_name="text", name=sid + ".md", actor="test-runner",
+                                  reason="Docbank backend test", **extra)
+        return upload.submit(self.root, path, value)["records"]
+
+    def put(self, ids, raw, **extra):
+        return self.store.put(raw, expected_sha256=sha(raw), provenance={"artifact_id": ids["artifact_id"], **extra})
+
+
+class IdentityMapTests(InstanceCase):
+    def test_put_binds_the_version_in_the_identity_map_with_a_matching_hash(self):
+        ids = self.submit("sub-1", ONE)
+        version = self.put(ids, ONE, upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT)
+        [row] = identity_map.bindings(self.root, backend_kind="docbank")
+        self.assertEqual((row["backend_version_id"], row["backend_document_id"], row["backend_blob_sha256"],
+                          row["origin_key"], row["collector_receipt_id"]),
+                         (version.version_id, version.document_id, sha(ONE), "collector:" + UPSTREAM, COLLECTOR_RECEIPT))
+        self.assertEqual(identity_map.read_verified(self.root, self.store, version.version_id), ONE)
+
+    def test_bytes_that_are_not_the_catalog_pin_are_refused_before_anything_is_sent(self):
+        ids = self.submit("sub-1", ONE)
+        with self.assertRaises(integrity.IntegrityMismatch):
+            self.put(ids, TWO)
+        self.assertEqual(self.store.audit_integrity()["checked"], 0)
+        self.assertEqual(identity_map.bindings(self.root), [])
+
+    def test_a_bank_that_stored_other_bytes_than_the_pin_is_refused_at_bind(self):
+        ids = self.submit("sub-1", ONE)
+        bank = self.store.put(TWO, expected_sha256=sha(TWO), provenance={"origin_key": "receipt:other"})
+        with self.assertRaises(integrity.IntegrityMismatch):
+            identity_map.bind(self.root, self.store, ids["artifact_id"], bank)
+        self.assertEqual(identity_map.bindings(self.root), [])
+
+    def test_a_read_that_no_longer_matches_the_pin_fails_closed(self):
+        ids = self.submit("sub-1", ONE)
+        version = self.put(ids, ONE)
+        self.daemon_.blob(sha(ONE)).write_bytes(b"synthetic damaged bytes\n")
+        with self.assertRaises(integrity.IntegrityMismatch):
+            identity_map.read_verified(self.root, self.store, version.version_id)
+        report = integrity.audit(self.root, stores=[self.store])
+        self.assertFalse(report["clean"])
+
+    def test_catalog_supersession_reaches_the_bank_when_both_originals_are_bound(self):
+        old = self.submit("sub-1", ONE)
+        new = self.submit("sub-2", TWO, **{})
+        # a correction is a catalog relationship; submit it through intake as one
+        path = self.outside / "sub-3.md"
+        path.write_bytes(b"synthetic doc three\n")
+        value = upload.descriptor(submission_id="sub-3", format_name="text", name="sub-3.md", actor="test-runner",
+                                  reason="Docbank backend test", correction_of="sub-1")
+        corrected = upload.submit(self.root, path, value)["records"]
+        first = self.put(old, ONE)
+        second = self.put(corrected, b"synthetic doc three\n")
+        self.assertEqual(self.store.get_version(first.version_id).superseded_by, second.version_id)
+        self.assertIsNone(self.store.get_version(second.version_id).superseded_by)
+        self.assertEqual(new["artifact_id"], "A-upload-sub-2-original")
+
+    def test_rebind_after_a_vault_wipe_and_reseed_uses_the_receipt_lookup(self):
+        ids = [self.submit("sub-1", ONE), self.submit("sub-2", TWO)]
+        keys = (dict(upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT), {})
+        before = [self.put(i, raw, **k) for i, raw, k in zip(ids, (ONE, TWO), keys)]
+        state = catalog.status(self.root)["state_token"]
+        daemon = self.daemon()  # a wiped, re-seeded vault: other node and version IDs
+        seeder = self.connect(daemon)
+        for i, raw, k in zip(ids, (ONE, TWO), keys):
+            seeder.put(raw, expected_sha256=sha(raw), provenance={"receipt_id": i["receipt_id"], **k})
+        fresh = self.connect(daemon, root=self.root)
+        self.assertEqual(fresh.audit_integrity()["mismatches"], 2)  # the old handles are gone: reported, not hidden
+        candidates = fresh.rebind_candidates()
+        report = identity_map.rebind(self.root, fresh, candidates)
+        self.assertEqual((report["rebound"], report["unbound"], report["unmatched"]), (2, [], []))
+        rows = {r["artifact_id"]: r for r in identity_map.bindings(self.root, backend_kind="docbank")}
+        for old, ident in zip(before, ids):
+            self.assertNotEqual(rows[ident["artifact_id"]]["backend_version_id"], old.version_id)
+            self.assertEqual(identity_map.read_verified(
+                self.root, fresh, rows[ident["artifact_id"]]["backend_version_id"]), ONE if ident is ids[0] else TWO)
+        self.assertEqual(catalog.status(self.root)["state_token"], state)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_settings_come_from_the_ignored_instance_file_and_a_key_file_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            key = root / "config/docbank.key"
+            key.write_text("example-key\n")
+            key.chmod(0o600)
+            (root / docbank_client.CONFIG_FILE).write_text(json.dumps(
+                {"url": "http://127.0.0.1:1", "api_key_file": "config/docbank.key", "vault_root": "/example"}))
+            self.assertEqual(docbank_client.load_config(root)["vault_root"], "/example")
+            with self.assertRaises(DocumentStoreFailure) as raised:  # nothing listens on port 1
+                registry.document_store("docbank", root=root)
+            self.assertEqual(raised.exception.code, "backend-unavailable")
+            (root / docbank_client.CONFIG_FILE).write_text(json.dumps({"url": "http://127.0.0.1:1", "api_key": "x"}))
+            with self.assertRaises(DocumentStoreFailure) as raised:
+                registry.document_store("docbank", root=root)
+            self.assertEqual(raised.exception.code, "backend-config")
+
+    def test_no_settings_is_a_configuration_failure(self):
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(DocumentStoreFailure) as raised:
+            registry.document_store("docbank", root=directory)
+        self.assertEqual(raised.exception.code, "backend-config")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -71,7 +71,6 @@ class DocbankDocumentStore:
         sha = hashlib.sha256(content).hexdigest()
         if sha != expected_sha256:
             raise DocumentStoreFailure(DIGEST_MISMATCH)
-        origin_key, fact, ext = self._origin(provenance)
         artifact = provenance.get("artifact_id")
         if artifact is not None:
             if self.root is None:
@@ -79,6 +78,8 @@ class DocbankDocumentStore:
             pin = identity_map.pin_of(self.root, artifact)
             if pin["blob_sha256"] != sha:
                 raise identity_map._mismatch(pin, sha)
+            provenance = {"receipt_id": pin["receipt_id"], **provenance}
+        origin_key, fact, ext = self._origin(provenance)
         supersedes = provenance.get("supersedes")
         node = self._node_of(supersedes) if supersedes is not None else self._find(origin_key)
         header = {"X-Docbank-Blob-Hash": sha, "X-Docbank-Blob-Size": str(len(content)),
@@ -245,6 +246,25 @@ class DocbankDocumentStore:
             offset += len(page["items"])
             if not page["items"] or offset >= page["total"]:
                 return found
+
+    def rebind_candidates(self):
+        """What this bank now holds for each docbank binding of the catalog, found by receipt lookup alone
+        (docbank#c9n0): the input of ``identity_map.rebind`` after a vault wipe or re-seed. A binding whose
+        receipt matches no version with the pinned hash, or more than one, is left out and so reported
+        ``unbound`` by the rebind."""
+        found = []
+        for row in identity_map.bindings(self.root, backend_kind=self.name):
+            kind, description = ((COLLECTOR_KIND, row["collector_receipt_id"]) if row["collector_receipt_id"]
+                                 else (LIBRARIAN_KIND, row["receipt_id"]))
+            held = {(item["node_id"], item["content_version_id"]) for item in self.receipt_versions(kind, description)
+                    if item["blob_hash"] == row["backend_blob_sha256"] and item["active"]}
+            if len(held) == 1:
+                node, version = held.pop()
+                found.append({"backend_document_id": str(node), "backend_version_id": version,
+                              "backend_blob_sha256": row["backend_blob_sha256"],
+                              "source_sha256": row["source_sha256"], "origin_key": row["origin_key"],
+                              "rendition_sha256": row["rendition_sha256"]})
+        return found
 
     # -- helpers ------------------------------------------------------------------------------------------
 
