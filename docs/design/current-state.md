@@ -25,6 +25,7 @@ Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
+- [Substrate identity map](substrate-identity-map.md)
 
 ## Topic files
 

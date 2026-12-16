@@ -1,0 +1,21 @@
+{
+  "audit_clean": true,
+  "audit_mismatches": 0,
+  "receipts": [
+    "D1",
+    "D2"
+  ],
+  "record_ids": [
+    "A-upload-sub-alpha-original",
+    "A-upload-sub-alpha-submission",
+    "A-upload-sub-beta-original",
+    "A-upload-sub-beta-submission",
+    "D1",
+    "D2",
+    "S1",
+    "S2"
+  ],
+  "records": 8,
+  "revision": 2,
+  "search_sha256": "8b38a8eb545259810641f6f1aa5daa3e40dc9d2bf2722feca494f7fd5a1fde79"
+}

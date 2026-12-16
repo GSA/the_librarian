@@ -22,8 +22,8 @@ from tools.catalog.contracts import (
     validate_records, validate_delta, _references,
 )
 from tools.catalog.storage import (
-    AUTHORITY, BUSY_TIMEOUT_SECONDS, LOOKUP_REFUSAL, REFERENCE_FIELDS, VERSION, connect, create_lookup, decode,
-    drop_lookup, fsync_directory, inspect, locations, lookup_shape, make_state, private_directory, private_file,
+    AUTHORITY, BUSY_TIMEOUT_SECONDS, IDENTITY_REFUSAL, LOOKUP_REFUSAL, REFERENCE_FIELDS, VERSION, connect, create_lookup, decode,
+    create_identity_map, drop_lookup, fsync_directory, identity_shape, inspect, locations, lookup_shape, make_state, private_directory, private_file,
     reserve, safe_path, schema_sql, seal, writer_lock, _head_state, _lookup_expression, _writer_active,
 )
 # Kept reachable here because callers use this module as the catalog's API.
@@ -698,6 +698,40 @@ def submit_batch(root, members, *, actor, reason, rebase=True, precommit_check=N
         return {"command": "submit-batch", "members": results, "state": written, "backup": taken,
                 "retention": retention, "committed_revision": written["revision"],
                 "committed_at": committed_at}
+
+
+def commit_identity_map(root, apply):
+    """Run ``apply(connection, state)`` against the substrate identity map in one writer transaction.
+
+    The map lives beside the revision history, not in it (``storage.IDENTITY_OBJECTS``): no revision is
+    written and the state token is unchanged. Everything else a catalog write does is kept: the writer lock
+    and a validated head, the verified daily snapshot before the first write of the UTC day, one atomic
+    SQLite commit that is sealed to disk, and a read-validation receipt for the new file. A catalog without
+    the map gets it here. ``apply`` returns the result; any exception it raises rolls the transaction back.
+    """
+    with _writer(root) as writer:
+        connection, state = writer.connection, writer.state
+        _daily_snapshot(writer.root, connection, writer.backups, state, True)
+        connection.execute("COMMIT")
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            require(_binding(connection) == writer.binding, "Store changed outside the writer lock")
+            if identity_shape(connection) == "absent":
+                create_identity_map(connection)
+            require(identity_shape(connection) == "present", IDENTITY_REFUSAL)
+            try:
+                result = apply(connection, state)
+            except sqlite3.IntegrityError as error:
+                raise CatalogError("Identity map refused the binding: " + str(error)) from error
+            require(connection.execute("PRAGMA foreign_key_check").fetchone() is None,
+                    "Foreign-key integrity check failed")
+            connection.execute("COMMIT")
+        finally:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+        seal(writer.db)
+        _attest_commit(connection, writer.home, state, writer.validated_on)
+        return result
 
 
 def _attest_commit(connection, home, written, validated_on=None):

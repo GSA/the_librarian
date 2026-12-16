@@ -174,7 +174,7 @@ def _documents(connection, items):
             flagged.setdefault(item["path"], []).append(item)
         if item["kind"] == "original":
             by_original.setdefault(item["path"], []).append(item)
-        elif item["kind"] == "sidecar" and item.get("receipt"):
+        if item["kind"] in ("original", "sidecar") and item.get("receipt"):
             by_receipt.setdefault(item["receipt"], []).append(item)
     if by_original or by_receipt:
         for path, source, receipt in connection.execute(

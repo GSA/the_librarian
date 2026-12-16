@@ -69,9 +69,54 @@ NOTICE = ("A committed receipt registers retained bytes only; it is not extracti
           "review, selection or qualified retrieval.")
 
 
+# Optional Collector receipt identity (the_collector#71j2): ``collector_receipt_id`` and ``upstream_key`` at the
+# descriptor root, ``upstream_id`` and ``instance`` in ``origin``. Each may be absent or null (an operator-supplied
+# origin carries none). They say which Collector receipt a drop came from and are read by ``receipt_identity``
+# (the catalog's substrate identity map). They are NOT part of a submission's identity: ``plan`` writes the
+# sidecar and so the catalog pins from the v1 fields alone, so a submission ingested before the Collector
+# sent them re-stages as the same submission instead of ``submission_conflict``.
+COLLECTOR_ROOT = {"collector_receipt_id": re.compile(r"rcpt-[0-9a-f]{24}"),
+                  "upstream_key": re.compile(r"[0-9a-f]{24}")}
+COLLECTOR_ORIGIN = ("upstream_id", "instance")
+ORIGIN_FIELDS = ("kind", "system", "locator", "version")
+
+
+def collector_identity(value):
+    """Check the optional Collector fields of a descriptor: a malformed one is ``invalid_descriptor`` and any
+    value on an operator-supplied origin is ``invalid_origin``."""
+    origin = value["origin"]
+    supplied = origin["kind"] != "operator-supplied"
+    for name, pattern in COLLECTOR_ROOT.items():
+        found = value.get(name)
+        if found is not None:
+            require(isinstance(found, str) and pattern.fullmatch(found) is not None, "invalid_descriptor")
+            require(supplied, "invalid_origin")
+    for name in COLLECTOR_ORIGIN:
+        found = origin.get(name)
+        if found is not None:
+            require(supplied, "invalid_origin")
+            try:
+                text(found, 2000)
+            except IntakeError as error:
+                raise IntakeError("invalid_origin") from error
+
+
+def receipt_identity(value):
+    """The Collector receipt identity a validated descriptor carries; ``None`` for each field it does not."""
+    return {"collector_receipt_id": value.get("collector_receipt_id"), "upstream_key": value.get("upstream_key"),
+            "upstream_id": value["origin"].get("upstream_id"), "instance": value["origin"].get("instance")}
+
+
+def identity_origin(origin):
+    """``origin`` as the sidecar records it: the v1 fields and the agent or evidence-batch declaration, without the
+    optional root-level Collector receipt identity fields."""
+    return {key: origin[key] for key in (*ORIGIN_FIELDS, "agent_generated", "collector") if key in origin}
+
+
 def validate_descriptor(value):
     fields(value, {"version", "submission_id", "correction_of", "format", "name",
-                   "actor", "reason", "origin", "expected_sha256"})
+                   "actor", "reason", "origin", "expected_sha256"}
+           | (set(COLLECTOR_ROOT) & set(value) if isinstance(value, dict) else set()))
     require(type(value["version"]) is int and value["version"] in (VERSION, AGENT_VERSION, COLLECTOR_VERSION),
             "invalid_descriptor")
     identifier(value["submission_id"])
@@ -89,7 +134,7 @@ def validate_descriptor(value):
     origin = value["origin"]
     names = {"kind", "system", "locator", "version"}
     extra = {AGENT_VERSION: {"agent_generated"}, COLLECTOR_VERSION: {"collector"}}.get(value["version"], set())
-    fields(origin, names | extra)
+    fields(origin, names | extra | (set(COLLECTOR_ORIGIN) & set(origin) if isinstance(origin, dict) else set()))
     if value["version"] == AGENT_VERSION:
         agent_declaration(origin["agent_generated"])
     elif value["version"] == COLLECTOR_VERSION:
@@ -117,6 +162,7 @@ def validate_descriptor(value):
             text(origin["version"], 200)
     if value["expected_sha256"] is not None:
         sha(value["expected_sha256"])
+    collector_identity(value)
     return value
 
 
@@ -568,7 +614,7 @@ def plan(root, value, raw):
     sidecar = (canonical({
         "version": value["version"], "submission_id": sid, "correction_of": value["correction_of"],
         "format": value["format"], "name": value["name"], "actor": value["actor"],
-        "reason": value["reason"], "origin": value["origin"],
+        "reason": value["reason"], "origin": identity_origin(value["origin"]),
         "original": {"path": original_path, "sha256": digest(raw), "bytes": len(raw)},
         "identity_basis": IDENTITY_BASIS[value["origin"]["kind"]],
     }) + "\n").encode()
