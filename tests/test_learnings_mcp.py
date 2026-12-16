@@ -11,13 +11,11 @@ import unittest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from tests.support import ROOT, clone_release
+from tests.support import LEARNING_WRITE_TOOLS, READ_TOOLS, ROOT, clone_release
 from the_librarian_mcp.config import Config, parser
 from tools.review_events import learnings
 
 CORPUS = {"type": "corpus", "locator": "documents/guide.md#overview"}
-READ_TOOLS = {"status", "search", "get", "get_many", "outline", "catalog", "review_events", "omission", "learnings", "find_conflicts",
-              "contradictions", "match_cards", "check_answer"}
 
 
 class LearningConfig(unittest.TestCase):
@@ -94,7 +92,7 @@ class LearningTools(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {t.name: t for t in (await session.list_tools()).tools}
-                    self.assertEqual(set(tools), READ_TOOLS | {"record_learning"})
+                    self.assertEqual(set(tools), READ_TOOLS | LEARNING_WRITE_TOOLS)
                     self.assertFalse(tools["record_learning"].annotations.read_only_hint)
                     self.assertTrue(tools["learnings"].annotations.read_only_hint)
                     arguments = {"kind": "finding", "summary": text, "basis": "working-interpretation",

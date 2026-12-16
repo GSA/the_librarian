@@ -10,7 +10,7 @@ import unittest
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from tests.support import ROOT
+from tests.support import CORRECTION_WRITE_TOOLS, READ_TOOLS, ROOT
 from tests import test_learnings_mcp as learning_tests
 from the_librarian_mcp.config import Config, parser
 from tools.review_events import contradictions
@@ -58,7 +58,7 @@ class ContradictionTools(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {t.name: t for t in (await session.list_tools()).tools}
-                    self.assertEqual(set(tools), learning_tests.READ_TOOLS)
+                    self.assertEqual(set(tools), READ_TOOLS)
                     self.assertTrue(tools["contradictions"].annotations.read_only_hint)
                     empty = json.loads((await session.call_tool("contradictions", {})).content[0].text)
                     self.assertEqual((empty["count"], empty["contradictions"]), (0, []))
@@ -74,7 +74,7 @@ class ContradictionTools(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     tools = {t.name: t for t in (await session.list_tools()).tools}
-                    self.assertEqual(set(tools), learning_tests.READ_TOOLS | {"propose_correction"})
+                    self.assertEqual(set(tools), READ_TOOLS | CORRECTION_WRITE_TOOLS)
                     self.assertFalse(tools["propose_correction"].annotations.read_only_hint)
                     self.assertTrue(tools["propose_correction"].annotations.idempotent_hint)
                     arguments = {"locator": LOCATOR, "claim": CLAIM, "source_hash": await self.source_hash(session),
