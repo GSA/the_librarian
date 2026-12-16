@@ -63,7 +63,8 @@ def _pin(connection, artifact_id):
         return pin
     parent = _record(connection, data["parent_id"]) if data["parent_id"] else None
     if parent is None or parent["kind"] != "artifact" or parent["data"]["role"] != ORIGINAL \
-            or parent["data"]["sha256"] is None or parent["data"]["receipt_id"] != receipt["id"]:
+            or parent["data"]["sha256"] is None or parent["data"]["presence"] != "present" \
+            or parent["data"]["receipt_id"] != receipt["id"]:
         raise DocumentStoreFailure(BINDING_REFUSED, "Rendition has no original of its receipt: " + artifact_id)
     return {**pin, "source_sha256": parent["data"]["sha256"], "rendition_path": data["path"],
             "rendition_sha256": data["sha256"]}
