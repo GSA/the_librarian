@@ -142,6 +142,78 @@ def refs(value):
                 "Reference line bounds must both be null or positive ordered integers")
 
 
+_SOURCE_CATEGORIES = {"S": "artifact", "I": "live-note", "O": "owner-direction"}
+_RELATIONS = {"version-of", "duplicate-of", "rendition-of", "same-event"}
+
+
+def _validate_receipt(_record, data):
+    require(isinstance(data["source_ids"], list), "source_ids must be a list")
+    for source_id in data["source_ids"]:
+        identifier(source_id, "source")
+    require(len(set(data["source_ids"])) == len(data["source_ids"]), "Duplicate source IDs")
+    identifier(data["artifact_id"], "artifact")
+
+
+def _validate_source(record, data):
+    require(data["category"] == _SOURCE_CATEGORIES[record["id"][0]],
+            "Source category must agree with ID prefix")
+
+
+def _validate_relationship(_record, data):
+    for endpoint in ("from_id", "to_id"):
+        value = data[endpoint]
+        require(isinstance(value, str), "Relationship endpoint must be an artifact or source ID")
+        identifier(value, "artifact" if value.startswith("A-") else "source")
+    require(data["from_id"] != data["to_id"], "Relationship cannot link an endpoint to itself")
+    choice(data["relation"], _RELATIONS, "relationship relation")
+    text(data["scope"], "Relationship scope")
+    require(data["basis"] == "reported", "Relationship basis must be reported")
+
+
+def _validate_policy(_record, data):
+    require(data["default_audience"] == "agent", "Default audience must be agent")
+    require(isinstance(data["human_documents"], list), "human_documents must be a list")
+    for path in data["human_documents"]:
+        path_value(path)
+    require(len(set(data["human_documents"])) == len(data["human_documents"]),
+            "Duplicate human document paths")
+    require(isinstance(data["exclusions"], list), "exclusions must be a list")
+    for exclusion in data["exclusions"]:
+        text(exclusion, "Exclusion")
+
+
+def _validate_artifact(_record, data):
+    choice(data["presence"], PRESENCES, "presence")
+    if data["path"] is None:
+        require(data["presence"] != "present", "Present artifacts require a path")
+    else:
+        path_value(data["path"])
+    for key, target in (("parent_id", "artifact"), ("receipt_id", "receipt")):
+        if data[key] is not None:
+            identifier(data[key], target)
+    choice(data["role"], ROLES, "artifact role")
+    choice(data["audience"], AUDIENCES, "audience")
+    choice(data["coverage"], COVERAGES, "coverage")
+    text(data["reason"], "Artifact reason")
+    hash_value(data["sha256"])
+    choice(data["hash_basis"], {"reported", "observed", "unknown"}, "hash basis")
+    require((data["sha256"] is None) == (data["hash_basis"] == "unknown"),
+            "Unknown hash requires unknown basis; known hash requires reported or observed basis")
+    require(data["bytes"] is None or (type(data["bytes"]) is int and data["bytes"] >= 0),
+            "bytes must be null or a nonnegative integer")
+    choice(data["extraction"], EXTRACTIONS, "extraction")
+    refs(data["handling_refs"])
+
+
+_RECORD_VALIDATORS = {
+    "receipt": _validate_receipt,
+    "source": _validate_source,
+    "relationship": _validate_relationship,
+    "policy": _validate_policy,
+    "artifact": _validate_artifact,
+}
+
+
 def validate_record(record):
     exact(record, {"id", "kind", "data"}, "record")
     kind, data = record["kind"], record["data"]
@@ -149,56 +221,7 @@ def validate_record(record):
     identifier(record["id"], kind)
     exact(data, KEYS[kind], kind)
     refs(data["provenance"])
-    if kind == "receipt":
-        require(isinstance(data["source_ids"], list), "source_ids must be a list")
-        for source_id in data["source_ids"]:
-            identifier(source_id, "source")
-        require(len(set(data["source_ids"])) == len(data["source_ids"]), "Duplicate source IDs")
-        identifier(data["artifact_id"], "artifact")
-    elif kind == "source":
-        category = {"S": "artifact", "I": "live-note", "O": "owner-direction"}[record["id"][0]]
-        require(data["category"] == category, "Source category must agree with ID prefix")
-    elif kind == "relationship":
-        for endpoint in ("from_id", "to_id"):
-            value = data[endpoint]
-            require(isinstance(value, str), "Relationship endpoint must be an artifact or source ID")
-            identifier(value, "artifact" if value.startswith("A-") else "source")
-        require(data["from_id"] != data["to_id"], "Relationship cannot link an endpoint to itself")
-        choice(data["relation"], {"version-of", "duplicate-of", "rendition-of", "same-event"},
-               "relationship relation")
-        text(data["scope"], "Relationship scope")
-        require(data["basis"] == "reported", "Relationship basis must be reported")
-    elif kind == "policy":
-        require(data["default_audience"] == "agent", "Default audience must be agent")
-        require(isinstance(data["human_documents"], list), "human_documents must be a list")
-        for path in data["human_documents"]:
-            path_value(path)
-        require(len(set(data["human_documents"])) == len(data["human_documents"]),
-                "Duplicate human document paths")
-        require(isinstance(data["exclusions"], list), "exclusions must be a list")
-        for exclusion in data["exclusions"]:
-            text(exclusion, "Exclusion")
-    else:
-        choice(data["presence"], PRESENCES, "presence")
-        if data["path"] is None:
-            require(data["presence"] != "present", "Present artifacts require a path")
-        else:
-            path_value(data["path"])
-        for key, target in (("parent_id", "artifact"), ("receipt_id", "receipt")):
-            if data[key] is not None:
-                identifier(data[key], target)
-        choice(data["role"], ROLES, "artifact role")
-        choice(data["audience"], AUDIENCES, "audience")
-        choice(data["coverage"], COVERAGES, "coverage")
-        text(data["reason"], "Artifact reason")
-        hash_value(data["sha256"])
-        choice(data["hash_basis"], {"reported", "observed", "unknown"}, "hash basis")
-        require((data["sha256"] is None) == (data["hash_basis"] == "unknown"),
-                "Unknown hash requires unknown basis; known hash requires reported or observed basis")
-        require(data["bytes"] is None or (type(data["bytes"]) is int and data["bytes"] >= 0),
-                "bytes must be null or a nonnegative integer")
-        choice(data["extraction"], EXTRACTIONS, "extraction")
-        refs(data["handling_refs"])
+    _RECORD_VALIDATORS[kind](record, data)
 
 
 def validate_records(records):

@@ -24,19 +24,18 @@ from tools.substrate import registry
 from tools.substrate.errors import RetrieverFailure
 
 RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
+MAX_OUTPUT_COMMANDS = frozenset({"get", "get-many", "outline", "find-conflicts", "check-answer"})
+_AS_OF_HELP = ("Evaluate declared document validity windows on this date (default: today, UTC); "
+               "expired and not-yet-effective text is marked low confidence, never hidden")
 
 
-def arguments(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--db", type=Path)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("build")
+def _add_as_of(parser):
+    parser.add_argument("--as-of", metavar="YYYY-MM-DD", help=_AS_OF_HELP)
+
+
+def _add_retrieval_parsers(commands):
     state = commands.add_parser("status")
-    state.add_argument("--as-of", metavar="YYYY-MM-DD",
-                       help="Evaluate declared document validity windows on this date (default: today, UTC); "
-                            "expired and not-yet-effective text is marked low confidence, never hidden")
+    _add_as_of(state)
     find = commands.add_parser("search")
     find.add_argument("query")
     find.add_argument("--limit", type=int, default=5)
@@ -44,9 +43,7 @@ def arguments(argv=None):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
-    find.add_argument("--as-of", metavar="YYYY-MM-DD",
-                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
-                           "expired and not-yet-effective text is marked low confidence, never hidden")
+    _add_as_of(find)
     conflict = commands.add_parser(
         "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
                                "among the literal search hits for a query; read-only, no model")
@@ -75,9 +72,7 @@ def arguments(argv=None):
     heads.add_argument("locator")
     heads.add_argument("--max-output-chars", type=int,
                        help="Limit the complete serialized outline, including its final newline")
-    get.add_argument("--as-of", metavar="YYYY-MM-DD",
-                     help="Evaluate declared document validity windows on this date (default: today, UTC); "
-                          "expired and not-yet-effective text is marked low confidence, never hidden")
+    _add_as_of(get)
     many = commands.add_parser("get-many", help="Retrieve 1..10 complete packets sharing exact source spans")
     many.add_argument("locators", nargs="*")
     many.add_argument("--max-chars", type=int, default=30000,
@@ -89,9 +84,10 @@ def arguments(argv=None):
     many.add_argument("--expected-source-hash", action="append", default=[], metavar="LOCATOR=HASH",
                       help="Pin a requested locator (as given) to a SHA-256 source hash; repeatable. "
                            "A mismatch returns that request as status stale with no text")
-    many.add_argument("--as-of", metavar="YYYY-MM-DD",
-                      help="Evaluate declared document validity windows on this date (default: today, UTC); "
-                           "expired and not-yet-effective text is marked low confidence, never hidden")
+    _add_as_of(many)
+
+
+def _add_metadata_parsers(commands):
     cards_command = commands.add_parser(
         "match-cards", help="Match a question to operator-approved answer cards, re-verified against the index")
     cards_command.add_argument("question")
@@ -131,7 +127,28 @@ def arguments(argv=None):
     omission.add_argument("--system", help="narrow a path to one cohort label")
     omission.add_argument("--expose", action="store_true",
                           help="also return system, receipt, ledger state and un-selected duplicate targets")
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--db", type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("build")
+    _add_retrieval_parsers(commands)
+    _add_metadata_parsers(commands)
     return parser.parse_args(argv)
+
+
+def _resolve_index_paths(root, args):
+    manifest = policy.selection_path(root, args.manifest)
+    config, manifest_hash = load_manifest(manifest, root)
+    default_db = root / policy.validate_instance_roots(root)["context_index_db"]
+    db = validate_db_path(root, args.db or default_db)
+    if db == no_symlinks(manifest):
+        fail("Database output cannot overwrite the manifest")
+    return manifest, config, manifest_hash, db
 
 
 class Selection:
@@ -143,12 +160,7 @@ class Selection:
 
     def __init__(self, root, args):
         self.root, self.args = root, args
-        self.manifest = policy.selection_path(root, args.manifest)
-        self.live, self.manifest_hash = load_manifest(self.manifest, root)
-        default_db = root / policy.validate_instance_roots(root)["context_index_db"]
-        self.db = validate_db_path(root, args.db or default_db)
-        if self.db == no_symlinks(self.manifest):
-            fail("Database output cannot overwrite the manifest")
+        self.manifest, self.live, self.manifest_hash, self.db = _resolve_index_paths(root, args)
         self.state = self._assess("Index is stale; run build. ")
         self.config = self.state.config
         # A rendition the snapshot marks stale (changed, deselected, superseded) is not served as current:
@@ -219,18 +231,135 @@ def read_evidence_input(path):
     return text
 
 
+def _preflight_inputs(args):
+    if args.command == "get-many":
+        validate_many_limits(args.locators, args.max_chars, args.max_output_chars)
+        return {"pins": expected_hashes(args.expected_source_hash, args.locators)}
+    if args.command == "get" and args.expected_source_hash is not None:
+        validate_source_hash(args.expected_source_hash)
+    elif args.command == "evidence-check":
+        return {"evidence_text": read_evidence_input(args.file)}
+    elif args.command == "check-answer":
+        answer_text, citations = answer_check.read_inputs(args)
+        return {"answer_text": answer_text, "citations": citations}
+    return {}
+
+
+def _run_omission(root, args):
+    from tools import omission_lookup
+    selection = Selection(root, args)
+    result = omission_lookup.lookup(root, renditions=selection.renditions, path=args.path,
+                                    receipt=args.receipt, system=args.system, expose=args.expose)
+    selection.recheck()
+    sys.stdout.write(render_result(selection.stamp(result)))
+    return 0
+
+
+def _run_catalog(root, args):
+    fingerprint = engine_fingerprint()
+    catalog = load_catalog()
+    selection = Selection(root, args) if args.selected else None
+    scope = {} if selection is None else {"within_receipts": selection.receipts}
+    if args.summary:
+        result = catalog.summarize_records(root, expected_state=args.expected_state,
+                                           limit=args.limit, **scope)
+    else:
+        options = {key: getattr(args, key) for key in (
+            "kind", "receipt", "source", "path", "coverage", "audience", "after", "limit",
+            "expected_state")}
+        result = catalog.read_records(root, **options, **scope)
+    if selection is not None:
+        selection.recheck()
+        scoped_state(selection.stamp(result))
+    compact = args.format == "compact" and not args.summary
+    if compact:
+        result = load_compaction().compact_catalog(result)
+    output = render_result(result, compact=compact)
+    if engine_fingerprint() != fingerprint:
+        fail("Catalog presentation code changed during read; retry")
+    if args.max_chars < 1 or len(output) > args.max_chars:
+        fail("Complete catalog output exceeds budget; no fields were truncated")
+    sys.stdout.write(output)
+    return 0
+
+
+def _status_packet(connection, root, db, state, as_of):
+    superseded_count = connection.execute("SELECT count(*) FROM superseded_receipts").fetchone()[0]
+    stale_paths = [{"path": path, "reason": reason}
+                   for path, reason in sorted(state.stale.items())[:published.LISTED]]
+    return envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+                    superseded_receipts=superseded_count,
+                    claim_corrections=corrections.summary(connection, corrections.load(root)),
+                    validity=document_validity.read(connection, root, as_of).summary(connection),
+                    agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
+                    integrity=integrity_flags.load(connection).summary(),
+                    stale_documents=len(state.stale), stale_paths=stale_paths)
+
+
+def _dispatch_query(connection, root, db, state, args, preflight):
+    retriever = (registry.retriever("local", connection=connection, root=root, config=state.config,
+                                    as_of=getattr(args, "as_of", None))
+                 if args.command in RETRIEVER_COMMANDS else None)
+    command = args.command
+    if command == "status":
+        return _status_packet(connection, root, db, state, args.as_of)
+    if command == "search":
+        return search(connection, args.query, args.limit, args.path, root=root,
+                      low_confidence=args.low_confidence, as_of=args.as_of, retriever=retriever)
+    if command == "find-conflicts":
+        return conflicts.find(connection, args.query, args.limit, args.path, root=root)
+    if command == "check-answer":
+        return answer_check.check(connection, preflight["answer_text"], preflight["citations"],
+                                  root=root, as_of=args.as_of)
+    if command == "get":
+        return retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
+                             expected_source_hash=args.expected_source_hash, offset=args.offset)
+    if command == "outline":
+        return retriever.outline(args.locator)
+    if command == "get-many":
+        return retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
+                                  expected_source_hashes=preflight["pins"])
+    if command == "evidence-render":
+        return evidence.render(connection, args.locators, args.max_chars, root=root)
+    return evidence.check(connection, preflight["evidence_text"], root=root)
+
+
+def _run_index_command(root, args, preflight):
+    manifest, config, manifest_hash, db = _resolve_index_paths(root, args)
+    if args.command == "build":
+        with publication_lock(db):
+            result = build(root, manifest, db, config, manifest_hash)
+    else:
+        with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, _stale):
+            state = published.assess(connection, root, manifest, db, config, manifest_hash)
+            if state.reasons:
+                if args.command == "status":
+                    print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
+                                              database=str(db), **count_index(connection)), ensure_ascii=False))
+                fail("Index is stale; run build. " + "; ".join(state.reasons))
+            result = _dispatch_query(connection, root, db, state, args, preflight)
+            # Refuse a result if the inputs changed while assembling it.
+            after = published.assess(connection, root, manifest, db, config, manifest_hash)
+            if after.reasons or after.stale != state.stale or after.pending != state.pending:
+                fail("Index became stale during read; run build. " + "; ".join(after.reasons))
+            if args.command != "evidence-render":
+                published.stamp_stale(state.stamp(result), state)
+    if args.command == "evidence-render":
+        sys.stdout.write(result)
+        return 0
+    sys.stdout.write(render_result(
+        result, compact=args.command in ("get", "get-many") and args.format == "compact",
+        max_output_chars=args.max_output_chars if args.command in MAX_OUTPUT_COMMANDS else None,
+    ))
+    if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
+        return evidence.NOT_CURRENT_EXIT
+    return 0
+
+
 def main(argv=None):
     try:
         args = arguments(argv)
-        if args.command == "get-many":
-            validate_many_limits(args.locators, args.max_chars, args.max_output_chars)
-            pins = expected_hashes(args.expected_source_hash, args.locators)
-        elif args.command == "get" and args.expected_source_hash is not None:
-            validate_source_hash(args.expected_source_hash)
-        elif args.command == "evidence-check":
-            evidence_text = read_evidence_input(args.file)
-        elif args.command == "check-answer":
-            answer_text, citations = answer_check.read_inputs(args)
+        preflight = _preflight_inputs(args)
         root = no_symlinks(args.root)
         if not root.is_dir():
             fail(f"Corpus root is not a directory: {root}")
@@ -241,107 +370,10 @@ def main(argv=None):
             sys.stdout.write(render_result(cards.match(root, args.question, args.limit, args.manifest, args.db)))
             return 0
         if args.command == "omission":
-            from tools import omission_lookup
-            selection = Selection(root, args)
-            result = omission_lookup.lookup(root, renditions=selection.renditions, path=args.path,
-                                            receipt=args.receipt, system=args.system, expose=args.expose)
-            selection.recheck()
-            sys.stdout.write(render_result(selection.stamp(result)))
-            return 0
+            return _run_omission(root, args)
         if args.command == "catalog":
-            fingerprint = engine_fingerprint()
-            catalog = load_catalog()
-            selection = Selection(root, args) if args.selected else None
-            scope = {} if selection is None else {"within_receipts": selection.receipts}
-            if args.summary:
-                result = catalog.summarize_records(root, expected_state=args.expected_state,
-                                                   limit=args.limit, **scope)
-            else:
-                result = catalog.read_records(root, **{key: getattr(args, key) for key in
-                    ("kind", "receipt", "source", "path", "coverage", "audience", "after", "limit",
-                     "expected_state")}, **scope)
-            if selection is not None:
-                selection.recheck()
-                scoped_state(selection.stamp(result))
-            if args.format == "compact" and not args.summary:
-                result = load_compaction().compact_catalog(result)
-            output = render_result(result, compact=args.format == "compact" and not args.summary)
-            if engine_fingerprint() != fingerprint:
-                fail("Catalog presentation code changed during read; retry")
-            if args.max_chars < 1 or len(output) > args.max_chars:
-                fail("Complete catalog output exceeds budget; no fields were truncated")
-            sys.stdout.write(output)
-            return 0
-        manifest = policy.selection_path(root, args.manifest)
-        config, manifest_hash = load_manifest(manifest, root)
-        default_db = root / policy.validate_instance_roots(root)["context_index_db"]
-        db = validate_db_path(root, args.db or default_db)
-        if db == no_symlinks(manifest):
-            fail("Database output cannot overwrite the manifest")
-        if args.command == "build":
-            with publication_lock(db):
-                result = build(root, manifest, db, config, manifest_hash)
-        else:
-            with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
-                state = published.assess(connection, root, manifest, db, config, manifest_hash)
-                if state.reasons:
-                    if args.command == "status":
-                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
-                                                  database=str(db), **count_index(connection)), ensure_ascii=False))
-                    fail("Index is stale; run build. " + "; ".join(state.reasons))
-                retriever = (registry.retriever("local", connection=connection, root=root, config=state.config,
-                                                as_of=getattr(args, "as_of", None))
-                             if args.command in RETRIEVER_COMMANDS else None)
-                if args.command == "status":
-                    superseded_count = connection.execute(
-                        "SELECT count(*) FROM superseded_receipts").fetchone()[0]
-                    result = envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
-                                      superseded_receipts=superseded_count,
-                                      claim_corrections=corrections.summary(connection, corrections.load(root)),
-                                      validity=document_validity.read(connection, root, args.as_of).summary(connection),
-                                      agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                      integrity=integrity_flags.load(connection).summary(),
-                                      stale_documents=len(state.stale),
-                                      stale_paths=[{"path": path, "reason": reason}
-                                                   for path, reason in sorted(state.stale.items())[:published.LISTED]])
-                elif args.command == "search":
-                    result = search(connection, args.query, args.limit, args.path, root=root,
-                                    low_confidence=args.low_confidence, as_of=args.as_of,
-                                    retriever=retriever)
-                elif args.command == "find-conflicts":
-                    result = conflicts.find(connection, args.query, args.limit, args.path, root=root)
-                elif args.command == "check-answer":
-                    result = answer_check.check(connection, answer_text, citations, root=root, as_of=args.as_of)
-                elif args.command == "get":
-                    result = retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
-                                           expected_source_hash=args.expected_source_hash, offset=args.offset)
-                elif args.command == "outline":
-                    result = retriever.outline(args.locator)
-                elif args.command == "get-many":
-                    result = retriever.get_many(args.locators, max_chars=args.max_chars, format=args.format,
-                                                expected_source_hashes=pins)
-                elif args.command == "evidence-render":
-                    result = evidence.render(connection, args.locators, args.max_chars, root=root)
-                elif args.command == "evidence-check":
-                    result = evidence.check(connection, evidence_text, root=root)
-                # Refuse a result if the inputs changed while assembling it.
-                after = published.assess(connection, root, manifest, db, config, manifest_hash)
-                if after.reasons or after.stale != state.stale or after.pending != state.pending:
-                    fail("Index became stale during read; run build. " + "; ".join(after.reasons))
-                if args.command != "evidence-render":
-                    published.stamp_stale(state.stamp(result), state)
-        if args.command == "evidence-render":
-            sys.stdout.write(result)
-            return 0
-        sys.stdout.write(render_result(
-            result, compact=args.command in ("get", "get-many") and args.format == "compact",
-            max_output_chars=(args.max_output_chars
-                              if args.command in ("get", "get-many", "outline", "find-conflicts",
-                                                  "check-answer") else None),
-        ))
-        if args.command == "evidence-check" and args.strict and set(result["states"]) != {"current"}:
-            return evidence.NOT_CURRENT_EXIT
-        return 0
+            return _run_catalog(root, args)
+        return _run_index_command(root, args, preflight)
     except (IndexError_, RetrieverFailure, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"context-index: {error}", file=sys.stderr)
         return 1
