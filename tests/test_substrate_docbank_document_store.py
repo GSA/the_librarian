@@ -5,6 +5,7 @@ synthetic. The shared contract runs unchanged; the specifics cover the HTTP wire
 identity map."""
 import hashlib
 import json
+import threading
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from tools.catalog import catalog_store as catalog
 from tools.context_index import integrity
 from tools.intake import store as ledger, upload
 from tools.substrate import docbank_client, identity_map, registry
-from tools.substrate.docbank_document_store import COLLECTOR_KIND, LIBRARIAN_KIND
+from tools.substrate.docbank_document_store import COLLECTOR_KIND, DocbankDocumentStore, LIBRARIAN_KIND, node_dir
 from tools.substrate.errors import DocumentStoreFailure
 from tools.substrate.ports import DocumentStore
 
@@ -205,6 +206,144 @@ class DocbankSpecifics(DaemonCase):
         self.assertEqual(raised.exception.code, "receipt-conflict")
         self.assertEqual(len(self.store.versions(a.document_id)), 2)
 
+    def trash(self, version):
+        node = self.store._node(int(version.document_id))
+        self.store.client.call("POST", f"/api/v1/nodes/{node['id']}/trash", headers={"If-Match": str(node["revision"])})
+
+    def test_a_trashed_document_is_unknown_to_every_port_method(self):
+        kept, gone = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        self.trash(gone)
+        for name, call, code in (("get_version", lambda: self.store.get_version(gone.version_id), "unknown-version"),
+                                 ("read", lambda: self.store.read(gone.version_id), "unknown-version"),
+                                 ("verify", lambda: self.store.verify_integrity(gone.version_id), "unknown-version"),
+                                 ("versions", lambda: self.store.versions(gone.document_id), "unknown-document"),
+                                 ("link as old", lambda: self.store.mark_superseded(gone.version_id, kept.version_id),
+                                  "unknown-version"),
+                                 ("link as new", lambda: self.store.mark_superseded(kept.version_id, gone.version_id),
+                                  "unknown-version")):
+            with self.subTest(method=name), self.assertRaises(DocumentStoreFailure) as raised:
+                call()
+            self.assertEqual(raised.exception.code, code)
+        self.assertEqual(self.store.audit_integrity()["checked"], 1)
+
+    def test_a_link_pins_both_versions_and_does_not_move_when_either_document_grows(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        self.store.mark_superseded(a1.version_id, b1.version_id)
+        a2 = self.put("receipt:D1", b"synthetic doc three\n")
+        self.put("receipt:D2", b"synthetic doc four\n")
+        chain = self.store.versions(a1.document_id)
+        self.assertEqual([(v.version_id, v.superseded_by) for v in chain], [(a1.version_id, b1.version_id), (a2.version_id, None)])
+        self.assertEqual(self.store.mark_superseded(a1.version_id, b1.version_id).superseded_by, b1.version_id)
+        for old, new in ((a1, a2), (a2, b1), (a2, a1)):  # a competing link, or any second one, is refused
+            with self.subTest(old=old.version_id[:4], new=new.version_id[:4]), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.mark_superseded(old.version_id, new.version_id)
+            self.assertEqual(raised.exception.code, "supersession-refused")
+
+    def test_a_link_decides_again_when_the_node_changes_under_it(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        real, state = self.store.client.send, {"done": False}
+
+        def racing(method, path, **options):
+            if method == "PUT" and "/superseded-by/" in path and not state["done"]:
+                state["done"] = True  # a version is appended to the old document after the revision was read
+                self.put("receipt:D1", b"synthetic doc three\n")
+            return real(method, path, **options)
+        self.store.client.send = racing
+        with self.assertRaises(DocumentStoreFailure) as raised:  # A1 is no longer the head: nothing is linked
+            self.store.mark_superseded(a1.version_id, b1.version_id)
+        self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertEqual(self.store._successors(int(a1.document_id)), {})
+
+    def directory_of(self, origin_key):
+        return self.store.client.call("GET", "/api/v1/path", query={
+            "path": node_dir(self.store.vault_root, origin_key)}).json()["id"]
+
+    def race(self, key, puts):
+        """Run ``puts`` ([(bytes, collector receipt)]) at once through separate clients; ``(versions, errors)``."""
+        stores = [self.connect(self.daemon_) for _ in puts]
+        results, errors, gate = [None] * len(puts), [], threading.Barrier(len(puts))
+
+        def work(index, raw, receipt):
+            try:
+                gate.wait()
+                results[index] = stores[index].put(raw, expected_sha256=sha(raw), provenance={
+                    "origin_key": key, "collector_receipt_id": receipt})
+            except Exception as error:  # noqa: BLE001 - returned for the assertion
+                errors.append(error)
+        threads = [threading.Thread(target=work, args=(i, raw, receipt)) for i, (raw, receipt) in enumerate(puts)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        return results, errors
+
+    def test_concurrent_first_puts_of_one_origin_make_one_node_and_keep_distinct_receipts(self):
+        for same_bytes, letter in ((True, "a"), (False, "b")):
+            with self.subTest(same_bytes=same_bytes):
+                key = "collector:" + letter * 24
+                receipts = ["rcpt-" + letter * 24, "rcpt-" + ("c" if letter == "a" else "d") * 24]
+                results, errors = self.race(key, [(ONE, receipts[0]), (ONE if same_bytes else TWO, receipts[1])])
+                self.assertEqual(errors, [])
+                self.assertEqual(results[0].document_id, results[1].document_id)
+                self.assertNotEqual(results[0].version_id, results[1].version_id)
+                children = self.store._get(f"/api/v1/nodes/{self.directory_of(key)}/children", "x")["items"]
+                self.assertEqual([c["name"] for c in children], ["document"])  # no suffixed duplicate node
+                held = {r: [i["content_version_id"] for i in self.store.receipt_versions(COLLECTOR_KIND, r)] for r in receipts}
+                self.assertEqual(held[receipts[0]], [results[0].version_id])
+                self.assertEqual(held[receipts[1]], [results[1].version_id])
+
+    def test_concurrent_identical_puts_converge_on_one_version(self):
+        results, errors = self.race("collector:" + "c" * 24, [(ONE, "rcpt-" + "ab12" * 6)] * 2)
+        self.assertEqual(errors, [])
+        self.assertEqual(results[0].version_id, results[1].version_id)
+        self.assertEqual(len(self.store.versions(results[0].document_id)), 1)
+
+    def test_an_abandoned_claim_with_no_file_is_taken_over_and_a_failed_upload_releases_its_claim(self):
+        from unittest import mock
+        from tools.substrate import docbank_document_store as module
+        key = "receipt:D9"
+        self.store._claim(key)  # a writer claimed the directory and died before uploading
+        with mock.patch.object(module, "CLAIM_WAIT", 0.2), mock.patch.object(module, "CLAIM_STALE", 0.0):
+            version = self.put(key, ONE)
+        self.assertEqual(self.store.read(version.version_id), ONE)
+        self.assertEqual(self.put(key, ONE), version)
+        with self.assertRaises(DocumentStoreFailure):  # an upload refused by the daemon releases the claim it made
+            with mock.patch.object(self.store.client, "call", side_effect=DocumentStoreFailure("backend-refused")):
+                self.put("receipt:D10", ONE)
+        self.assertEqual(self.put("receipt:D10", ONE).sha256, sha(ONE))
+
+    def test_origin_fields_that_disagree_without_a_pin_are_refused_before_any_write(self):
+        for extra in (dict(origin_key="collector:" + UPSTREAM, upstream_key=OTHER_UPSTREAM), dict(upstream_key=UPSTREAM),
+                      dict(origin_key="receipt:D1", upstream_key=UPSTREAM, receipt_id="D2")):
+            with self.subTest(extra=extra), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.put(ONE, expected_sha256=sha(ONE), provenance=extra)
+            self.assertEqual(raised.exception.code, "invalid-provenance")
+        self.assertEqual(self.store.audit_integrity()["checked"], 0)  # nothing was written
+        self.assertEqual(self.store.changes(None).changes, ())
+
+    def test_an_empty_or_malformed_cursor_is_expired_and_never_restarts_the_feed(self):
+        self.put("receipt:D1", ONE)
+        for bad in ("", 5):
+            with self.subTest(cursor=bad), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.changes(bad)
+            self.assertEqual(raised.exception.code, "cursor-expired")
+
+    def test_an_explicit_empty_or_invalid_url_or_key_file_is_a_configuration_failure_not_a_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            key = root / "config/docbank.key"
+            key.write_text(self.daemon_.key)
+            key.chmod(0o600)
+            (root / docbank_client.CONFIG_FILE).write_text(json.dumps(
+                {"url": self.daemon_.url, "api_key_file": "config/docbank.key"}))
+            self.assertIsInstance(registry.document_store("docbank", root=root), DocbankDocumentStore)
+            for options in (dict(url=""), dict(api_key_file=""), dict(api_key=""), dict(url="http://127.0.0.1:abc"),
+                            dict(api_key_file="config/missing.key")):
+                with self.subTest(options=options), self.assertRaises(DocumentStoreFailure) as raised:
+                    registry.document_store("docbank", root=root, **options)
+                self.assertEqual(raised.exception.code, "backend-config")
+
     def test_a_missing_blob_of_an_older_version_is_an_integrity_failure_not_a_crash(self):
         first = self.put("receipt:D1", ONE)
         self.put("receipt:D1", TWO)
@@ -328,6 +467,31 @@ class InstanceCase(DaemonCase):
 
     def put(self, ids, raw, **extra):
         return self.store.put(raw, expected_sha256=sha(raw), provenance={"artifact_id": ids["artifact_id"], **extra})
+
+    def test_a_receipt_or_origin_that_disagrees_with_the_pin_is_refused_before_any_write(self):
+        ids = self.submit("sub-1", ONE)
+        cases = (dict(receipt_id="D99"), dict(origin_key="receipt:D99"),
+                 dict(upstream_key=UPSTREAM, origin_key="collector:" + OTHER_UPSTREAM), dict(upstream_key="not-hex"),
+                 dict(collector_receipt_id="rcpt-bad"), dict(upstream_key=UPSTREAM, origin_key="receipt:" + ids["receipt_id"]))
+        for extra in cases:
+            with self.subTest(extra=extra), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.put(ONE, expected_sha256=sha(ONE), provenance={"artifact_id": ids["artifact_id"], **extra})
+            self.assertEqual(raised.exception.code, "invalid-provenance")
+        self.assertEqual(self.store.audit_integrity()["checked"], 0)
+        self.assertEqual(identity_map.bindings(self.root), [])
+
+    def test_a_trashed_bound_document_is_missing_for_the_audit_and_not_a_rebind_candidate(self):
+        ids = self.submit("sub-1", ONE)
+        version = self.put(ids, ONE, upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT)
+        node = self.store._node(int(version.document_id))
+        self.store.client.call("POST", f"/api/v1/nodes/{node['id']}/trash", headers={"If-Match": str(node["revision"])})
+        [item] = [i for i in self.store.audit_integrity()["items"] if i.get("record") == ids["artifact_id"]]
+        self.assertEqual(item["problem"], "missing")
+        with self.assertRaises(integrity.IntegrityMismatch):
+            identity_map.read_verified(self.root, self.store, version.version_id)
+        self.assertEqual(self.store.rebind_candidates(), [])
+        report = identity_map.rebind(self.root, self.store, [])
+        self.assertEqual(report["unbound"], [ids["artifact_id"]])
 
 
 class IdentityMapTests(InstanceCase):

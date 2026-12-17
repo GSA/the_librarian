@@ -3,6 +3,7 @@
 Every factory has the shape ``registry.<port>(name, *, root=...)``."""
 from pathlib import Path
 
+from tools.substrate.errors import BACKEND_CONFIG, DocumentStoreFailure
 from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
 
 
@@ -34,11 +35,15 @@ def _docbank_document_store(root=None, *, url=None, api_key=None, api_key_file=N
     from tools.substrate import docbank_client  # lazy: only a docbank deployment needs the client
     from tools.substrate.docbank_document_store import DocbankDocumentStore
     settings = docbank_client.load_config(root) if root is not None else {}
-    key_file = api_key_file or settings.get("api_key_file")
-    if api_key is None and key_file:
+    # An explicit argument is never replaced by the instance file: an empty or invalid one is a configuration error.
+    url = settings.get("url") if url is None else url
+    key_file = settings.get("api_key_file") if api_key_file is None else api_key_file
+    if key_file is not None and (not isinstance(key_file, str) or not key_file):
+        raise DocumentStoreFailure(BACKEND_CONFIG, "The API key file path is empty or not a string")
+    if api_key is None and key_file is not None:
         key_path = Path(key_file)
         api_key = docbank_client.read_key(key_path if key_path.is_absolute() or root is None else Path(root) / key_path)
-    client = docbank_client.Client(url or settings.get("url"), api_key)
+    client = docbank_client.Client(url, api_key)
     return DocbankDocumentStore(client, root=root, vault_root=vault_root if vault_root is not None
                                 else settings.get("vault_root", docbank_client.DEFAULT_VAULT_ROOT))
 

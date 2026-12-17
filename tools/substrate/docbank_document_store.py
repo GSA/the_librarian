@@ -16,11 +16,14 @@ bind in ``substrate_identity_map`` (needs ``root``). The pin is checked before a
 refused when docbank's blob hash is not the pin. Every method is body-free except ``read``.
 """
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
+import time
 import uuid
 
+from tools.intake import upload
 from tools.substrate import docbank_client, identity_map
 from tools.substrate.errors import (
     AMBIGUOUS_CHAIN, BACKEND_UNAVAILABLE, CURSOR_EXPIRED, DIGEST_MISMATCH, DocumentStoreFailure,
@@ -28,10 +31,13 @@ from tools.substrate.errors import (
     UNKNOWN_DOCUMENT, UNKNOWN_VERSION)
 from tools.substrate.values import ChangePage, Version
 
-NOTE_PREFIX = "docbank-version:"  # the supersession note names the exact successor version
+NOTE_PREFIX = "docbank-link:"  # the supersession note pins both versions: docbank-link:<predecessor>:<successor>
+CLAIM_WAIT = 10.0  # seconds a put waits for the writer that claimed an origin directory to publish its file
+CLAIM_STALE = 30.0  # an empty claimed directory older than this is an abandoned claim and may be taken over
 COLLECTOR_KIND = "collector.receipt/v1"
 LIBRARIAN_KIND = "librarian.receipt/v1"
 EXTENSION = re.compile(r"\.[a-z0-9]{1,10}")
+LINK = re.compile(re.escape(NOTE_PREFIX) + r"(?P<old>[0-9a-f-]{36}):(?P<new>[0-9a-f-]{36})")
 ORIGIN_KEY = re.compile(r"(collector|receipt):[A-Za-z0-9._-]{1,200}")
 PAGE = 500
 
@@ -83,6 +89,7 @@ class DocbankDocumentStore:
         if sha != expected_sha256:
             raise DocumentStoreFailure(DIGEST_MISMATCH)
         artifact = provenance.get("artifact_id")
+        pin = None
         if artifact is not None:
             if self.root is None:
                 raise DocumentStoreFailure(INVALID_PROVENANCE, "Binding an artifact needs the instance root")
@@ -91,7 +98,7 @@ class DocbankDocumentStore:
                 raise DocumentStoreFailure(INVALID_PROVENANCE, "Only an original can be put; renditions stay local")
             if pin["blob_sha256"] != sha:
                 raise identity_map._mismatch(pin, sha)
-            provenance = {"receipt_id": pin["receipt_id"], **provenance}
+        provenance = self._identity(provenance, pin)
         origin_key, fact, ext = self._origin(provenance)
         supersedes = provenance.get("supersedes")
         header = {"X-Docbank-Blob-Hash": sha, "X-Docbank-Blob-Size": str(len(content)),
@@ -113,13 +120,12 @@ class DocbankDocumentStore:
 
     def _place(self, content, sha, header, fact, ext, origin_key, supersedes, artifact, strict):
         """One decision and write: the version that holds ``content`` for this receipt, from current state."""
-        node = self._node_of(supersedes) if supersedes is not None else self._find(origin_key)
-        if node is None:
-            headers, body = _multipart("document" + ext, content)
-            reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
-                                     query={"parent_path": node_dir(self.vault_root, origin_key),
-                                            "name": "document" + ext}, body=body).json()
-            return self._version(reply["node"]["id"], reply["node"]["current_version_id"])
+        if supersedes is not None:
+            node = self._node_of(supersedes)
+        else:
+            node = self._find(origin_key)
+            if node is None:
+                return self._first(content, header, ext, origin_key)
         current = self._node(node)
         if current.get("trashed_at") or not self._under_root(current):
             raise DocumentStoreFailure(UNKNOWN_DOCUMENT, "The node is not a live document of this vault root")
@@ -147,6 +153,95 @@ class DocbankDocumentStore:
         # a new upstream version, or the same bytes under another receipt: its own version
         reply = self._replace(current, header, content)
         return self._version(reply["node"]["id"], reply["version"]["id"])
+
+    def _first(self, content, header, ext, origin_key):
+        """The first version of an origin. The node directory is claimed with an exclusive ``mkdir`` (docbank answers
+        ``exists`` to every other writer), so two first puts of one origin cannot both upload: the loser waits for
+        the winner's file and then writes as a later version. Raises ``_Stale`` so the caller decides again."""
+        directory, mine = self._claim(origin_key)
+        if not mine:
+            deadline = time.monotonic() + CLAIM_WAIT
+            while time.monotonic() < deadline:
+                if self._find(origin_key) is not None:
+                    raise _Stale()  # the winner published: decide again as an ordinary later version
+                time.sleep(0.1)
+            if self._claim_age(directory) < CLAIM_STALE:
+                raise DocumentStoreFailure(BACKEND_UNAVAILABLE, "Another writer holds this origin; retry the put")
+            # An abandoned claim (no file, older than CLAIM_STALE): take it over. docbank offers no lease, so two
+            # simultaneous takeovers are not serialised by the API (documented limitation).
+        try:
+            headers, body = _multipart("document" + ext, content)
+            reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
+                                     query={"parent_id": str(directory), "name": "document" + ext}, body=body).json()
+        except BaseException:
+            if mine:
+                self._release(directory)
+            raise
+        return self._version(reply["node"]["id"], reply["node"]["current_version_id"])
+
+    def _claim(self, origin_key):
+        """``(directory node id, True)`` when this call created the origin's directory, ``(id, False)`` when another
+        writer already had."""
+        path = node_dir(self.vault_root, origin_key)
+        parts = path.strip("/").split("/")
+        for index in range(len(parts)):
+            current = "/" + "/".join(parts[:index + 1])
+            response = self.client.send("POST", "/api/v1/path/mkdir", headers={"Content-Type": "application/json"},
+                                        body=json.dumps({"path": current}).encode())
+            last = index == len(parts) - 1
+            if response.status in (200, 201):
+                if last:
+                    return response.json()["id"], True
+                continue
+            if response.status == 409 and docbank_client.problem_code(response) == "exists":
+                if last:
+                    found = self.client.send("GET", "/api/v1/path", query={"path": current})
+                    if found.status != 200:
+                        raise docbank_client.refusal(found)
+                    return found.json()["id"], False
+                continue
+            raise docbank_client.refusal(response)
+
+    def _claim_age(self, directory):
+        node = self._get(f"/api/v1/nodes/{directory}", UNKNOWN_DOCUMENT)
+        try:
+            modified = datetime.fromisoformat(node["modified_at"].replace("Z", "+00:00"))
+        except (KeyError, ValueError, AttributeError):
+            return 0.0
+        return (datetime.now(timezone.utc) - modified).total_seconds()
+
+    def _release(self, directory):
+        """Best effort: trash an empty directory this writer claimed but could not fill, so a retry may claim it."""
+        try:
+            node = self._get(f"/api/v1/nodes/{directory}", UNKNOWN_DOCUMENT)
+            self.client.send("POST", f"/api/v1/nodes/{directory}/trash", headers={"If-Match": str(node["revision"])})
+        except DocumentStoreFailure:
+            pass
+
+    def _identity(self, provenance, pin):
+        """``provenance`` with its receipt and origin identity checked, before any write: every field is well formed
+        and agrees with the catalog pin of ``artifact_id`` and with each other."""
+        upstream, collector = provenance.get("upstream_key"), provenance.get("collector_receipt_id")
+        for name, value in (("upstream_key", upstream), ("collector_receipt_id", collector)):
+            if value is not None and not (isinstance(value, str) and upload.COLLECTOR_ROOT[name].fullmatch(value)):
+                raise DocumentStoreFailure(INVALID_PROVENANCE, "Malformed " + name)
+        receipt = provenance.get("receipt_id")
+        if pin is not None:
+            if receipt is not None and receipt != pin["receipt_id"]:
+                raise DocumentStoreFailure(INVALID_PROVENANCE, "receipt_id is not the receipt of the artifact")
+            receipt = pin["receipt_id"]
+        key = provenance.get("origin_key")
+        if receipt is not None:
+            expected = identity_map.origin_key(receipt, upstream)
+            if key is not None and key != expected:
+                raise DocumentStoreFailure(INVALID_PROVENANCE, "origin_key does not match the receipt and upstream key")
+            key = expected
+        elif isinstance(key, str) and key.startswith("collector:"):
+            if upstream is not None and key != "collector:" + upstream:
+                raise DocumentStoreFailure(INVALID_PROVENANCE, "origin_key does not match upstream_key")
+        elif upstream is not None:
+            raise DocumentStoreFailure(INVALID_PROVENANCE, "upstream_key needs a collector origin_key")
+        return {**provenance, "origin_key": key, **({"receipt_id": receipt} if receipt else {})}
 
     def _retry_of(self, chain, artifact, fact, sha, *, strict):
         """The version of ``node`` this receipt (or its already bound artifact) holds, when the put is a retry; a
@@ -181,13 +276,25 @@ class DocbankDocumentStore:
     def versions(self, document_id):
         if not isinstance(document_id, str) or not document_id.isdigit():
             raise DocumentStoreFailure(UNKNOWN_DOCUMENT)
+        self._live_node(int(document_id), UNKNOWN_DOCUMENT)
         return self._versions(int(document_id), missing=UNKNOWN_DOCUMENT)
 
     def get_version(self, version_id):
-        return self._version(self._node_of(version_id), version_id)
+        node = self._node_of(version_id)
+        self._live_node(node, UNKNOWN_VERSION)
+        return self._version(node, version_id)
+
+    def _live_node(self, node_id, missing):
+        """The node, when it is a live file below this store's vault root; else ``missing`` (a trashed document
+        or one of another root is not this store's to read, verify, link or audit)."""
+        node = self._get(f"/api/v1/nodes/{node_id}", missing)
+        if not self._under_root(node):
+            raise DocumentStoreFailure(missing, "The node is not a live document of this vault root")
+        return node
 
     def read(self, version_id):
         self._known(version_id)
+        self._live_node(self._node_of(version_id), UNKNOWN_VERSION)
         response = self.client.send("GET", f"/api/v1/versions/{version_id}/content")
         if response.status == 404:
             raise DocumentStoreFailure(UNKNOWN_VERSION)
@@ -204,31 +311,37 @@ class DocbankDocumentStore:
         return response.body
 
     def mark_superseded(self, version_id, superseded_by):
-        old, new = self.get_version(version_id), self.get_version(superseded_by)
-        if old.version_id == new.version_id:
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED)
-        if old.document_id == new.document_id:
-            chain = [v.version_id for v in self._versions(int(old.document_id))]
-            if chain.index(new.version_id) == chain.index(old.version_id) + 1:
-                return old
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED)
-        node = int(old.document_id)
-        if self._versions(node)[-1].version_id != old.version_id:
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED)  # an older version already has its successor
-        successors = self._successors(node)
-        if successors:
-            if list(successors) == [int(new.document_id)] and old.superseded_by == new.version_id:
-                return old  # the retry of the exact link already recorded
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The document already has another replacement")
-        note = json.dumps({"note": NOTE_PREFIX + new.version_id}).encode()
-        for attempt in range(2):
-            response = self.client.send("PUT", f"/api/v1/nodes/{node}/superseded-by/{new.document_id}",
-                                        headers={"If-Match": str(self._node(node)["revision"]),
-                                                 "Content-Type": "application/json"}, body=note)
+        """Record that ``superseded_by`` replaces ``version_id``. Within one document this only confirms the next
+        version. Between documents docbank links nodes (``PUT /nodes/{id}/superseded-by/{successor}``, one
+        successor per node); the link's note pins the exact predecessor and successor versions, so appending a
+        version to either document later does not move it. Every attempt re-reads the versions and links and
+        writes under the node revision it read, so a concurrent append or link makes the write fail (HTTP 412)
+        and the decision is made again; it is never applied to a changed node."""
+        for attempt in range(3):
+            old, new = self.get_version(version_id), self.get_version(superseded_by)
+            if old.version_id == new.version_id:
+                raise DocumentStoreFailure(SUPERSESSION_REFUSED)
+            if old.document_id == new.document_id:
+                chain = [v.version_id for v in self._versions(int(old.document_id))]
+                if chain.index(new.version_id) == chain.index(old.version_id) + 1 and old.superseded_by == new.version_id:
+                    return old
+                raise DocumentStoreFailure(SUPERSESSION_REFUSED)
+            node, target = int(old.document_id), int(new.document_id)
+            current = self._node(node)
+            successors = self._successors(node)
+            if successors:
+                if list(successors) == [target] and old.superseded_by == new.version_id:
+                    return old  # the retry of the exact link already recorded
+                raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The document already has another replacement")
+            if self._versions(node)[-1].version_id != old.version_id:
+                raise DocumentStoreFailure(SUPERSESSION_REFUSED)  # an older version already has its successor
+            note = json.dumps({"note": f"{NOTE_PREFIX}{old.version_id}:{new.version_id}"}).encode()
+            response = self.client.send("PUT", f"/api/v1/nodes/{node}/superseded-by/{target}", body=note, headers={
+                "If-Match": str(current["revision"]), "Content-Type": "application/json"})
             if response.status == 200:
                 return self.get_version(version_id)
             failure = docbank_client.refusal(response)
-            if failure.code == STALE_REVISION and attempt == 0:
+            if failure.code == STALE_REVISION and attempt < 2:
                 continue
             if docbank_client.problem_code(response) == "invalid_supersession":
                 raise DocumentStoreFailure(SUPERSESSION_REFUSED, str(failure)) from None
@@ -251,6 +364,8 @@ class DocbankDocumentStore:
         """Versions written or superseded since ``cursor`` (an opaque docbank change cursor). Directory and
         derivative events are skipped, so a page may span many events; a cursor from another vault, a malformed
         one or one past the head is ``cursor-expired``."""
+        if cursor is not None and (not isinstance(cursor, str) or not cursor):
+            raise DocumentStoreFailure(CURSOR_EXPIRED, "An empty or malformed cursor is not a place to resume from")
         limit, found, position = max(1, limit), [], cursor
         while True:
             query = {"limit": str(PAGE), **({"after": position} if position else {})}
@@ -460,19 +575,21 @@ class DocbankDocumentStore:
     def _versions(self, node_id, missing=UNKNOWN_VERSION):
         items = self._all_versions(node_id, missing)
         items.reverse()  # oldest first
-        successor = None
+        pinned = {}  # predecessor version id -> successor version id, from the link's note
+        successor = None  # an unpinned link (made outside this backend) attaches to the newest version
         successors = self._successors(node_id)
         if len(successors) > 1:
             raise DocumentStoreFailure(AMBIGUOUS_CHAIN)
         if successors:
             [(target, note)] = successors.items()
-            successor = self._node(target)["current_version_id"]
-            if note.startswith(NOTE_PREFIX):  # the exact version this link was made to, kept across later versions
-                named = note[len(NOTE_PREFIX):]
-                if _uuid(named) and any(v["id"] == named for v in self._all_versions(target)):
-                    successor = named
+            found = LINK.fullmatch(note)
+            if found is not None and any(i["id"] == found["old"] for i in items) \
+                    and any(v["id"] == found["new"] for v in self._all_versions(target)):
+                pinned[found["old"]] = found["new"]
+            else:
+                successor = self._node(target)["current_version_id"]
         return [Version(item["id"], str(node_id), item["blob_hash"], item["size"],
-                        items[index + 1]["id"] if index + 1 < len(items) else successor)
+                        pinned.get(item["id"]) or (items[index + 1]["id"] if index + 1 < len(items) else successor))
                 for index, item in enumerate(items)]
 
     def _version(self, node_id, version_id):
