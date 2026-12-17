@@ -23,6 +23,13 @@ rendition's `source`; an unknown anchor is still refused. Pins, replacements and
 once per published index and live manifest and remembered (`<index>.snapshot.json`) while the stores are
 unchanged, so repeated reads open none of them.
 
+The walk to a selected successor applies `_superseded`'s boundary at every hop: the hop must be the
+canonical original of its receipt, in the same audience, not excluded and an allowed original path;
+any other hop ends that branch. A rendition the snapshot marks stale is also left out of the receipts
+that `catalog --selected`, `review-events` and `omission` scope to. Interim publications during
+`cohort qualify` and `evidence qualify` retire replaced revisions first, so an interrupted run never
+publishes a revision beside the one that replaced it.
+
 Publication (`build`, `standing-publish`) and `tools/evals` keep the strict check
 (`context_index.freshness`): a pending or changed document is still a refusal there, so a published index
 and a scorecard are never built on a mixed state.
