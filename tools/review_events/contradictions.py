@@ -20,7 +20,6 @@ from contextlib import closing
 import hashlib
 import json
 import re
-import sqlite3
 import sys
 
 from tools.review_events import corrections, event_store as store, review_events as contract, sqlite_store
