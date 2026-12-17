@@ -244,7 +244,7 @@ def main(argv=None):
             from tools import omission_lookup
             selection = Selection(root, args)
             result = omission_lookup.lookup(root, renditions=selection.renditions, path=args.path,
-                                      receipt=args.receipt, system=args.system, expose=args.expose)
+                                            receipt=args.receipt, system=args.system, expose=args.expose)
             selection.recheck()
             sys.stdout.write(render_result(selection.stamp(result)))
             return 0

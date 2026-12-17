@@ -316,12 +316,14 @@ class RenditionSnapshot(WorkspaceCase):
                     {r["id"] for r in page["records"] if r["kind"] == "receipt"})
         receipts, catalog_receipts = scoped()
         self.assertEqual(receipts, ["D1"])
+        self.assertEqual(json.loads(self.cli("omission", "--receipt", "D1")[1])["status"], "indexed")
         self.assertIn("D1", catalog_receipts)
         self.newer_version()
         self.select_edition()  # D2 supersedes the published D1
         receipts, catalog_receipts = scoped()
         self.assertEqual((receipts, catalog_receipts & {"D1"}), ([], set()))
         # Review events and the omission lookup read the same filtered selection.
+        self.assertNotEqual(json.loads(self.cli("omission", "--receipt", "D1")[1])["status"], "indexed")
         self.assertEqual(json.loads(self.cli("review-events")[1])["pending_documents"], 1)
         self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
 
