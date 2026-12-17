@@ -3,7 +3,6 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import timedelta
 import errno
 import json
-from pathlib import Path
 import sqlite3
 import subprocess
 import xml.etree.ElementTree as ET
