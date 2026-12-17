@@ -10,6 +10,7 @@ import unittest.mock
 from tools.context_index import context_index as index
 from tools.catalog import catalog_store as catalog
 from tools.context_index import proof_cache
+from tools.extraction import extract
 from tools.review_events import event_store as events
 from tests.support import WorkspaceCase
 from tests import test_workspace
@@ -222,6 +223,86 @@ class RenditionSnapshot(WorkspaceCase):
         code, out, err = self.cli("review-events")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["pending_documents"], 1)
+
+    def test_review_events_max_chars_covers_the_snapshot_fields(self):
+        # The packet echoes max_chars, so measure with a budget of the same width.
+        plain = self.cli("review-events", "--max-chars", "5000")[1]
+        self.select_edition()  # a pending path now rides in the response
+        stamped = self.cli("review-events", "--max-chars", "5000")[1]
+        self.assertGreater(len(stamped), len(plain))
+        code, out, err = self.cli("review-events", "--max-chars", str(len(stamped) - 1))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("exceeds max_chars", err)
+        self.assertEqual(self.cli("review-events", "--max-chars", str(len(stamped)))[0], 0)
+
+    def test_two_published_editions_of_one_chain_are_both_superseded_by_a_shared_pending_successor(self):
+        """A1 and A2 published, A2 version-of A1; A3 and A4 newer; pending A4 is selected."""
+        self.second_published_edition()
+        chain = [("A-three", "D3", "A-two"), ("A-four", "D4", "A-three")]
+        for artifact, receipt, parent in chain:
+            self.chain_version(artifact, receipt, parent)
+        self.select_edition("D4")
+        reasons = {item["path"]: item["reason"]
+                   for item in json.loads(self.cli("search", "first")[1])["stale_paths"]}
+        self.assertEqual(reasons, {self.path: "superseded", self.second: "superseded"})
+        for path in (self.path, self.second):
+            self.assertEqual(json.loads(self.cli("get", path)[1])["status"], "stale")
+
+    def second_published_edition(self):
+        """Publish a second selected rendition (D2) whose original is a newer version of D1's."""
+        raw = b"second edition\r\nof the notes\n"
+        (self.root / "sources/notes2.txt").write_bytes(raw)
+        original = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                        if r["data"].get("role") == "original")
+        records = [
+            {"id": "S2", "kind": "source", "data": {"category": "artifact", "provenance": []}},
+            {"id": "D2", "kind": "receipt", "data": {"source_ids": ["S2"], "artifact_id": "A-two",
+                                                     "provenance": []}},
+            {"id": "A-two", "kind": "artifact", "data": {
+                **original["data"], "path": "sources/notes2.txt", "receipt_id": "D2",
+                "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}},
+            {"id": "R-two", "kind": "relationship", "data": {
+                "from_id": "A-two", "to_id": original["id"], "relation": "version-of",
+                "scope": "Synthetic.", "basis": "reported", "provenance": []}}]
+        catalog.submit(self.root, records, actor="test-runner", request_id="second-edition",
+                       expected_state=catalog.status(self.root)["state_token"], reason="Second edition")
+        extract.run(self.root, "prepare", "D2", "text")
+        extract.run(self.root, "verify", "D2", "text")
+        prepared = extract.run(self.root, "prepare", "D2", "text")
+        extract.run(self.root, "register", "D2", "text", "test-runner", catalog.status(self.root)["state_token"])
+        child = next(r for r in catalog.read_records(self.root, receipt="D2")["records"]
+                     if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+        child["data"]["coverage"] = "indexed"
+        catalog.submit(self.root, [child], actor="test-runner", request_id="select-second",
+                       expected_state=catalog.status(self.root)["state_token"], reason="Select")
+        self.second = prepared["rendition"]
+        self.config["renditions"].append({"path": self.second, "sha256": prepared["rendition_sha256"],
+                                          "receipt_id": "D2", "format": "text",
+                                          "context": ["documents/AGENTS.md"]})
+        self.save_config()
+        self.build_published()
+
+    def build_published(self):
+        SnapshotCase.build(self)
+
+    def chain_version(self, artifact, receipt, parent):
+        original = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                        if r["data"].get("role") == "original")
+        raw = f"edition {artifact}\n".encode()
+        (self.root / f"sources/{artifact}.txt").write_bytes(raw)
+        sid = "S" + receipt[1:]
+        records = [
+            {"id": sid, "kind": "source", "data": {"category": "artifact", "provenance": []}},
+            {"id": receipt, "kind": "receipt", "data": {"source_ids": [sid], "artifact_id": artifact,
+                                                        "provenance": []}},
+            {"id": artifact, "kind": "artifact", "data": {
+                **original["data"], "path": f"sources/{artifact}.txt", "receipt_id": receipt,
+                "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}},
+            {"id": "R-" + artifact, "kind": "relationship", "data": {
+                "from_id": artifact, "to_id": parent, "relation": "version-of",
+                "scope": "Synthetic.", "basis": "reported", "provenance": []}}]
+        catalog.submit(self.root, records, actor="test-runner", request_id="chain-" + artifact,
+                       expected_state=catalog.status(self.root)["state_token"], reason="Chain")
 
     def test_selection_scoped_reads_refuse_a_whole_index_change(self):
         (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))

@@ -267,10 +267,11 @@ def selected_successors(root, published, live, engine, paths):
         records = {aid: json.loads(text) for aid, text in snapshot.texts(set(roots.values())).items()}
         audience = {path: records[aid]["data"].get("audience") for path, aid in roots.items() if aid in records}
         frontier = {path: [aid] for path, aid in roots.items() if aid in records}
-        visited = set()
+        # Each published path walks the version chain on its own: two published editions of one chain share
+        # nodes, so a visited set shared between them would hide a pending successor from the older one.
+        visited = {path: set(ids) for path, ids in frontier.items()}
         for _ in range(MAX_SELECTIONS):
-            children = snapshot.version_children({aid for ids in frontier.values() for aid in ids} - visited)
-            visited.update(aid for ids in frontier.values() for aid in ids)
+            children = snapshot.version_children({aid for ids in frontier.values() for aid in ids})
             ids = {child for kids in children.values() for child in kids}
             if not ids:
                 break
@@ -280,8 +281,9 @@ def selected_successors(root, published, live, engine, paths):
                 for aid in current:
                     for child in children.get(aid, ()):
                         data = artifacts.get(child, {}).get("data", {})
-                        if data.get("role") != "original":
+                        if data.get("role") != "original" or child in visited[path]:
                             continue
+                        visited[path].add(child)
                         next_frontier.setdefault(path, []).append(child)
                         if (data.get("receipt_id") in pending and data.get("audience") == audience.get(path)
                                 and data.get("coverage") != "excluded" and engine.original_allowed(data.get("path"))):

@@ -189,7 +189,8 @@ def review_events(root, args):
     packet = snapshot.query(receipt_id=args.receipt, source_id=args.source,
                             within_receipts=selection.receipts, **options)
     selection.recheck()
-    return reader.json_output(selection.stamp(packet))
+    # The budget covers the complete response, including the snapshot fields added after the query.
+    return reader.bounded(reader.json_output(selection.stamp(packet)), args.max_chars)
 
 
 def expected_hashes(pins, locators):
