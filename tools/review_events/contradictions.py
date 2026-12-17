@@ -16,17 +16,13 @@ hash every store pins, and the ``claim-correction-v1`` contract must not change.
 contradictions at read time (``tools/context_index/contradictions.py``), so recording one needs no rebuild.
 """
 
-import argparse
 from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
 import re
 import sqlite3
 import sys
-import uuid
 
-from tools import backups as snapshots
 from tools.review_events import corrections, event_store as store, review_events as contract, sqlite_store
 from tools.review_events.event_history import (
     canonical, fingerprint, require, validate_actor, validate_request,
@@ -314,91 +310,38 @@ def contract_hash():
                         "bounds": [MAX_RECORDS, MAX_ACTIVE_PER_CLAIM]})
 
 
+def _check_batch_duplicates(batch, recorded):
+    duplicates = json.loads(batch["duplicates"], object_pairs_hook=contract.pairs)
+    require(isinstance(duplicates, dict) and batch["duplicates"] == canonical(duplicates)
+            and all(CONTRADICTION_ID.fullmatch(key) and isinstance(value, str)
+                    and CONTRADICTION_ID.fullmatch(value) for key, value in duplicates.items()),
+            "Invalid batch duplicate map")
+    require(recorded or duplicates, "An empty batch must record the duplicates it suppressed")
+
+
 def inspect(connection):
     """``(state, records)`` after checking structure, both hash chains and every record."""
-    require(connection.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
-            "Not an agent-contradiction store")
-    require(connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA, "Unsupported store version")
-    require([r[0] for r in connection.execute("PRAGMA integrity_check")] == ["ok"], "SQLite integrity check failed")
-    require(not list(connection.execute("PRAGMA foreign_key_check")), "Foreign-key integrity check failed")
-    metadata = dict(connection.execute("SELECT key,value FROM metadata"))
-    require(set(metadata) == {"store_id", "created_at", "contract_hash", "authority"}, "Invalid store metadata")
-    require(metadata["authority"] == AUTHORITY and metadata["contract_hash"] == contract_hash(),
-            "Stored contract differs from installed contract; explicit migration required")
-    require(str(uuid.UUID(metadata["store_id"])) == metadata["store_id"], "Invalid store identity")
-    contract.timestamp(metadata["created_at"])
-    for name, sql in TRIGGERS.items():
-        row = connection.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
-        require(row is not None and row[0] == sql, "Append-only trigger missing or changed")
-    batches = [dict(r) for r in connection.execute("SELECT * FROM batches ORDER BY revision")]
-    rows = [dict(r) for r in connection.execute("SELECT * FROM entries ORDER BY sequence")]
-    previous, records, members = "", [], {}
-    for sequence, row in enumerate(rows, 1):
-        require(row["sequence"] == sequence and row["previous_hash"] == previous, "Broken entry hash chain")
-        record = json.loads(row["payload"], object_pairs_hook=contract.pairs)
-        require(isinstance(record, dict) and row["payload"] == canonical(record)
-                and row["payload_hash"] == fingerprint(record), "Entry payload hash mismatch")
-        check_record(record)
-        require(row["entry_id"] == entry_id(record), "Entry ID mismatch")
-        require(row["entry_hash"] == fingerprint({k: v for k, v in row.items() if k != "entry_hash"}),
-                "Entry chain integrity mismatch")
-        previous = row["entry_hash"]
-        records.append(record)
-        members.setdefault(row["revision"], []).append(record)
-    require(len(records) <= MAX_ENTRIES, "Store exceeds its entry bound")
-    previous_batch = ""
-    for revision, batch in enumerate(batches, 1):
-        require(batch["revision"] == revision and batch["previous_hash"] == previous_batch, "Broken batch chain")
-        require(batch["batch_hash"] == fingerprint({k: v for k, v in batch.items() if k != "batch_hash"}),
-                "Batch hash mismatch")
-        validate_actor(batch["actor"])
-        validate_request(batch["request_id"])
-        contract.timestamp(batch["committed_at"])
-        recorded = members.get(revision, [])
-        require(len(recorded) == batch["record_count"], "Batch record count mismatch")
-        duplicates = json.loads(batch["duplicates"], object_pairs_hook=contract.pairs)
-        require(isinstance(duplicates, dict) and batch["duplicates"] == canonical(duplicates)
-                and all(CONTRADICTION_ID.fullmatch(key) and isinstance(value, str)
-                        and CONTRADICTION_ID.fullmatch(value) for key, value in duplicates.items()),
-                "Invalid batch duplicate map")
-        require(recorded or duplicates, "An empty batch must record the duplicates it suppressed")
-        require(all(record["actor"] == batch["actor"] for record in recorded),
-                "Entry actor differs from batch attribution")
-        previous_batch = batch["batch_hash"]
-    require(set(members) <= set(range(1, len(batches) + 1)), "Entry references an invalid batch")
+    metadata, revision, records, head_hash, batch_head_hash = STORE.inspect_chain(
+        connection, triggers=TRIGGERS, id_of=entry_id, check_record=check_record,
+        max_entries=MAX_ENTRIES, check_batch=_check_batch_duplicates)
     _, history = replay(records)
     counts = {name: 0 for name in CURRENT}
     for versions in history.values():
         counts[versions[-1]["disposition"] if versions else "unreviewed"] += 1
-    state = {"store_id": metadata["store_id"], "revision": len(batches), "entries": len(records),
-             "contradictions": len(history), "by_disposition": counts, "head_hash": previous,
-             "batch_head_hash": previous_batch, "authority": AUTHORITY, "contract_hash": metadata["contract_hash"]}
-    state["state_token"] = fingerprint(state)
+    state = STORE.build_state(metadata, revision, head_hash, batch_head_hash,
+                              {"entries": len(records), "contradictions": len(history), "by_disposition": counts})
     return state, records
 
 
 STORE = sqlite_store.SqliteStore(
     directory="contradictions", db_name=DB_NAME, application_id=APPLICATION_ID, schema=SCHEMA, ddl=DDL,
-    authority=AUTHORITY, label="Agent-contradiction", contract_hash=contract_hash, inspect=inspect)
+    authority=AUTHORITY, label="Agent-contradiction", contract_hash=contract_hash, inspect=inspect,
+    snapshot_cls=Snapshot, module_name=__name__)
 locations, schema_sql, initialize = STORE.locations, STORE.schema_sql, STORE.initialize
 snapshot, verified_snapshot, backup = STORE.snapshot, STORE.verified_snapshot, STORE.backup
 backup_inventory, prune, restore = STORE.backup_inventory, STORE.prune, STORE.restore
-_registered, _exact = sqlite_store.registered, sqlite_store.exact
-
-
-def read(root):
-    """The validated ``Snapshot``, or None when no contradiction store was initialized."""
-    _, db, _ = locations(root)
-    if not db.exists():
-        return None
-    try:
-        with closing(store.connect(db)) as connection:
-            connection.execute("BEGIN")
-            return Snapshot(*inspect(connection))
-    except contract.ReviewError:
-        raise
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        raise contract.ReviewError("Cannot read validated agent-contradiction store: " + type(error).__name__) from error
+read, status = STORE.read, STORE.status
+_registered, _exact, _locate = sqlite_store.registered, sqlite_store.exact, sqlite_store.locate_target
 
 
 def draft(value):
@@ -417,15 +360,6 @@ def draft(value):
             "source may contain only: " + ", ".join(SOURCE_FIELDS))
     result["source"] = {name: source.get(name) for name in SOURCE_FIELDS}
     return result
-
-
-def _locate(root, locator, claim):
-    from tools.context_index import corrections as reading
-    from tools.context_index.context_index import IndexError_
-    try:
-        return reading.target(root, locator, claim)
-    except (IndexError_, OSError, sqlite3.Error) as error:
-        raise contract.ReviewError(str(error)) from error
 
 
 def verified_target(root, value):
@@ -466,6 +400,31 @@ def _records(root, drafts, actor, ids, now):
     return built
 
 
+def _suppress_duplicates(incoming, contradictions_by_id, history):
+    active = {}
+    for record in contradictions_by_id.values():
+        current = history[record["contradiction_id"]][-1]["disposition"] if history[record["contradiction_id"]] else "unreviewed"
+        if current in ACTIVE:
+            active.setdefault(duplicate_key(record), record["contradiction_id"])
+    crowded = {}
+    for key in active:
+        crowded[key[:2]] = crowded.get(key[:2], 0) + 1
+    fresh, duplicates = [], {}
+    for record in incoming:
+        if record["entry"] == "contradiction":
+            key = duplicate_key(record)
+            if key in active:
+                duplicates[record["contradiction_id"]] = active[key]
+                continue
+            require(crowded.get(key[:2], 0) < MAX_ACTIVE_PER_CLAIM,
+                    f"This claim already has {MAX_ACTIVE_PER_CLAIM} active contradictions; "
+                    "an operator must disposition them first")
+            active[key] = record["contradiction_id"]
+            crowded[key[:2]] = crowded.get(key[:2], 0) + 1
+        fresh.append(record)
+    return fresh, duplicates
+
+
 def append(root, drafts, actor, request_id, expected_state=None):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none.
 
@@ -475,27 +434,16 @@ def append(root, drafts, actor, request_id, expected_state=None):
     existing entry is closed, and reusing its ID with other content is refused. ``expected_state`` is optional:
     a recording agent cannot follow the store's state, and request identity makes a retry idempotent.
     """
-    validate_actor(actor)
-    validate_request(request_id)
-    require(isinstance(drafts, list) and 1 <= len(drafts) <= MAX_RECORDS,
-            f"A request records 1 to {MAX_RECORDS} entries")
-    drafts = [draft(value) for value in drafts]
-    require(expected_state is None or isinstance(expected_state, str) and HASH.fullmatch(expected_state) is not None,
-            "expected_state must be a state token")
-    input_hash = fingerprint(drafts)
-    home, db, backups = locations(root)
-    require(db.exists(), "Agent-contradiction store is missing; run init first")
+    drafts, input_hash, home, db, backups = STORE.prepare_append(
+        root, drafts, actor, request_id, expected_state,
+        max_records=MAX_RECORDS, item_noun="entries", normalize_draft=draft)
     with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
         state, existing = inspect(connection)
-        prior = connection.execute("SELECT * FROM batches WHERE request_id=?", (request_id,)).fetchone()
+        prior = STORE.idempotent_append(
+            connection, state, actor=actor, request_id=request_id, input_hash=input_hash,
+            extra_fn=lambda row: {"duplicates": json.loads(row["duplicates"])})
         if prior is not None:
-            require(prior["actor"] == actor and prior["input_hash"] == input_hash,
-                    "Request ID reused with a different actor or payload")
-            ids = [row[0] for row in connection.execute(
-                "SELECT entry_id FROM entries WHERE revision=? ORDER BY sequence", (prior["revision"],))]
-            return {"command": "append", "idempotent": True, **state, "committed_revision": prior["revision"],
-                    "entry_ids": ids, "duplicates": json.loads(prior["duplicates"]), "backup": None,
-                    "retention": None}
+            return prior
         require(expected_state is None or state["state_token"] == expected_state,
                 "Stale state token; re-read status before writing")
         require(state["entries"] + len(drafts) <= MAX_ENTRIES,
@@ -505,71 +453,13 @@ def append(root, drafts, actor, request_id, expected_state=None):
             digest = hashlib.sha256(f"{state['store_id']}:{request_id}:{number}".encode()).hexdigest()[:20]
             ids.append({"contradiction": "ctr-" + digest, "disposition": "dsp-" + digest})
         incoming = _records(root, drafts, actor, ids, store.now())
-        contradictions, history = replay(existing)
-        active = {}
-        for record in contradictions.values():
-            if (history[record["contradiction_id"]][-1]["disposition"] if history[record["contradiction_id"]]
-                    else "unreviewed") in ACTIVE:
-                active.setdefault(duplicate_key(record), record["contradiction_id"])
-        crowded = {}
-        for key in active:
-            crowded[key[:2]] = crowded.get(key[:2], 0) + 1
-        fresh, duplicates = [], {}
-        for number, record in enumerate(incoming):
-            if record["entry"] == "contradiction":
-                key = duplicate_key(record)
-                if key in active:
-                    duplicates[record["contradiction_id"]] = active[key]
-                    continue
-                require(crowded.get(key[:2], 0) < MAX_ACTIVE_PER_CLAIM,
-                        f"This claim already has {MAX_ACTIVE_PER_CLAIM} active contradictions; "
-                        "an operator must disposition them first")
-                active[key] = record["contradiction_id"]
-                crowded[key[:2]] = crowded.get(key[:2], 0) + 1
-            fresh.append(record)
-        replay(fresh, contradictions, history)
-        taken, retention = snapshots.daily_snapshot(
-            backups, store_id=state["store_id"], take=lambda: snapshot(connection, backups, "daily"),
-            verify=verified_snapshot, errors=(contract.ReviewError,),
-            days=contract.policy.backup_retention_days(root))
-        committed = False
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            require(connection.execute("SELECT count(*) FROM batches").fetchone()[0] == state["revision"],
-                    "Store changed outside the writer lock")
-            revision = state["revision"] + 1
-            batch = {"revision": revision, "request_id": request_id, "actor": actor, "committed_at": store.now(),
-                     "input_hash": input_hash, "record_count": len(fresh),
-                     "duplicates": canonical(duplicates), "previous_hash": state["batch_head_hash"]}
-            batch["batch_hash"] = fingerprint(batch)
-            connection.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?,?,?)", tuple(batch.values()))
-            previous = state["head_hash"]
-            for sequence, record in enumerate(fresh, state["entries"] + 1):
-                row = {"sequence": sequence, "entry_id": entry_id(record), "revision": revision,
-                       "payload": canonical(record), "payload_hash": fingerprint(record), "previous_hash": previous}
-                row["entry_hash"] = fingerprint(row)
-                connection.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?)", tuple(row.values()))
-                previous = row["entry_hash"]
-            connection.execute("COMMIT")
-            committed = True
-            store.seal(db)
-        except (OSError, sqlite3.Error, contract.ReviewError) as error:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            if committed:
-                raise contract.ReviewError(
-                    f"Write committed at revision {revision}, but post-commit durability failed. "
-                    "Do not resubmit as a new request; retry the same request or run backup.") from error
-            raise
-        state = inspect(connection)[0]
-        return {"command": "append", "idempotent": False, **state, "entry_ids": [entry_id(r) for r in fresh],
-                "duplicates": duplicates, "backup": taken, "retention": retention}
-
-
-def status(root):
-    current = read(root)
-    require(current is not None, "Agent-contradiction store is missing; run init first")
-    return {"command": "status", **current.state}
+        contradictions_by_id, history = replay(existing)
+        fresh, duplicates = _suppress_duplicates(incoming, contradictions_by_id, history)
+        replay(fresh, contradictions_by_id, history)
+        return STORE.commit_batch(
+            root, connection, db, backups, state, fresh, actor=actor, request_id=request_id,
+            input_hash=input_hash, start_sequence=state["entries"], id_of=entry_id,
+            extra_batch={"duplicates": canonical(duplicates)}, extra_result={"duplicates": duplicates})
 
 
 # ------------------------------------------------------------------------------------------ promotion
@@ -665,14 +555,32 @@ def _correction_source(args, record=None):
             "answered_on": args.answered_on}
 
 
+def _mutate(args):
+    if args.command == "promote":
+        current = read(args.root)
+        record = None if current is None else current.by_id.get(args.contradiction_id)
+        require(record is not None, "Unknown contradiction: " + args.contradiction_id)
+        correction = {"kind": args.kind, "statement": args.statement, "summary": args.summary,
+                      "source": _correction_source(args, record)}
+        return _receipt(promote(args.root, args.contradiction_id, correction,
+                                args.actor, args.request_id, args.reason))
+    if args.command == "propose":
+        drafts = [{"locator": args.locator, "claim": args.claim, "source_hash": args.source_hash,
+                   "receipt_id": args.receipt_id, "authority_relation": args.authority_relation,
+                   "source": {"kind": args.source_kind, "ref": args.source_ref,
+                              "observed_at": args.observed_at, "observed_behavior": args.observed_behavior},
+                   "task_ref": args.task_ref, "session_ref": args.session_ref}]
+    elif args.command == "disposition":
+        drafts = [{"contradiction_id": args.contradiction_id, "disposition": args.outcome,
+                   "reason": args.reason, "routed_to": args.routed_to}]
+    else:
+        drafts = [{"contradiction_id": args.contradiction_id, "disposition": "retracted",
+                   "reason": args.reason}]
+    return _receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", type=Path, default=contract.ROOT)
-    parser.add_argument("--max-chars", type=int, default=60000)
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "status", "backup"):
-        sub.add_parser(name, allow_abbrev=False)
+    parser, sub = sqlite_store.common_parser(__doc__)
     listing = sub.add_parser("list", allow_abbrev=False, help="List recorded contradictions with their disposition")
     listing.add_argument("--locator", help="Target locator, or the path of one")
     listing.add_argument("--receipt", help="Receipt (D...) of the contradicted document")
@@ -721,65 +629,15 @@ def main(argv=None):
         command.add_argument("--expected-state", help="Refuse unless the store is at this state token")
     for command in (disposition, retract, promote_command):
         command.add_argument("--reason", required=True)
-    restore_command = sub.add_parser("restore", allow_abbrev=False)
-    restore_command.add_argument("snapshot", type=Path)
-    restore_command.add_argument("--expected-state")
-    verify = sub.add_parser("verify-backup", allow_abbrev=False)
-    verify.add_argument("snapshot", type=Path)
+    sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
-    try:
-        require(1 <= args.max_chars <= 1000000, "Output budget must be 1-1000000 characters")
-        if args.command in ("init", "propose", "disposition", "retract", "promote", "backup", "restore"):
-            # Refuse before any change: a committed write whose receipt cannot be printed is unreportable.
-            require(args.max_chars >= MIN_RECEIPT_CHARS,
-                    f"Mutations require a receipt budget of at least {MIN_RECEIPT_CHARS}")
-        if args.command == "init":
-            result = initialize(args.root)
-        elif args.command == "status":
-            result = status(args.root)
-        elif args.command == "list":
-            current = read(args.root)
-            require(current is not None, "Agent-contradiction store is missing; run init first")
-            result = {"command": "list", **current.query(
-                locator=args.locator, receipt=args.receipt, relation=args.relation, source_kind=args.source_kind,
-                status=args.status, limit=args.limit, after=args.after)}
-        elif args.command == "backup":
-            result = backup(args.root)
-        elif args.command == "verify-backup":
-            result = {"command": "verify-backup", **verified_snapshot(args.snapshot)}
-        elif args.command == "restore":
-            result = restore(args.root, args.snapshot, args.expected_state)
-        elif args.command == "promote":
-            current = read(args.root)
-            record = None if current is None else current.by_id.get(args.contradiction_id)
-            require(record is not None, "Unknown contradiction: " + args.contradiction_id)
-            correction = {"kind": args.kind, "statement": args.statement, "summary": args.summary,
-                          "source": _correction_source(args, record)}
-            result = promote(args.root, args.contradiction_id, correction, args.actor, args.request_id, args.reason)
-        else:
-            if args.command == "propose":
-                drafts = [{"locator": args.locator, "claim": args.claim, "source_hash": args.source_hash,
-                           "receipt_id": args.receipt_id, "authority_relation": args.authority_relation,
-                           "source": {"kind": args.source_kind, "ref": args.source_ref,
-                                      "observed_at": args.observed_at, "observed_behavior": args.observed_behavior},
-                           "task_ref": args.task_ref, "session_ref": args.session_ref}]
-            elif args.command == "disposition":
-                drafts = [{"contradiction_id": args.contradiction_id, "disposition": args.outcome,
-                           "reason": args.reason, "routed_to": args.routed_to}]
-            else:
-                drafts = [{"contradiction_id": args.contradiction_id, "disposition": "retracted",
-                           "reason": args.reason}]
-            result = _receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
-        if args.command == "promote":
-            result = _receipt(result)
-        output = canonical({"notice": NOTICE, **result}) + "\n"
-        require(len(output) <= args.max_chars, "Complete output exceeds budget; no fields were truncated")
-        sys.stdout.write(output)
-        return 0
-    except (contract.ReviewError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        message = str(error) if isinstance(error, (contract.ReviewError, ValueError)) else type(error).__name__
-        print("contradictions: " + message, file=sys.stderr)
-        return 1
+    return sqlite_store.run_cli(
+        sys.modules[__name__], args, program="contradictions", notice=NOTICE, min_receipt_chars=MIN_RECEIPT_CHARS,
+        mutations=("propose", "disposition", "retract", "promote"),
+        query_fn=lambda current, a: current.query(
+            locator=a.locator, receipt=a.receipt, relation=a.relation, source_kind=a.source_kind,
+            status=a.status, limit=a.limit, after=a.after),
+        mutate_fn=_mutate)
 
 
 if __name__ == "__main__":
