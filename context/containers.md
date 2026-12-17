@@ -60,7 +60,7 @@ Standard output of `bootstrap`, `audit` and `intake` ends with one JSON report; 
   validation receipts (a reader otherwise refreshes best-effort caches under `.local/` and the catalog's receipt; a read-only
   mount cannot, so the first `catalog` call would refuse until `audit` has run). On a SQLite build without `sqlite_dbpage` the review-event receipt is never persisted and readers validate that store themselves.
 - A republished index is served on the next request with no restart (the reader opens the index per call; `os.replace` is atomic).
-  A source that changed since publication makes the index stale: reads refuse and `/readyz` returns 503 until the worker republishes.
+  A whole-index change (engine, policy, schema, a removed document) makes the index stale: reads refuse and `/readyz` returns 503 until the worker republishes. New or changed documents do not: readers serve the published snapshot and report them (see [snapshot reads](../docs/design/published-snapshot-reads.md)).
 
 Examples: `deploy/compose.yaml`, `deploy/kubernetes.yaml`, `deploy/ecs.json`. They carry no names, secrets or ids.
 Tests: `tests/test_container.py`, `tests/test_mcp_remote.py`.

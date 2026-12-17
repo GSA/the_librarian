@@ -41,9 +41,12 @@ _now_ns = time.time_ns
 _MISSES = (OSError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError)
 
 
-def location(db):
-    """The memo beside index database ``db``; ignored like the database (``*.sqlite3*``)."""
-    return Path(db).with_name(Path(db).name + ".freshness.json")
+def location(db, kind="freshness"):
+    """The memo beside index database ``db``; ignored like the database (``*.sqlite3*``).
+
+    ``kind`` names what is remembered: the freshness identity, or the snapshot reader's per-document
+    classification (``snapshot``, Kata zdda)."""
+    return Path(db).with_name(Path(db).name + "." + kind + ".json")
 
 
 def needs_review(config):
@@ -76,10 +79,10 @@ def _runtime():
     return [sys.version, sqlite3.sqlite_version, unicodedata.unidata_version, versions]
 
 
-def _key(root, config):
+def _key(root, config, extra=""):
     root = Path(root)
     return hashlib.sha256(json.dumps({
-        "format": FORMAT, "root": str(root),
+        "format": FORMAT, "root": str(root), "extra": extra,
         "renditions": json.dumps(config.get("renditions", []), sort_keys=True),
         "policy": policy.fingerprint(root), "roots": policy.validate_instance_roots(root),
         "code": _code(), "runtime": _runtime(),
@@ -105,12 +108,15 @@ def _signature(path):
     return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def lookup(root, config, db):
-    """The remembered identity when both stores are exactly as it was computed from, else None."""
+def lookup(root, config, db, kind="freshness", extra=""):
+    """The remembered identity when both stores are exactly as it was computed from, else None.
+
+    ``extra`` is more text the memo is keyed by (the snapshot memo adds the published index's identity)."""
     root = str(root)
     try:
-        saved = signed_json.read(location(db), FORMAT, LIMIT)
-        if saved is None or saved.get("key") != _key(root, config) or not isinstance(saved.get("identity"), str):
+        saved = signed_json.read(location(db, kind), FORMAT, LIMIT)
+        if (saved is None or saved.get("key") != _key(root, config, extra)
+                or not isinstance(saved.get("identity"), str)):
             return None
         stores = _stores(root, config)
         if not _sidecar_free(stores):
@@ -128,17 +134,17 @@ def lookup(root, config, db):
 class Computation:
     """One computation of an identity; ``store`` remembers its result only if nothing changed under it."""
 
-    def __init__(self, root, config):
-        self.root, self.config = str(root), config
+    def __init__(self, root, config, extra=""):
+        self.root, self.config, self.extra = str(root), config, extra
         self.started = _now_ns()
         try:
-            self.key = _key(self.root, config) if config.get("renditions") else None
+            self.key = _key(self.root, config, extra) if config.get("renditions") else None
             self.stores = {name: _signature(os.path.join(self.root, name)) for name in (
                 os.path.relpath(store, self.root) for store in _stores(self.root, config))}
         except _MISSES:
             self.key = None
 
-    def store(self, db, identity):
+    def store(self, db, identity, kind="freshness"):
         """Remember ``identity`` (best effort); True when written."""
         if self.key is None or not isinstance(identity, str) or not identity:
             return False
@@ -146,22 +152,22 @@ class Computation:
             stores = _stores(self.root, self.config)
             now = {name: _signature(os.path.join(self.root, name)) for name in self.stores}
             if (now != self.stores or any(signature[5] >= self.started - RACY_NS for signature in now.values())
-                    or not _sidecar_free(stores) or _key(self.root, self.config) != self.key):
+                    or not _sidecar_free(stores) or _key(self.root, self.config, self.extra) != self.key):
                 return False
-            signed_json.write(location(db), {"format": FORMAT, "key": self.key, "identity": identity, "stores": now})
+            signed_json.write(location(db, kind), {"format": FORMAT, "key": self.key, "identity": identity, "stores": now})
             return True
         except _MISSES:
             return False
 
 
-def identity(root, config, db, compute):
+def identity(root, config, db, compute, kind="freshness", extra=""):
     """The remembered identity, else ``compute()`` (remembered when the stores did not change meanwhile)."""
     if not config.get("renditions"):
         return compute()
-    found = lookup(root, config, db)
+    found = lookup(root, config, db, kind, extra)
     if found is not None:
         return found
-    computation = Computation(root, config)
+    computation = Computation(root, config, extra)
     value = compute()
-    computation.store(db, value)
+    computation.store(db, value, kind)
     return value

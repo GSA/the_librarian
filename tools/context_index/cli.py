@@ -13,6 +13,7 @@ from tools.context_index.context_index import (
     load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
     search, validate_db_path,
 )
+from tools.context_index import snapshot as published
 from tools.context_index import (
     answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
@@ -134,31 +135,46 @@ def arguments(argv=None):
 
 
 class Selection:
-    """The receipts the published selection names, read from a fresh index.
+    """The receipts the published selection names (not the live manifest's), read from the snapshot.
 
-    ``recheck`` refuses the result if the inputs changed while it was assembled, as ``get`` does.
+    Pending additions do not refuse; a whole-index change does. ``recheck`` refuses the result if the
+    snapshot (what is published, pending or stale) changed while it was assembled, as ``get`` does.
     """
 
     def __init__(self, root, args):
         self.root, self.args = root, args
         self.manifest = policy.selection_path(root, args.manifest)
-        self.config, self.manifest_hash = load_manifest(self.manifest, root)
+        self.live, self.manifest_hash = load_manifest(self.manifest, root)
         default_db = root / policy.validate_instance_roots(root)["context_index_db"]
         self.db = validate_db_path(root, args.db or default_db)
         if self.db == no_symlinks(self.manifest):
             fail("Database output cannot overwrite the manifest")
-        self.receipts = sorted({item["receipt_id"] for item in self.config.get("renditions", [])})
-        self._check("Index is stale; run build. ")
+        self.state = self._assess("Index is stale; run build. ")
+        self.config = self.state.config
+        # A rendition the snapshot marks stale (changed, deselected, superseded) is not served as current:
+        # its receipt stays out of selected reads and the omission lookup never counts it as indexed.
+        self.renditions = [item for item in self.config.get("renditions", [])
+                           if item["path"] not in self.state.stale]
+        self.receipts = sorted({item["receipt_id"] for item in self.renditions})
 
-    def _check(self, prefix):
-        with open_index(self.root, self.manifest, self.db, self.config, self.manifest_hash,
-                        reuse=True) as (_, stale):
-            reasons = stale()
-        if reasons:
-            fail(prefix + "; ".join(reasons))
+    def _assess(self, prefix):
+        with open_index(self.root, self.manifest, self.db, self.live, self.manifest_hash,
+                        reuse=True) as (connection, _):
+            state = published.assess(connection, self.root, self.manifest, self.db, self.live,
+                                     self.manifest_hash)
+        if state.reasons:
+            fail(prefix + "; ".join(state.reasons))
+        return state
 
     def recheck(self):
-        self._check("Index became stale during read; run build. ")
+        after = self._assess("Index became stale during read; run build. ")
+        if (after.stale, after.pending, after.published_at) != (
+                self.state.stale, self.state.pending, self.state.published_at):
+            fail("Index became stale during read; run build. The published snapshot changed")
+
+    def stamp(self, result):
+        """``result`` with the snapshot's pending and published-at fields."""
+        return published.stamp_stale(self.state.stamp(result), self.state)
 
 
 def scoped_state(result):
@@ -177,7 +193,8 @@ def review_events(root, args):
     packet = snapshot.query(receipt_id=args.receipt, source_id=args.source,
                             within_receipts=selection.receipts, **options)
     selection.recheck()
-    return reader.json_output(packet)
+    # The budget covers the complete response, including the snapshot fields added after the query.
+    return reader.bounded(reader.json_output(selection.stamp(packet)), args.max_chars)
 
 
 def expected_hashes(pins, locators):
@@ -226,10 +243,10 @@ def main(argv=None):
         if args.command == "omission":
             from tools import omission_lookup
             selection = Selection(root, args)
-            result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
-                                      receipt=args.receipt, system=args.system, expose=args.expose)
+            result = omission_lookup.lookup(root, renditions=selection.renditions, path=args.path,
+                                            receipt=args.receipt, system=args.system, expose=args.expose)
             selection.recheck()
-            sys.stdout.write(render_result(result))
+            sys.stdout.write(render_result(selection.stamp(result)))
             return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()
@@ -245,7 +262,7 @@ def main(argv=None):
                      "expected_state")}, **scope)
             if selection is not None:
                 selection.recheck()
-                scoped_state(result)
+                scoped_state(selection.stamp(result))
             if args.format == "compact" and not args.summary:
                 result = load_compaction().compact_catalog(result)
             output = render_result(result, compact=args.format == "compact" and not args.summary)
@@ -266,13 +283,13 @@ def main(argv=None):
                 result = build(root, manifest, db, config, manifest_hash)
         else:
             with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
-                reasons = stale()
-                if reasons:
+                state = published.assess(connection, root, manifest, db, config, manifest_hash)
+                if state.reasons:
                     if args.command == "status":
-                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=reasons,
+                        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
                                                   database=str(db), **count_index(connection)), ensure_ascii=False))
-                    fail("Index is stale; run build. " + "; ".join(reasons))
-                retriever = (registry.retriever("local", connection=connection, root=root, config=config,
+                    fail("Index is stale; run build. " + "; ".join(state.reasons))
+                retriever = (registry.retriever("local", connection=connection, root=root, config=state.config,
                                                 as_of=getattr(args, "as_of", None))
                              if args.command in RETRIEVER_COMMANDS else None)
                 if args.command == "status":
@@ -283,7 +300,10 @@ def main(argv=None):
                                       claim_corrections=corrections.summary(connection, corrections.load(root)),
                                       validity=document_validity.read(connection, root, args.as_of).summary(connection),
                                       agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
-                                      integrity=integrity_flags.load(connection).summary())
+                                      integrity=integrity_flags.load(connection).summary(),
+                                      stale_documents=len(state.stale),
+                                      stale_paths=[{"path": path, "reason": reason}
+                                                   for path, reason in sorted(state.stale.items())[:published.LISTED]])
                 elif args.command == "search":
                     result = search(connection, args.query, args.limit, args.path, root=root,
                                     low_confidence=args.low_confidence, as_of=args.as_of,
@@ -305,9 +325,11 @@ def main(argv=None):
                 elif args.command == "evidence-check":
                     result = evidence.check(connection, evidence_text, root=root)
                 # Refuse a result if the inputs changed while assembling it.
-                reasons = stale()
-                if reasons:
-                    fail("Index became stale during read; run build. " + "; ".join(reasons))
+                after = published.assess(connection, root, manifest, db, config, manifest_hash)
+                if after.reasons or after.stale != state.stale or after.pending != state.pending:
+                    fail("Index became stale during read; run build. " + "; ".join(after.reasons))
+                if args.command != "evidence-render":
+                    published.stamp_stale(state.stamp(result), state)
         if args.command == "evidence-render":
             sys.stdout.write(result)
             return 0

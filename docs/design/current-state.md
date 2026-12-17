@@ -26,6 +26,7 @@ Each capability added after this file was split out has its own file in
 
 - [Docbank DocumentStore backend](docbank-document-store.md)
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
+- [Snapshot reads](published-snapshot-reads.md)
 - [Substrate identity map](substrate-identity-map.md)
 
 ## Topic files
