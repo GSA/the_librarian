@@ -304,6 +304,27 @@ class RenditionSnapshot(WorkspaceCase):
         catalog.submit(self.root, records, actor="test-runner", request_id="chain-" + artifact,
                        expected_state=catalog.status(self.root)["state_token"], reason="Chain")
 
+    def test_a_stale_rendition_is_left_out_of_every_selected_read(self):
+        from tools.context_index import cli
+        import argparse
+
+        def scoped():
+            args = argparse.Namespace(manifest=str(self.manifest), db=str(self.db))
+            selection = cli.Selection(self.root, args)
+            page = json.loads(self.cli("catalog", "--selected", "--limit", "100")[1])
+            return (selection.receipts,
+                    {r["id"] for r in page["records"] if r["kind"] == "receipt"})
+        receipts, catalog_receipts = scoped()
+        self.assertEqual(receipts, ["D1"])
+        self.assertIn("D1", catalog_receipts)
+        self.newer_version()
+        self.select_edition()  # D2 supersedes the published D1
+        receipts, catalog_receipts = scoped()
+        self.assertEqual((receipts, catalog_receipts & {"D1"}), ([], set()))
+        # Review events and the omission lookup read the same filtered selection.
+        self.assertEqual(json.loads(self.cli("review-events")[1])["pending_documents"], 1)
+        self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
+
     def test_selection_scoped_reads_refuse_a_whole_index_change(self):
         (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         for operation in (("catalog", "--selected"), ("review-events",)):

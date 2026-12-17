@@ -151,7 +151,11 @@ class Selection:
             fail("Database output cannot overwrite the manifest")
         self.state = self._assess("Index is stale; run build. ")
         self.config = self.state.config
-        self.receipts = sorted({item["receipt_id"] for item in self.config.get("renditions", [])})
+        # A rendition the snapshot marks stale (changed, deselected, superseded) is not served as current:
+        # its receipt stays out of selected reads and the omission lookup never counts it as indexed.
+        self.renditions = [item for item in self.config.get("renditions", [])
+                           if item["path"] not in self.state.stale]
+        self.receipts = sorted({item["receipt_id"] for item in self.renditions})
 
     def _assess(self, prefix):
         with open_index(self.root, self.manifest, self.db, self.live, self.manifest_hash,
@@ -239,7 +243,7 @@ def main(argv=None):
         if args.command == "omission":
             from tools import omission_lookup
             selection = Selection(root, args)
-            result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
+            result = omission_lookup.lookup(root, renditions=selection.renditions, path=args.path,
                                       receipt=args.receipt, system=args.system, expose=args.expose)
             selection.recheck()
             sys.stdout.write(render_result(selection.stamp(result)))
