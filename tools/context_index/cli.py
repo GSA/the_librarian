@@ -135,31 +135,42 @@ def arguments(argv=None):
 
 
 class Selection:
-    """The receipts the published selection names, read from a fresh index.
+    """The receipts the published selection names (not the live manifest's), read from the snapshot.
 
-    ``recheck`` refuses the result if the inputs changed while it was assembled, as ``get`` does.
+    Pending additions do not refuse; a whole-index change does. ``recheck`` refuses the result if the
+    snapshot (what is published, pending or stale) changed while it was assembled, as ``get`` does.
     """
 
     def __init__(self, root, args):
         self.root, self.args = root, args
         self.manifest = policy.selection_path(root, args.manifest)
-        self.config, self.manifest_hash = load_manifest(self.manifest, root)
+        self.live, self.manifest_hash = load_manifest(self.manifest, root)
         default_db = root / policy.validate_instance_roots(root)["context_index_db"]
         self.db = validate_db_path(root, args.db or default_db)
         if self.db == no_symlinks(self.manifest):
             fail("Database output cannot overwrite the manifest")
+        self.state = self._assess("Index is stale; run build. ")
+        self.config = self.state.config
         self.receipts = sorted({item["receipt_id"] for item in self.config.get("renditions", [])})
-        self._check("Index is stale; run build. ")
 
-    def _check(self, prefix):
-        with open_index(self.root, self.manifest, self.db, self.config, self.manifest_hash,
-                        reuse=True) as (_, stale):
-            reasons = stale()
-        if reasons:
-            fail(prefix + "; ".join(reasons))
+    def _assess(self, prefix):
+        with open_index(self.root, self.manifest, self.db, self.live, self.manifest_hash,
+                        reuse=True) as (connection, _):
+            state = published.assess(connection, self.root, self.manifest, self.db, self.live,
+                                     self.manifest_hash)
+        if state.reasons:
+            fail(prefix + "; ".join(state.reasons))
+        return state
 
     def recheck(self):
-        self._check("Index became stale during read; run build. ")
+        after = self._assess("Index became stale during read; run build. ")
+        if (after.stale, after.pending, after.published_at) != (
+                self.state.stale, self.state.pending, self.state.published_at):
+            fail("Index became stale during read; run build. The published snapshot changed")
+
+    def stamp(self, result):
+        """``result`` with the snapshot's pending and published-at fields."""
+        return published.stamp_stale(self.state.stamp(result), self.state)
 
 
 def scoped_state(result):
@@ -178,7 +189,7 @@ def review_events(root, args):
     packet = snapshot.query(receipt_id=args.receipt, source_id=args.source,
                             within_receipts=selection.receipts, **options)
     selection.recheck()
-    return reader.json_output(packet)
+    return reader.json_output(selection.stamp(packet))
 
 
 def expected_hashes(pins, locators):
@@ -230,7 +241,7 @@ def main(argv=None):
             result = omission_lookup.lookup(root, renditions=selection.config.get("renditions", []), path=args.path,
                                       receipt=args.receipt, system=args.system, expose=args.expose)
             selection.recheck()
-            sys.stdout.write(render_result(result))
+            sys.stdout.write(render_result(selection.stamp(result)))
             return 0
         if args.command == "catalog":
             fingerprint = engine_fingerprint()
@@ -246,7 +257,7 @@ def main(argv=None):
                      "expected_state")}, **scope)
             if selection is not None:
                 selection.recheck()
-                scoped_state(result)
+                scoped_state(selection.stamp(result))
             if args.format == "compact" and not args.summary:
                 result = load_compaction().compact_catalog(result)
             output = render_result(result, compact=args.format == "compact" and not args.summary)

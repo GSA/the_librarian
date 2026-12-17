@@ -61,22 +61,49 @@ def score(asked, card_question):
     return shared / union if shared >= MIN_SHARED and shared / union >= THRESHOLD else 0.0
 
 
+class _Read:
+    """A read-only connection to the published index and the snapshot ``state`` it was assessed as.
+
+    ``recheck`` refuses the result when the snapshot (published time, pending, stale) or a whole-index
+    input changed while it was assembled; ``stamp`` adds the pending and published-at fields."""
+
+    def __init__(self, root, manifest=None, db=None):
+        from tools.context_index import snapshot
+        self.snapshots = snapshot
+        self.root = root
+        self.manifest = policy.selection_path(root, manifest)
+        self.config, self.manifest_hash = load_manifest(self.manifest, root)
+        self.db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
+        self.connection = readonly(self.db)
+        try:
+            self.state = self._assess("Index is stale; run build before using answer cards. ")
+        except Exception:
+            self.connection.close()
+            raise
+
+    def _assess(self, prefix):
+        state = self.snapshots.assess(self.connection, self.root, self.manifest, self.db, self.config,
+                                      self.manifest_hash)
+        if state.reasons:
+            fail(prefix + "; ".join(state.reasons))
+        return state
+
+    def recheck(self):
+        after = self._assess("Index became stale during read; run build. ")
+        if (after.stale, after.pending, after.published_at) != (
+                self.state.stale, self.state.pending, self.state.published_at):
+            fail("Index became stale during read; run build. The published snapshot changed")
+
+    def stamp(self, result):
+        return self.snapshots.stamp_stale(self.state.stamp(result), self.state)
+
+    def close(self):
+        self.connection.close()
+
+
 def _fresh(root, manifest=None, db=None):
-    """A read-only connection to the published index, refusing a stale one."""
-    manifest = policy.selection_path(root, manifest)
-    config, manifest_hash = load_manifest(manifest, root)
-    db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
-    connection = readonly(db)
-    from tools.context_index import snapshot
-    try:
-        state = snapshot.assess(connection, root, manifest, db, config, manifest_hash)
-    except Exception:
-        connection.close()
-        raise
-    if state.reasons:
-        connection.close()
-        fail("Index is stale; run build before using answer cards. " + "; ".join(state.reasons))
-    return connection
+    """A read-only connection to the published index, refusing a whole-index-stale one."""
+    return _Read(root, manifest, db).connection
 
 
 def locate(root, claims):
@@ -163,9 +190,11 @@ def match(root, question, limit=MAX_LIMIT, manifest=None, db=None):
     except store.contract.ReviewError as error:
         fail(f"Answer-card store failed validation; no result returned: {error}")
     result = {"command": "match-cards", "notice": NOTICE, "matches": [], "stale": []}
-    with closing(_fresh(root, manifest, db)) as connection:  # refused for every question, like search and get
+    read = _Read(root, manifest, db)  # refused for every question, like search and get
+    with closing(read.connection) as connection:
         if snapshot is None:
-            return envelope(root=root, status="no_match", store="absent", **result)
+            read.recheck()
+            return read.stamp(envelope(root=root, status="no_match", store="absent", **result))
         ranked = sorted(((score(asked, terms(card["question"])), snapshot.sequence[card["card_id"]], card)
                          for card in snapshot.cards if snapshot.status(card["card_id"]) == "approved"),
                         key=lambda item: (-item[0], -item[1]))
@@ -181,5 +210,6 @@ def match(root, question, limit=MAX_LIMIT, manifest=None, db=None):
                 else:
                     result["matches"].append({**_matched(snapshot, card), "score": round(value, 3),
                                               "status": "matched"})
-    return envelope(root=root, status="matched" if result["matches"] else "no_match", store="present",
-                    state_token=snapshot.state["state_token"], **result)
+        read.recheck()
+    return read.stamp(envelope(root=root, status="matched" if result["matches"] else "no_match",
+                               store="present", state_token=snapshot.state["state_token"], **result))
