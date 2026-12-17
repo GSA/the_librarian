@@ -51,6 +51,11 @@ def _entries(config):
 
 def assess(connection, root, manifest, db, config, manifest_hash, *, reuse=True):
     """The ``State`` a reader serves for the index ``connection`` reads against the live manifest."""
+    recorded = dict(connection.execute("SELECT key,value FROM metadata")).get("manifest_hash")
+    if recorded is not None and recorded != manifest_hash:
+        # The manifest moved since publication: classify directly, never pinning the live selection
+        # (pending entries have no pins to read), and read the stores once under the remembered pass.
+        return install(connection, _classify(connection, root, manifest, db, config, manifest_hash, reuse))
     try:
         reasons = index.freshness(connection, root, manifest, db, config, manifest_hash, reuse=reuse)
     except index.IndexError_ as error:

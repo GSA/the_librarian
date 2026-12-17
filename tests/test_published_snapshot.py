@@ -3,11 +3,13 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import time
 import unittest
 import unittest.mock
 
 from tools.context_index import context_index as index
 from tools.catalog import catalog_store as catalog
+from tools.context_index import proof_cache
 from tools.review_events import event_store as events
 from tests.support import WorkspaceCase
 from tests import test_workspace
@@ -148,6 +150,10 @@ class RenditionSnapshot(WorkspaceCase):
 
     def setUp(self):
         super().setUp()
+        # Stores changed within two seconds are never remembered (git's racily-clean rule): age the clock.
+        clock = unittest.mock.patch.object(proof_cache, "_now_ns", lambda: time.time_ns() + 3 * 10 ** 9)
+        clock.start()
+        self.addCleanup(clock.stop)
         events.initialize(self.root)  # before the build: the store's identity is part of the index
         self.prepared = self.selected_text()
         self.path = self.prepared["rendition"]
@@ -277,6 +283,30 @@ class RenditionSnapshot(WorkspaceCase):
                        expected_state=catalog.status(self.root)["state_token"], reason="Contradiction")
         self.assertEqual(json.loads(self.cli("get", self.path)[1])["reason"], "registration-changed")
         self.assertNotIn("status", json.loads(self.cli("get", "documents/AGENTS.md")[1]))
+
+    def count_store_opens(self):
+        from tools.catalog import pins
+        return unittest.mock.patch.object(pins, "snapshot", wraps=pins.snapshot)
+
+    def test_a_current_snapshot_read_opens_no_catalog_snapshot_beyond_the_freshness_proof(self):
+        self.cli("search", "first")  # warms the freshness proof
+        with self.count_store_opens() as opened:
+            self.cli("search", "first")
+            self.cli("get", self.path)
+        self.assertEqual(opened.call_count, 0, "a proof-cache hit must not scan the catalog again")
+
+    def test_repeated_reads_under_pin_drift_open_the_stores_once_not_per_item(self):
+        for number in range(2, 6):  # pending additions drift the live manifest, not the published pins
+            self.select_edition(f"D{number}")
+        self.cli("search", "first")
+        with self.count_store_opens() as opened:
+            for _ in range(4):
+                self.cli("search", "first")
+        self.assertEqual(opened.call_count, 0, "the classification is remembered while nothing changed")
+        self.select_edition("D9")
+        with self.count_store_opens() as opened:
+            self.cli("search", "first")
+        self.assertLessEqual(opened.call_count, 3, "one pass per store, never one per document")
 
     def test_an_unchanged_rendition_stays_current_after_unrelated_catalog_writes(self):
         catalog.submit(self.root, [{"id": "S9", "kind": "source",
