@@ -19,7 +19,6 @@ from datetime import date
 import hashlib
 from pathlib import Path
 import re
-import sqlite3
 import sys
 
 from tools.review_events import event_store as store, review_events as contract, sqlite_store
