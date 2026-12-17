@@ -40,7 +40,7 @@ class MapCase(WorkspaceCase):
         super().setUp()
         ledger.initialize(self.root)
         catalog.initialize(self.root)
-        self.local = registry.document_store(self.root, "local")
+        self.local = registry.document_store("local", root=self.root)
         self.bank = FakeDocBank("A")
         self.outside = self.root / "outside-inbox"
         self.outside.mkdir()
@@ -395,6 +395,22 @@ class FailClosedTests(MapCase):
                     self.assertEqual(raised.exception.mismatch["problem"], "missing")
                 [item] = [i for i in integrity.audit(self.root, stores=[self.bank])["items"] if i.get("backend")]
                 self.assertEqual((item["problem"], item["record"]), ("missing", ids["artifact_id"]))
+
+    def test_a_rendition_of_a_deleted_or_unresolved_original_is_refused_without_changing_the_map(self):
+        for presence in ("reported-deleted", "unresolved"):
+            with self.subTest(presence=presence):
+                self.setUp()
+                self.put("sub-1", ONE)
+                self.select("D1")
+                child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
+                             if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+                raw = (self.root / child["data"]["path"]).read_bytes()
+                self.edit("A-upload-sub-1-original", presence=presence)
+                before = self.rows()
+                with self.assertRaises(DocumentStoreFailure) as raised:
+                    self.bind(self.bank, child["id"], raw)
+                self.assertEqual(raised.exception.code, BINDING_REFUSED)
+                self.assertEqual(self.rows(), before)
 
     def test_an_unhashed_pathless_original_fails_closed_with_a_named_audit_entry_that_flags_its_document(self):
         self.put("sub-1", ONE)

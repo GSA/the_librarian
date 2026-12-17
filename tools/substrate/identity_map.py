@@ -63,7 +63,8 @@ def _pin(connection, artifact_id):
         return pin
     parent = _record(connection, data["parent_id"]) if data["parent_id"] else None
     if parent is None or parent["kind"] != "artifact" or parent["data"]["role"] != ORIGINAL \
-            or parent["data"]["sha256"] is None or parent["data"]["receipt_id"] != receipt["id"]:
+            or parent["data"]["sha256"] is None or parent["data"]["presence"] != "present" \
+            or parent["data"]["receipt_id"] != receipt["id"]:
         raise DocumentStoreFailure(BINDING_REFUSED, "Rendition has no original of its receipt: " + artifact_id)
     return {**pin, "source_sha256": parent["data"]["sha256"], "rendition_path": data["path"],
             "rendition_sha256": data["sha256"]}
@@ -77,6 +78,13 @@ def _mismatch(pin, found, problem="backend-hash-differs"):
 def _same(row, wanted):
     return all(row[column] == wanted[column] for column in IDENTITY) and row["backend_document_id"] \
         == wanted["backend_document_id"] and row["backend_version_id"] == wanted["backend_version_id"]
+
+
+def pin_of(root, artifact_id):
+    """What the catalog pins for ``artifact_id`` (a present, hashed original or rendition): its receipt, path and
+    ``blob_sha256``, the hash a backend blob must have before it can be bound. Refuses what ``bind`` refuses."""
+    with pins.snapshot(root, write=False) as snapshot:
+        return _pin(snapshot.connection, artifact_id)
 
 
 def bind(root, store, artifact_id, version, *, upstream_key=None, collector_receipt_id=None):
@@ -126,7 +134,8 @@ def rebind(root, store, candidates, *, propagate=True):
     """Point existing bindings at a re-seeded backend's new handles; no Librarian identity changes.
 
     Each candidate is ``{backend_document_id, backend_version_id, backend_blob_sha256, source_sha256,
-    origin_key[, rendition_sha256]}``, what the backend now holds. It matches the one binding with that
+    origin_key[, rendition_sha256][, artifact_id]}``, what the backend now holds. An ``artifact_id`` narrows the
+    match to that artifact: two receipts of one unchanged upstream item share every other key. It matches the one binding with that
     ``(source_sha256, origin_key, rendition_sha256)`` and its blob hash must equal the catalog's pin
     (``IntegrityMismatch`` otherwise). A candidate matching no binding or two is refused (all-or-nothing:
     nothing is written). Returns ``{rebound, unchanged, unmatched, unbound}``: the number of handles
@@ -141,8 +150,9 @@ def rebind(root, store, candidates, *, propagate=True):
                 raise DocumentStoreFailure(BINDING_REFUSED, "Candidate lacks " + ", ".join(CANDIDATE))
             rows = connection.execute(
                 "SELECT rowid,* FROM substrate_identity_map WHERE backend_kind=? AND source_sha256=? "
-                "AND origin_key=? AND rendition_sha256 IS ?",
-                (kind, candidate["source_sha256"], candidate["origin_key"], candidate.get("rendition_sha256"))
+                "AND origin_key=? AND rendition_sha256 IS ? AND (? IS NULL OR artifact_id=?)",
+                (kind, candidate["source_sha256"], candidate["origin_key"], candidate.get("rendition_sha256"),
+                 candidate.get("artifact_id"), candidate.get("artifact_id"))
             ).fetchall()
             if not rows:
                 unmatched.append({key: candidate[key] for key in ("source_sha256", "origin_key")}

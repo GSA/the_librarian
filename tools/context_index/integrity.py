@@ -208,7 +208,7 @@ def run_audit(args):
     """``audit``, and with ``--record`` the result recorded for the index it was started against."""
     from tools import policy
     from tools.substrate import registry  # lazy: the local backend imports this module
-    store = registry.document_store(Path(args.root))
+    store = registry.document_store(root=Path(args.root))
     if not args.record:
         return store.audit_integrity(workers=args.workers, limit=args.limit)
     root = no_symlinks(Path(args.root))
