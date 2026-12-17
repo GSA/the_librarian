@@ -17,9 +17,11 @@ and `docling_worker.py`.
 ## Retired requests are refused, not skipped
 
 `tools/intake/contracts.py` rejects a request holding a retired operation with the code
-`retired_operation`. A ledger is verified as a whole (`audit`, `progress`, `run`), so one such saved
-request makes those commands fail with `retired_operation` until it is dealt with. History is never
-rewritten: this change does not edit a ledger or delete a request.
+`retired_operation`. `audit` and `progress` decode every saved request, finished or corrected ones
+included, so one such request makes them fail with `retired_operation`; `run` and `inspect` refuse
+only the request they select. Finishing or correcting the work does not remove the saved bytes, so
+it does not clear that failure. History is never rewritten: this change does not edit a ledger or
+delete a request.
 
 ## Pre-upgrade check for an installation
 
@@ -34,11 +36,11 @@ sqlite3 -readonly .local/intake/intake.sqlite3 \
 ```
 
 - No rows: upgrade.
-- Rows only with `succeeded` status: the work is finished, but the saved request still fails
-  verification after the upgrade. Keep the old release for that ledger, or archive the ledger with
-  the operator's usual backup before the upgrade and start a fresh one.
-- Rows with open statuses (`staged`, `running`, `retryable`, `blocked`): finish them on the old
-  release first, or re-stage the receipt with `extract-prepare` and `extract-register`
-  (`--format pdf` or `image`) as a correction on the new one.
+- Any rows, finished or open: the ledger fails `audit` and `progress` after the upgrade whatever
+  happens to those requests. Keep the old release for that ledger until its work is done, or back up
+  and archive the ledger with the operator's usual backup and initialize a fresh one on the new
+  release. Open work is re-staged there with `extract-prepare` and `extract-register`
+  (`--format pdf` or `image`) as a new request; do not set `correction_of` to a request that the fresh
+  ledger does not hold.
 
 The owner's check of the local deployed ledger found no `docling-*` stage IDs on 2026-12-17.
