@@ -133,6 +133,16 @@ def _compile_additional_properties(rule, *_):
     return None
 
 
+def _compile_items(rule, defs, trail, format_checker):
+    item = _compile(rule, defs, trail, format_checker)
+    return lambda v: type(v) is not list or all(item(x) for x in v)
+
+
+def _compile_one_of(rule, defs, trail, format_checker):
+    branches = [_compile(sub, defs, trail, format_checker) for sub in rule]
+    return lambda v: sum(1 for branch in branches if branch(v)) == 1
+
+
 def _compile_unique_items(rule, *_):
     if rule is not True:
         raise _NotCompilable
@@ -159,10 +169,8 @@ _KEYWORD_COMPILERS = {
     "required": lambda rule, *_: (lambda v, names=tuple(rule): type(v) is not dict or all(n in v for n in names)),
     "properties": lambda *_args: None,
     "additionalProperties": _compile_additional_properties,
-    "items": lambda rule, defs, trail, fc: (
-        lambda item: lambda v: type(v) is not list or all(item(x) for x in v))(_compile(rule, defs, trail, fc)),
-    "oneOf": lambda rule, defs, trail, fc: (
-        lambda branches: lambda v: sum(1 for b in branches if b(v)) == 1)([_compile(sub, defs, trail, fc) for sub in rule]),
+    "items": _compile_items,
+    "oneOf": _compile_one_of,
     "minItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) >= n),
     "maxItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) <= n),
     "uniqueItems": _compile_unique_items,

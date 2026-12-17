@@ -3,6 +3,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import timedelta
 import errno
 import json
+from pathlib import Path
 import sqlite3
 import subprocess
 import xml.etree.ElementTree as ET
@@ -471,12 +472,12 @@ def _batch_extract_prepare(entries, outcomes, single):
 
 def _batch_catalog_submit(root, entries, outcomes, single):
     groups = {}
-    for position, (stage, _intent, _previous) in enumerate(entries):
+    for i, (stage, _intent, _previous) in enumerate(entries):
         args = stage["arguments"]
         if receipt_marker(args) is None:
-            single(position)
+            single(i)
         else:
-            groups.setdefault((args["actor"], args["reason"]), []).append(position)
+            groups.setdefault((args["actor"], args["reason"]), []).append(i)
     for (actor, reason), indexes in groups.items():
         members = [{"marker": receipt_marker(entries[i][0]["arguments"]),
                     "records": entries[i][0]["arguments"]["records"],
@@ -508,7 +509,7 @@ def _batch_catalog_submit(root, entries, outcomes, single):
 
 def _batch_extract_register(root, operation, entries, outcomes):
     items, owners = [], []
-    for position, (stage, intent, _previous) in enumerate(entries):
+    for i, (stage, intent, _previous) in enumerate(entries):
         args = stage["arguments"]
         try:
             # The same guard ``_execute`` makes before it registers: the source, extractor and catalog
@@ -516,11 +517,11 @@ def _batch_extract_register(root, operation, entries, outcomes):
             prepared = extractor_for(args["format_name"]).bundle(root, args["receipt"], args["format_name"])
             require(extract_intent(operation, root, prepared) == intent, "changed_extraction_identity")
         except Exception as error:  # noqa: BLE001 - this stage's failure, recorded on it alone
-            outcomes[position] = _failure_of(error)
+            outcomes[i] = _failure_of(error)
             continue
         items.append({"receipt": args["receipt"], "format_name": args["format_name"], "actor": args.get("actor"),
                       "expected_state": args.get("expected_state"), "prepared": prepared})
-        owners.append(position)
+        owners.append(i)
     registered = {}
     # Text-family, PDF, image and converted renditions register through their own lifecycle, one batch each.
     for module in (extract, pdf_image, pdf_pages, convert):
@@ -535,24 +536,24 @@ def _batch_extract_register(root, operation, entries, outcomes):
             # classified like the single path's, so its attempt is recorded and contention is retried.
             results = [error] * len(chosen)
         registered.update(zip((owner for owner, _ in chosen), results))
-    for position, result in registered.items():
-        _, intent, _ = entries[position]
+    for i, result in registered.items():
+        _, intent, _ = entries[i]
         if isinstance(result, (OSError, sqlite3.Error)):
-            outcomes[position] = result
+            outcomes[i] = result
             continue
         if isinstance(result, Exception):
-            outcomes[position] = _failure_of(result)
+            outcomes[i] = _failure_of(result)
             continue
         try:
             require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
                     "changed_extraction_identity")
         except IntakeError as error:
-            outcomes[position] = error
+            outcomes[i] = error
             continue
-        outcomes[position] = {"boundary": "extraction-register", "run_id": result["run_id"],
-                           "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
-                           "source_sha256": result["source_sha256"], "request_id": result["request_id"],
-                           "committed_revision": result["committed_revision"]}
+        outcomes[i] = {"boundary": "extraction-register", "run_id": result["run_id"],
+                       "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
+                       "source_sha256": result["source_sha256"], "request_id": result["request_id"],
+                       "committed_revision": result["committed_revision"]}
     return outcomes
 
 
