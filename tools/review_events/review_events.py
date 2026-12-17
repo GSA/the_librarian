@@ -160,9 +160,9 @@ _KEYWORD_COMPILERS = {
     "properties": lambda *_args: None,
     "additionalProperties": _compile_additional_properties,
     "items": lambda rule, defs, trail, fc: (
-        lambda v, item=_compile(rule, defs, trail, fc): type(v) is not list or all(item(x) for x in v)),
+        lambda item: lambda v: type(v) is not list or all(item(x) for x in v))(_compile(rule, defs, trail, fc)),
     "oneOf": lambda rule, defs, trail, fc: (
-        lambda v, branches=[_compile(sub, defs, trail, fc) for sub in rule]: sum(1 for b in branches if b(v)) == 1),
+        lambda branches: lambda v: sum(1 for b in branches if b(v)) == 1)([_compile(sub, defs, trail, fc) for sub in rule]),
     "minItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) >= n),
     "maxItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) <= n),
     "uniqueItems": _compile_unique_items,
