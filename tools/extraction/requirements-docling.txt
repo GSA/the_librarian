@@ -13,7 +13,7 @@
 #   .local/venv-lock/bin/python -m pip freeze --all --exclude pip | sort -f
 # (`--all` keeps setuptools, which torch requires at runtime.)
 # Replace the pins below with that output, keep this header, and rerun
-# `docling_extract inspect` against the provisioned assets.
+# `docling_adapter.inspect` (see `.github/scripts/provision-docling.sh`) against the provisioned assets.
 torch==2.14.1+cpu
 torchvision==0.29.1+cpu
 docling-slim[convert-core,format-pdf,models-local,feat-ocr-rapidocr-onnx,cli]==2.140.0

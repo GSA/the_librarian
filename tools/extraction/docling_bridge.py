@@ -7,7 +7,6 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
-import sys
 
 from tools import policy
 from tools.catalog import catalog_store as catalog
@@ -16,7 +15,6 @@ from tools.catalog import catalog_store as catalog
 # Docling (PDF/image) source cap; equals docling_worker.LIMITS["source_bytes"] (pinned by tests).
 # Larger than extract.MAX_SOURCE because conversion runs in the rlimited worker, not this process.
 MAX_SOURCE = 64 * 1024 * 1024
-LOADED_CODE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 POLICY_CODE_SHA256 = hashlib.sha256(Path(policy.__file__).read_bytes()).hexdigest()
 
 
@@ -53,24 +51,6 @@ def _policy_binding(root=None):
         "policy_sha256": policy_hash,
         "policy_code_sha256": POLICY_CODE_SHA256,
     }
-
-
-def binding(root=None):
-    """Fresh policy and installation-code binding; never use cached eligibility."""
-    _, result = _policy_binding(root)
-    here = Path(__file__)
-    adapter = here.with_name("docling_adapter.py")
-    coordinator = sys.modules.get(f"{__package__}.docling_adapter")
-    require(coordinator is not None, "Adapter must be loaded before installation binding")
-    require(digest(here.read_bytes()) == LOADED_CODE_SHA256,
-            "Loaded bridge code changed; start a fresh process")
-    require(digest(adapter.read_bytes()) == coordinator.LOADED_CODE_SHA256,
-            "Loaded adapter code changed; start a fresh process")
-    result.update({
-        "bridge_sha256": LOADED_CODE_SHA256,
-        "adapter_sha256": coordinator.LOADED_CODE_SHA256,
-    })
-    return result
 
 
 def _open_pinned(path):

@@ -137,7 +137,7 @@ in [context/intake.md](context/intake.md).
 
 For a folder containing `.librarian-drop` and `<name>.submission.json` sidecars,
 run `drop-scan --drop DIR` to preview and `drop-submit --drop DIR` to register.
-After extracting (`tools.extraction.extract` or `tools.extraction.docling_extract`),
+After extracting (`tools.extraction.extract`),
 recording reviews (`tools.review_events.event_store`), and adding entries to
 `config/selection.local.json`, refresh the index:
 
@@ -278,7 +278,6 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.catalog.catalog_store` | Catalog store: `init`, `status`, `audit`, `submit`, `query`, `export`, `backup`, `verify-backup`, `restore`, `migrate-indexes` |
 | `python -m tools.catalog.inventory` | List unregistered/registered files under a configured root (metadata only) |
 | `python -m tools.extraction.extract` | Text, Gemini transcript, MHTML, and ODT extraction (`prepare`, `verify`, `register`) |
-| `python -m tools.extraction.docling_extract` | Optional PDF and image extraction (`inspect`, `prepare`, `verify`, `register`) |
 | `python -m tools.format_coverage` | Fixture-qualified format-coverage matrix (`report`, `status`, `docs --check`); see [docs/format-coverage.md](docs/format-coverage.md) |
 | `python -m tools.extraction.provision_libreoffice` / `python -m tools.extraction.office_runtime` | Provision (`install`, `install-system`, `verify`) and inspect (`status`) the sandboxed LibreOffice runtime |
 | `python -m tools.review_events.event_store` / `python -m tools.review_events.event_reader` | Append, audit, query, export, and back up review events |

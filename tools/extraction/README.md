@@ -27,10 +27,9 @@ Empty and BOM-only renditions have no records and are refused for selection.
 
 ## Optional Docling ingestion
 
-Docling ingestion is an explicit local `prepare` / `verify` / `register`
-lifecycle. It produces a deferred machine OCR/layout rendition. It does not
-review a source, index the rendition, select it for retrieval, advance intake,
-or authorize publication.
+Docling conversion runs offline in an isolated worker and produces a deferred
+machine OCR/layout rendition. It does not review a source, index the rendition,
+select it for retrieval, or authorize publication.
 
 ## Dedicated environment
 
@@ -171,19 +170,16 @@ PY=.venv/bin/python
 DOCLING_PY=$PWD/tools/extraction/.local/venv-docling/bin/python
 MODELS=$PWD/tools/extraction/.local/models
 
-$PY -m tools.extraction.docling_extract inspect \
-  --artifacts-path "$MODELS" --python "$DOCLING_PY"
-$PY -m tools.extraction.docling_extract prepare D1 --format pdf \
-  --artifacts-path "$MODELS" --python "$DOCLING_PY"
-$PY -m tools.extraction.docling_extract verify D1 --format pdf \
-  --artifacts-path "$MODELS" --python "$DOCLING_PY"
-$PY -m tools.extraction.docling_extract register D1 --format pdf \
-  --artifacts-path "$MODELS" --python "$DOCLING_PY" \
-  --actor operator --expected-state CATALOG_STATE_TOKEN
+$PY -m tools.extraction.pdf_image status        # cheap: interpreter and pinned asset sizes
+$PY -c 'import sys; from pathlib import Path; from tools.extraction import docling_adapter as a; a.inspect(Path(sys.argv[1]), Path(sys.argv[2]))' \
+  "$MODELS" "$DOCLING_PY"                       # full check: every asset hash and dependency pin
 ```
 
-Use `--format image` only for `.png`, `.jpg` or `.jpeg`. PDF and those image
-formats are the complete supported set. There is no member-selection option.
+PDF and `.png`, `.jpg`, `.jpeg` files are registered through the `extract`
+lifecycle and cohort intake (below), which call the worker through
+`docling_adapter.convert`. The standalone `docling_extract` command and the
+`docling-prepare`, `docling-verify` and `docling-register` intake stages were
+retired; see [legacy Docling retirement](../../docs/design/legacy-docling-retirement.md).
 The registered original must remain present, eligible under current source
 policy, hash-consistent, and within its inherited audience and handling rules.
 

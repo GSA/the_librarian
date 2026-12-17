@@ -29,9 +29,7 @@ FUNNEL = ("staged", "received", "extracting", "extracted", "pending-review", "re
 STATUSES = ("staged", "running", "retryable", "blocked", "dead-letter", "succeeded",
             "return-pending")
 KINDS = ("receipt", "extraction", "review", "publication", "return")
-DONE = {"catalog-submit": "received", "docling-prepare": "extracting",
-        "docling-verify": "extracting", "docling-register": "extracted",
-        "review-append": "reviewed", "standing-review": "qualified",
+DONE = {"catalog-submit": "received", "review-append": "reviewed", "standing-review": "qualified",
         "standing-select": "selected", "index-build": "published",
         "standing-publish": "published"}
 ACTIVE = {"receipt": "staged", "extraction": "extracting", "review": "pending-review"}

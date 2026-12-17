@@ -79,7 +79,7 @@ the stores refuse a mismatched contract themselves.
 
 ### Docling integration - October 20-26
 
-**Delivered.** The optional offline PDF/PNG/JPEG Docling extraction lifecycle (`tools/extraction/docling_extract.py`, `docling_adapter.py`, `docling_bridge.py`, `docling_worker.py`, and `tools/extraction/README.md`):
+**Delivered.** The optional offline PDF/PNG/JPEG Docling extraction lifecycle (`docling_adapter.py`, `docling_bridge.py`, `docling_worker.py`, and `tools/extraction/README.md`):
 - Prepare twice with independent offline conversions, verify identical rendition bytes, and register deferred renditions in the catalog with idempotent retry.
 - Clean-copy tests (`tests/test_packaging.py`, `tests/test_workspace.py`, `tests/test_docling.py`, `tests/test_docling_worker.py`) verify packaging, policy isolation, and store-identity boundaries.
 - Qualified retrieval can explicitly select exact-rendition, substantively reviewed Docling text and table records, with retained-byte, JSON-pointer, and page provenance. Unsupported content collections fail closed.

@@ -7,8 +7,6 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
-import io
 import os
 import shutil
 from unittest.mock import patch
@@ -17,10 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 from tools.catalog import catalog_store as catalog
 from tools.extraction import docling_adapter as adapter
 from tools.extraction import docling_bridge as bridge
-from tools.extraction import docling_extract
 
 
-class DoclingLifecycle(unittest.TestCase):
+class DoclingBridgeSource(unittest.TestCase):
+    """Source-policy and pinned-read contracts of the bridge that the active extractors share."""
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -46,265 +45,10 @@ class DoclingLifecycle(unittest.TestCase):
         self.input = catalog.submit(self.root, records, actor="test-runner",
                                     request_id="register-input", expected_state=state["state_token"],
                                     reason="Synthetic Docling lifecycle test")
-        self.selection = self.root / "config/selection.json"
-        self.selection.parent.mkdir()
-        self.selection.write_text('{"sentinel":"unchanged"}\n')
-        self.selection_before = self.selection.read_bytes()
-        self.review_home = self.root / ".local/review-events"
-        self.review_before = list(self.review_home.rglob("*")) if self.review_home.exists() else []
-        self.report = {
-            "conversion": {"schema": "docling-rendition-v1", "format": "pdf",
-                           "document": {"texts": [], "tables": []}, "pages": [],
-                           "confidence": {}, "warnings": [], "omissions": []},
-            "runtime": {"docling": "test"},
-            "profile": {"version": 2, "limits": {}},
-            "assets": {"schema": "docling-assets-v1", "files": [], "sha256": "a" * 64},
-        }
-        worker_sha = hashlib.sha256(adapter.WORKER.read_bytes()).hexdigest()
-        self.patch = patch.object(
-            adapter, "_convert_with_identity",
-            side_effect=lambda *args: (deepcopy(self.report), worker_sha))
-        self.convert = self.patch.start()
-        self.addCleanup(self.patch.stop)
 
-    def tearDown(self):
-        self.assertEqual(self.selection.read_bytes(), self.selection_before)
-        observed = list(self.review_home.rglob("*")) if self.review_home.exists() else []
-        self.assertEqual(observed, self.review_before)
-
-    def call(self, command, **kwargs):
-        result = adapter.run(self.root, command, "D1", "pdf", Path("/unused/models"),
-                             Path("/unused/python"), **kwargs)
-        self.assertEqual(self.selection.read_bytes(), self.selection_before)
-        observed = list(self.review_home.rglob("*")) if self.review_home.exists() else []
-        self.assertEqual(observed, self.review_before)
-        return result
-
-    def test_prepare_verify_register_and_retry_each_repeat_conversion(self):
-        prepared = self.call("prepare")
-        self.assertTrue(prepared["created"])
-        verified = self.call("verify")
-        self.assertFalse(verified["created"])
-        state = catalog.status(self.root)["state_token"]
-        registered = self.call("register", actor="operator", expected_state=state)
-        retry = self.call("register", actor="operator", expected_state=state)
-        self.assertTrue(registered["registered"])
-        self.assertTrue(retry["catalog"]["idempotent"])
-        self.assertEqual(self.convert.call_count, 4)
-        result = catalog.read_records(self.root, receipt="D1", limit=20)
-        child = next(r for r in result["records"] if r["id"].startswith("A-docling-"))
-        relation = next(r for r in result["records"] if r["id"].startswith("R-docling-"))
-        parent = next(r for r in result["records"] if r["id"] == "A-input")
-        self.assertEqual(child["data"]["coverage"], "deferred")
-        self.assertEqual(parent["data"]["coverage"], "pending-extraction")
-        self.assertEqual(relation["data"]["relation"], "rendition-of")
-        self.assertIn("not visual equivalence", relation["data"]["scope"])
-
-    def test_expected_identity_mismatch_refuses_before_publication(self):
-        prepared = self.call("prepare")
-        identity = adapter.bridge.catalog.decode(
-            (self.root / prepared["rendition"]).read_text())
-        pinned = {"run_id": identity["run_id"], "source": identity["source"],
-                  "extractor": identity["extractor"]}
-        self.call("verify", expected_identity=pinned)
-        with self.assertRaisesRegex(adapter.AdapterError, "Expected identity must name"):
-            self.call("verify", expected_identity={"run_id": pinned["run_id"]})
-        with patch.object(adapter, "_publish") as publish:
-            with self.assertRaisesRegex(adapter.AdapterError, "differs from the expected identity"):
-                self.call("prepare", expected_identity={**pinned, "run_id": "0" * 64})
-            publish.assert_not_called()
-
-    def test_catalog_mutation_during_conversion_refuses_before_publication(self):
-        def mutate(*args):
-            record = {"id": "S2", "kind": "source",
-                      "data": {"category": "artifact", "provenance": []}}
-            catalog.submit(self.root, [record], actor="test-runner", request_id="mutation",
-                           expected_state=catalog.status(self.root)["state_token"],
-                           reason="Unrelated concurrent catalog mutation")
-            return deepcopy(self.report), hashlib.sha256(adapter.WORKER.read_bytes()).hexdigest()
-        self.convert.side_effect = mutate
-        with patch.object(adapter, "_publish") as publish:
-            with self.assertRaisesRegex(adapter.AdapterError, "Catalog changed"):
-                self.call("prepare")
-            publish.assert_not_called()
-        self.assertEqual(list((self.root / adapter.HOME).rglob("extraction.json")), [])
-
-    def test_postpublication_mutation_rolls_back_only_new_rendition(self):
-        publish = adapter._publish
-        def mutate(path, raw):
-            created = publish(path, raw)
-            self.path.write_bytes(self.raw + b"changed")
-            return created
-        with patch.object(adapter, "_publish", side_effect=mutate):
-            with self.assertRaisesRegex(bridge.BridgeError, "Source differs"):
-                self.call("prepare")
-        self.assertEqual(list((self.root / adapter.HOME).rglob("extraction.json")), [])
-        self.path.write_bytes(self.raw)
-        prepared = self.call("prepare")
-        with patch.object(adapter, "_publish", side_effect=mutate):
-            with self.assertRaisesRegex(bridge.BridgeError, "Source differs"):
-                self.call("prepare")
-        self.assertTrue((self.root / prepared["rendition"]).exists())
-
-    def test_catalog_writer_is_locked_during_publication(self):
-        publish = adapter._publish
-        def competing_writer(path, raw):
-            with self.assertRaisesRegex(catalog.CatalogError, "writer is active"):
-                with catalog.writer_lock(catalog.locations(self.root)[0]):
-                    self.fail("catalog publication lock was not held")
-            return publish(path, raw)
-        with patch.object(adapter, "_publish", side_effect=competing_writer):
-            self.call("prepare")
-
-    def test_loaded_coordinator_code_mismatch_refuses_before_conversion(self):
-        for module, field in ((adapter, "LOADED_CODE_SHA256"),
-                              (bridge, "LOADED_CODE_SHA256"),
-                              (bridge, "POLICY_CODE_SHA256")):
-            with self.subTest(module=module.__name__, field=field), \
-                 patch.object(module, field, "0" * 64):
-                with self.assertRaisesRegex(bridge.BridgeError, "fresh process"):
-                    self.call("prepare")
-        self.convert.assert_not_called()
-        self.assertFalse((self.root / adapter.HOME).exists())
-
-    def test_worker_mutation_refuses_before_publication(self):
-        with patch.object(adapter, "_require_worker",
-                          side_effect=adapter.AdapterError("worker changed", "mutation")):
-            with self.assertRaisesRegex(adapter.AdapterError, "worker changed"):
-                self.call("prepare")
-        extraction_home = self.root / adapter.HOME / "D1"
-        self.assertFalse(extraction_home.exists())
-        self.assertEqual(catalog.status(self.root), self.input["state"])
-
-    def test_changed_profile_or_assets_cannot_match_prepared_identity(self):
-        first = self.call("prepare")
-        self.report["profile"] = {"version": 3, "limits": {}}
-        with self.assertRaisesRegex(adapter.AdapterError, "Prepared rendition missing"):
-            self.call("verify")
-        self.report["profile"] = {"version": 2, "limits": {}}
-        self.report["assets"]["sha256"] = "b" * 64
-        with self.assertRaisesRegex(adapter.AdapterError, "Prepared rendition missing"):
-            self.call("verify")
-        self.assertTrue((self.root / first["rendition"]).exists())
-
-    def test_tampered_prepared_output_refuses(self):
-        result = self.call("prepare")
-        path = self.root / result["rendition"]
-        path.write_bytes(b"tampered")
-        with self.assertRaisesRegex((adapter.AdapterError, catalog.CatalogError), "differs"):
-            self.call("verify")
-
-    def test_source_mutation_and_stale_state_refuse_registration(self):
-        self.call("prepare")
-        self.path.write_bytes(self.raw + b"changed")
-        with self.assertRaisesRegex((bridge.BridgeError, catalog.CatalogError), "Source differs"):
-            self.call("register", actor="operator", expected_state="stale")
-        self.path.write_bytes(self.raw)
-        with self.assertRaisesRegex(catalog.CatalogError, "Stale expected state"):
-            self.call("register", actor="operator", expected_state="stale")
-        records = catalog.read_records(self.root, limit=20)["records"]
-        self.assertFalse(any(r["id"].startswith(("A-docling-", "R-docling-")) for r in records))
-
-    def test_saved_request_rejects_actor_change(self):
-        self.call("prepare")
-        state = catalog.status(self.root)["state_token"]
-        self.call("register", actor="operator", expected_state=state)
-        with self.assertRaisesRegex(adapter.AdapterError, "actor"):
-            self.call("register", actor="different", expected_state=state)
-
-    def test_committed_retry_preserves_newer_parent_metadata(self):
-        self.call("prepare")
-        state = catalog.status(self.root)["state_token"]
-        first = self.call("register", actor="operator", expected_state=state)
-        parent = next(r for r in catalog.read_records(self.root, receipt="D1", limit=20)["records"]
-                      if r["id"] == "A-input")
-        parent["data"]["reason"] = "Newer authorized parent metadata."
-        newer = catalog.submit(self.root, [parent], actor="maintainer", request_id="newer-parent",
-                               expected_state=first["catalog"]["state"]["state_token"],
-                               reason="Newer metadata test")
-        retry = self.call("register", actor="operator",
-                          expected_state=newer["state"]["state_token"])
-        self.assertTrue(retry["catalog"]["idempotent"])
-        current = next(r for r in catalog.read_records(self.root, receipt="D1", limit=20)["records"]
-                       if r["id"] == "A-input")
-        self.assertEqual(current["data"]["reason"], "Newer authorized parent metadata.")
-
-    def test_source_or_policy_changed_during_backup_aborts_registration(self):
-        self.call("prepare")
-        state = catalog.status(self.root)["state_token"]
-        snapshot = catalog._daily_snapshot
-        binding = bridge.binding()
-        for target in ("source", "policy"):
-            with self.subTest(target=target):
-                mutated = [False]
-                def mutate(*args, mutated=mutated, target=target):
-                    result = snapshot(*args)
-                    mutated[0] = True
-                    if target == "source":
-                        self.path.write_bytes(self.raw + b"changed")
-                    return result
-                def current_binding(*_args, mutated=mutated, target=target, **_kwargs):
-                    return {**binding, "policy_sha256": "changed"} if mutated[0] and target == "policy" else binding
-                with patch.object(catalog, "_daily_snapshot", side_effect=mutate), \
-                     patch.object(bridge, "binding", side_effect=current_binding):
-                    with self.assertRaisesRegex(catalog.CatalogError, "changed before catalog commit"):
-                        self.call("register", actor="operator", expected_state=state)
-                self.path.write_bytes(self.raw)
-                self.assertEqual(catalog.status(self.root)["state_token"], state)
-
-    def test_rendition_changed_during_catalog_backup_aborts_registration(self):
-        prepared = self.call("prepare")
-        path = self.root / prepared["rendition"]
-        state = catalog.status(self.root)["state_token"]
-        snapshot = catalog._daily_snapshot
-        def mutate(*args):
-            result = snapshot(*args)
-            path.write_bytes(b"tampered during backup")
-            return result
-        with patch.object(catalog, "_daily_snapshot", side_effect=mutate):
-            with self.assertRaisesRegex(catalog.CatalogError, "rendition changed"):
-                self.call("register", actor="operator", expected_state=state)
-        self.assertEqual(catalog.status(self.root)["state_token"], state)
-        records = catalog.read_records(self.root, limit=20)["records"]
-        self.assertFalse(any(r["id"].startswith(("A-docling-", "R-docling-")) for r in records))
-
-    def test_postcommit_failure_reports_committed_and_recovers(self):
-        self.call("prepare")
-        state = catalog.status(self.root)["state_token"]
-        real_publish = adapter._publish
-
-        def fail_completion(path, raw):
-            if path.name == "completion.json":
-                raise OSError("simulated durable completion failure")
-            return real_publish(path, raw)
-
-        with patch.object(adapter, "_publish", side_effect=fail_completion):
-            with self.assertRaisesRegex(adapter.AdapterError, "committed.*retry"):
-                self.call("register", actor="operator", expected_state=state)
-        retry = self.call("register", actor="operator", expected_state=state)
-        self.assertTrue(retry["catalog"]["idempotent"])
-
-    def test_uncommitted_metadata_drift_requires_reconciliation(self):
-        prepared = self.call("prepare")
-        registration = self.root / Path(prepared["rendition"]).parent / "registration.json"
-        registration.write_bytes(adapter.canonical_bytes({
-            "actor": "operator", "request_id": "docling-D1-" + prepared["run_id"],
-            "reason": "Explicit Docling rendition registration; no review or indexing.",
-            "records": [],
-        }))
-        registration.chmod(0o600)
-        state = catalog.status(self.root)["state_token"]
-        with self.assertRaisesRegex((adapter.AdapterError, catalog.CatalogError),
-                                    "drift|reconcile|records"):
-            self.call("register", actor="operator", expected_state=state)
-
-    def test_extension_format_and_member_option_refuse(self):
+    def test_extension_and_format_disagreement_refuses(self):
         with self.assertRaisesRegex(bridge.BridgeError, "format disagrees"):
             bridge.source(self.root, "D1", "image")
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            docling_extract.parser().parse_args([
-                "prepare", "D1", "--format", "pdf", "--artifacts-path", "models",
-                "--python", "python", "--artifact", "member"])
 
     def test_excluded_policy_refuses_before_source_read(self):
         tightened = deepcopy(bridge.policy.for_root(self.root)[0])
@@ -361,12 +105,6 @@ class DoclingLifecycle(unittest.TestCase):
             with self.assertRaisesRegex(bridge.BridgeError, "path changed"):
                 bridge._read_source(self.path)
 
-    def test_importing_cli_does_not_import_optional_inference_modules(self):
-        source = (ROOT / "tools/extraction/docling_extract.py").read_text()
-        self.assertNotIn("import docling\n", source)
-        self.assertNotIn("import torch", source)
-        self.assertNotIn("import onnxruntime", source)
-
 
 class AdapterProcess(unittest.TestCase):
     def setUp(self):
@@ -393,7 +131,6 @@ class AdapterProcess(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.source_before)
         self.assertEqual(self.selection.read_bytes(), self.selection_before)
         self.assertEqual(self.catalog_path.read_bytes(), self.catalog_before)
-        self.assertFalse((self.root / adapter.HOME).exists())
         observed = {p.relative_to(self.review).as_posix(): p.read_bytes()
                     for p in self.review.rglob("*") if p.is_file()}
         self.assertEqual(observed, self.review_before)
@@ -718,23 +455,6 @@ class AdapterProcess(unittest.TestCase):
                   "runtime": {}, "assets": {}}
         with patch.object(adapter, "_operation", return_value=(report, "a" * 64)):
             self.assertEqual(adapter.inspect(ROOT, Path(sys.executable)), report)
-
-    def test_saved_registration_malformed_envelopes_refuse_actionably(self):
-        for saved in ({"extra": True}, None):
-            with self.subTest(saved=saved):
-                case = DoclingLifecycle("test_saved_request_rejects_actor_change")
-                case.setUp()
-                try:
-                    prepared = case.call("prepare")
-                    path = case.root / Path(prepared["rendition"]).parent / "registration.json"
-                    path.write_bytes(adapter.canonical_bytes(saved))
-                    path.chmod(0o600)
-                    state = catalog.status(case.root)["state_token"]
-                    with case.assertRaisesRegex(adapter.AdapterError, "shape"):
-                        case.call("register", actor="operator", expected_state=state)
-                finally:
-                    case.tearDown()
-                    case.doCleanups()
 
     def test_invalid_success_exit_combination_refuses(self):
         with patch.object(adapter, "_validate_executable", return_value=Path(sys.executable)), \

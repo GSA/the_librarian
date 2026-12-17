@@ -59,7 +59,7 @@ CMD ["intake"]
 FROM ${PYTHON_IMAGE} AS docling-runtime
 # Same path as in the final image: a venv records absolute paths.
 COPY --from=toolkit /opt/librarian /opt/librarian
-# The script's last step (`docling_extract inspect`) needs unprivileged user namespaces, which a build does not have:
+# The script's last step (`docling_adapter.inspect`) needs unprivileged user namespaces, which a build does not have:
 # it is dropped here and the same check runs when the worker starts (`python -m tools.extraction.pdf_image status`).
 COPY .github/scripts/provision-docling.sh /tmp/provision-docling.sh
 RUN sed -e '/^# Fails (non-zero)/,$d' /tmp/provision-docling.sh > /usr/local/bin/provision-docling.sh \
