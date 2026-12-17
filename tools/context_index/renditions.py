@@ -241,30 +241,62 @@ def pinned_pins(root, config, engine, paths):
     chosen = {**config, "renditions": [i for i in config.get("renditions", []) if i["path"] in paths]}
     if not chosen["renditions"]:
         return {}
-    pieces, _, _ = _pinned(root, chosen, engine, None, supersession=False)
-    return {item["path"]: _pin(piece) for item, piece in zip(chosen["renditions"], pieces)}
+    pieces, _, _ = _pinned(root, chosen, engine, None, supersession=False, tolerant=True)
+    return {item["path"]: None if isinstance(piece, Exception) else _pin(piece)
+            for item, piece in zip(chosen["renditions"], pieces)}
 
 
-def newer_versions(root, config, engine, paths):
-    """The ``paths`` of selections whose original has a newer version in the catalog (a ``version-of``
-    edge into it): the document is superseded and must not be served as current."""
-    chosen = [item for item in config.get("renditions", []) if item["path"] in paths]
-    if not chosen:
+def selected_successors(root, published, live, engine, paths):
+    """The ``paths`` of published selections that a newer edition replaces in the live manifest.
+
+    A published original is replaced when a ``version-of`` chain leads to an original whose receipt the
+    live manifest selects but the published one does not (a pending replacement), within the same
+    audience and policy boundary as ``_superseded`` (not excluded, original still allowed). A newer
+    version the manifest does not select (unqualified, excluded, another audience) never hides it."""
+    wanted = [item for item in published.get("renditions", []) if item["path"] in paths]
+    published_receipts = {item["receipt_id"] for item in published.get("renditions", [])}
+    pending = {item["receipt_id"] for item in live.get("renditions", [])} - published_receipts
+    if not wanted or not pending:
         return set()
     from tools.catalog import pins
     found = set()
     with pins.snapshot(root) as snapshot:
-        for start in range(0, len(chosen), pins.CHUNK):
-            part = chosen[start:start + pins.CHUNK]
-            heads = {rid: json.loads(text) for rid, text in snapshot.texts(i["receipt_id"] for i in part).items()}
-            originals = {rid: head["data"]["artifact_id"] for rid, head in heads.items()}
-            newer = snapshot.version_children(originals.values())
-            found.update(item["path"] for item in part if newer.get(originals.get(item["receipt_id"])))
+        heads = {rid: json.loads(text) for rid, text in snapshot.texts(i["receipt_id"] for i in wanted).items()}
+        roots = {item["path"]: heads[item["receipt_id"]]["data"]["artifact_id"]
+                 for item in wanted if item["receipt_id"] in heads}
+        records = {aid: json.loads(text) for aid, text in snapshot.texts(set(roots.values())).items()}
+        audience = {path: records[aid]["data"].get("audience") for path, aid in roots.items() if aid in records}
+        frontier = {path: [aid] for path, aid in roots.items() if aid in records}
+        visited = set()
+        for _ in range(MAX_SELECTIONS):
+            children = snapshot.version_children({aid for ids in frontier.values() for aid in ids} - visited)
+            visited.update(aid for ids in frontier.values() for aid in ids)
+            ids = {child for kids in children.values() for child in kids}
+            if not ids:
+                break
+            artifacts = {aid: json.loads(text) for aid, text in snapshot.texts(ids).items()}
+            next_frontier = {}
+            for path, current in frontier.items():
+                for aid in current:
+                    for child in children.get(aid, ()):
+                        data = artifacts.get(child, {}).get("data", {})
+                        if data.get("role") != "original":
+                            continue
+                        next_frontier.setdefault(path, []).append(child)
+                        if (data.get("receipt_id") in pending and data.get("audience") == audience.get(path)
+                                and data.get("coverage") != "excluded" and engine.original_allowed(data.get("path"))):
+                            found.add(path)
+            frontier = {path: ids for path, ids in next_frontier.items() if path not in found}
+            if not frontier:
+                break
     return found
 
 
-def _pinned(root, config, engine, review_snapshot, supersession=True):
-    """``(pieces, review state, superseded rows)`` of ``config``'s selections from the catalog pins."""
+def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=False):
+    """``(pieces, review state, superseded rows)`` of ``config``'s selections from the catalog pins.
+
+    With ``tolerant`` a selection the pins contradict yields its exception in place of its piece, so one
+    catalog read reports every selection (a reader marks that one stale); otherwise it raises."""
     selections = config["renditions"]
     from tools.catalog import pins
     reviewed = any(item["format"] == "docling" or "review_event_ids" in item for item in selections)
@@ -282,7 +314,12 @@ def _pinned(root, config, engine, review_snapshot, supersession=True):
             related = snapshot.texts(
                 name for item in part for name in _rendition_ids(item))
             for item in part:
-                pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
+                try:
+                    pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
+                except engine.IndexError_ as error:
+                    if not tolerant:
+                        raise
+                    pieces.append(error)
         superseded_rows = _superseded(snapshot, selections, engine) if supersession else []
     return pieces, review_state, superseded_rows
 

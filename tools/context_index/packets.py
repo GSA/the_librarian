@@ -106,15 +106,22 @@ def superseded_packet(connection, requested, root=None, command="get"):
     )
 
 
+def _receipt(rendition):
+    """The receipt ID of a rendition's stored payload (it lives under ``source``), or None."""
+    return None if rendition is None else json.loads(rendition[0]).get("source", {}).get("receipt_id")
+
+
 def changed_packet(connection, requested, selected, reason, root=None, command="get"):
-    """A text-free ``status: "stale"`` packet for a published document that changed since publication."""
-    path = selected["path"]
+    """A text-free ``status: "stale"`` packet for a published document that changed since publication.
+
+    ``selected`` is a section row or the document's path (a bare rendition has no document section)."""
+    path = selected if isinstance(selected, str) else selected["path"]
     current = connection.execute("SELECT hash FROM documents WHERE path=?", (path,)).fetchone()["hash"]
     rendition = connection.execute("SELECT payload FROM rendition_documents WHERE path=?", (path,)).fetchone()
     return envelope(
         root=root, command=command, status="stale", requested_locator=requested, path=path,
         reason=reason, published_source_hash=current,
-        receipt_id=None if rendition is None else json.loads(rendition[0]).get("receipt_id"),
+        receipt_id=_receipt(rendition),
         caveat=(f"The published document {path} changed since the index was published ({reason}); its "
                 "published text is not served as current. Other documents are unaffected. Rebuild the "
                 "index to publish the change."))
@@ -141,7 +148,7 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
         path=path,
         expected_source_hash=expected_source_hash,
         current_source_hash=current,
-        receipt_id=None if rendition is None else json.loads(rendition[0]).get("receipt_id"),
+        receipt_id=_receipt(rendition),
         replacement_locator=locator,
         caveat=(
             f"The selected document {path} no longer has the pinned source hash; its changed text is "
@@ -322,10 +329,14 @@ def outline(connection, locator, *, root=None):
     unresolved = _unresolved(connection, requested, None, root, command="outline")
     if unresolved is not None:
         return unresolved
-    if requested.partition("#")[0] in stale_documents(connection):
-        row = get_section(connection, requested, root)
-        return changed_packet(connection, requested, row, stale_documents(connection)[row["path"]], root,
-                              command="outline")
+    changed = stale_documents(connection)
+    path = requested.partition("#")[0]
+    if path in changed:
+        # A bare rendition path has no section of its own; an unknown anchor is still refused.
+        if requested != path or connection.execute(
+                "SELECT 1 FROM rendition_documents WHERE path=?", (path,)).fetchone() is None:
+            get_section(connection, requested, root)
+        return changed_packet(connection, requested, path, changed[path], root, command="outline")
     docs, rendition_metadata = _documents(connection)
     if requested in rendition_metadata:
         # A rendition has no document-level section: list its heading spans.

@@ -8,14 +8,16 @@ publication and evals keep using it. A reader does not: ``assess`` splits what c
 * **document-stale**: a published document whose source changed or went missing, whose selection entry,
   catalog pins or review events changed, or that a newer catalog version supersedes. Only that document
   is refused (``get`` returns status ``stale``) or left out of search (``stale_paths``).
-* **whole-index** reasons, as before: engine, schema, policy, audience or corpus metadata changed, a
-  published document is no longer selected, or the context rules changed.
+* **whole-index** reasons, as before: engine, schema, policy, audience or corpus metadata changed, or
+  the context rules changed. A published document the manifest no longer selects is document-stale
+  (``deselected``): never served, but it does not refuse unrelated reads.
 
 The strict check runs first; only when it reports something does ``assess`` classify the difference.
 """
 import json
+import os
 
-from tools.context_index import context_index as index
+from tools.context_index import context_index as index, proof_cache
 
 LISTED = 20
 WHOLE_IGNORED = ("manifest_hash", "rendition_identity")
@@ -57,11 +59,9 @@ def assess(connection, root, manifest, db, config, manifest_hash, *, reuse=True)
             raise
         reasons = [str(error)]
     if not reasons:
-        # Fresh by the strict check; a newer catalog version of a published original still supersedes it.
-        paths = {item["path"] for item in config.get("renditions", [])}
-        newer = index.renditions.newer_versions(root, config, index.rendition_api(root), paths) if paths else ()
-        return install(connection, State(stale={path: "superseded" for path in newer},
-                                         published_at=published_at(connection), config=config))
+        # Fresh by the strict check: the live manifest is the published one, so nothing is pending or
+        # replaced and no store is read here (a proof-cache hit stays a hit).
+        return install(connection, State(published_at=published_at(connection), config=config))
     return install(connection, _classify(connection, root, manifest, db, config, manifest_hash, reuse))
 
 
@@ -85,26 +85,29 @@ def _classify(connection, root, manifest, db, config, manifest_hash, reuse):
     if published is None:
         return State(["published selection missing; run build"])
     old, new = _entries(published), _entries(config)
-    removed = sorted(set(old) - set(new))
-    if removed:
-        return State([f"document no longer selected: {path}" for path in removed[:LISTED]])
     if published["context_rules"] != config["context_rules"]:
         return State(["manifest changed: context_rules"])
-    stale = {path: "selection-changed" for path in old if old[path] != new[path]}
-    stale.update(_changed(connection, root, published, new, stale))
+    # A document the manifest no longer selects (retired by qualification, deselected, replaced) is
+    # never served as current, but it is stale alone: unrelated documents stay readable until the
+    # next publication drops it, whatever else changed (added, edited, aborted run, --no-publish).
+    stale = {path: "deselected" for path in old if path not in new}
+    stale.update({path: "selection-changed" for path in old if path in new and old[path] != new[path]})
+    stale.update(_changed(connection, root, db, published, new, stale, config, manifest_hash))
     if index.load_manifest(manifest, root)[1] != manifest_hash:
         return State(["manifest changed during read"])
     return State(pending=sorted(set(new) - set(old)), stale=stale,
                  published_at=published_at(connection), config=published)
 
 
-def _changed(connection, root, published, current, known):
+def _changed(connection, root, db, published, current, known, current_config, manifest_hash):
     """``{path: reason}`` of published documents whose source, pins, reviews or catalog version changed."""
     found = {}
     stored = dict(connection.execute(
         "SELECT path,hash FROM documents WHERE path NOT IN (SELECT path FROM rendition_documents)"))
     for document in published["documents"]:
         path = document["path"]
+        if path in known:
+            continue
         try:
             actual = index.digest(index.source_path(root, path).read_bytes())
         except (index.IndexError_, OSError):
@@ -115,33 +118,40 @@ def _changed(connection, root, published, current, known):
     chosen = {item["path"] for item in published.get("renditions", [])} - set(known)
     if not chosen:
         return found
+    # Pins, replacements and review events are read from the stores once, and remembered while the
+    # stores, the published index and the live manifest are unchanged (a repeated read opens none).
+    classified = proof_cache.identity(
+        root, current_config, db, lambda: json.dumps(_stores(root, connection, published, current_config, chosen),
+                                                     sort_keys=True),
+        kind="snapshot", extra=_memo_key(db, manifest_hash))
+    found.update(json.loads(classified))
+    return found
+
+
+def _memo_key(db, manifest_hash):
+    info = os.stat(db)
+    return json.dumps([manifest_hash, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns])
+
+
+def _stores(root, connection, published, live, chosen):
+    """``{path: reason}`` of ``chosen`` published renditions whose catalog pins, replacement or review
+    events changed. One pass over each store; a registration the catalog contradicts is that rendition's
+    alone."""
     api = index.rendition_api(root)
     recorded = dict(connection.execute("SELECT path,pin FROM document_pins"))
-    live = _pins(root, published, current, api, chosen, found)
-    found.update({path: "source-changed" for path in chosen
-                  if path not in found and live.get(path) != recorded.get(path)})
-    chosen -= set(found)
-    found.update({path: "superseded" for path in index.renditions.newer_versions(root, published, api, chosen)})
-    return {**found, **_reviews(root, published, chosen - set(found))}
-
-
-def _pins(root, published, current, api, chosen, found):
-    """The live pins of ``chosen`` renditions. A registration the catalog now contradicts makes that
-    rendition stale alone (recorded in ``found``); the others are read as usual."""
-    def read(paths):
-        return index.renditions.pinned_pins(root, {**published, "renditions": [
-            current[path] for path in sorted(paths)]}, api, set(paths))
-    try:
-        return read(chosen)
-    except index.IndexError_:
-        pass
-    live = {}
+    by_path = {item["path"]: item for item in live.get("renditions", [])}
+    found = {}
+    live_pins = index.renditions.pinned_pins(root, {**published, "renditions": [
+        by_path[path] for path in sorted(chosen)]}, api, chosen)
     for path in sorted(chosen):
-        try:
-            live.update(read([path]))
-        except index.IndexError_:
+        if live_pins.get(path) is None:
             found[path] = "registration-changed"
-    return live
+        elif live_pins[path] != recorded.get(path):
+            found[path] = "source-changed"
+    rest = chosen - set(found)
+    found.update({path: "superseded" for path in
+                  index.renditions.selected_successors(root, published, live, api, rest)})
+    return {**found, **_reviews(root, published, rest - set(found))}
 
 
 def _reviews(root, published, chosen):

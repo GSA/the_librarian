@@ -185,7 +185,7 @@ def original_allowed(path, root=None, settings=None):
 def rendition_api(root=None):
     api = {
         name: globals()[name] for name in (
-            "fail", "fields", "validate_context", "no_symlinks", "relative_name", "digest",
+            "fail", "fields", "IndexError_", "validate_context", "no_symlinks", "relative_name", "digest",
             "load_catalog", "load_event_reader", "strict_object", "eligible", "canonical_locator", "original_allowed",
         )
     }

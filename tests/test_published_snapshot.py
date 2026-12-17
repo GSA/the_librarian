@@ -116,14 +116,14 @@ class ChangedDocuments(SnapshotCase):
 
 
 class WholeIndexRefusals(SnapshotCase):
-    def test_a_document_no_longer_selected_refuses_every_read(self):
+    def test_a_document_no_longer_selected_is_stale_alone(self):
         self.config["documents"] = self.config["documents"][:1]
         self.save_config()
-        for operation in (("search", "alphaword"), ("get", "documents/a.md")):
-            code, _, err = self.cli(*operation)
-            self.assertEqual(code, 1)
-            self.assertIn("Index is stale", err)
-            self.assertIn("no longer selected: documents/b.md", err)
+        self.assertEqual(json.loads(self.cli("get", "documents/b.md")[1])["reason"], "deselected")
+        found = json.loads(self.cli("search", "betaword")[1])
+        self.assertEqual((found["hits"], found["stale_paths"]),
+                         ([], [{"path": "documents/b.md", "reason": "deselected"}]))
+        self.assertEqual(len(json.loads(self.cli("search", "alphaword")[1])["hits"]), 1)
 
     def test_a_policy_change_refuses_every_read_even_with_pending_documents(self):
         self.select("documents/c.md", "# Gamma\n\ngammaword is here.\n")
@@ -152,7 +152,7 @@ class RenditionSnapshot(WorkspaceCase):
     def cli(self, *operation):
         return SnapshotCase.cli(self, *operation)
 
-    def newer_version(self):
+    def newer_version(self, **overrides):
         raw = b"a newer revision of the notes\n"
         (self.root / "sources/notes-v2.txt").write_bytes(raw)
         original = catalog.read_records(self.root, receipt="D1")["records"]
@@ -162,7 +162,7 @@ class RenditionSnapshot(WorkspaceCase):
             {"id": "D2", "kind": "receipt", "data": {"source_ids": ["S2"], "artifact_id": "A-two",
                                                      "provenance": []}},
             {"id": "A-two", "kind": "artifact", "data": {
-                **original["data"], "path": "sources/notes-v2.txt", "receipt_id": "D2",
+                **original["data"], **overrides, "path": "sources/notes-v2.txt", "receipt_id": "D2",
                 "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}},
             {"id": "R-two", "kind": "relationship", "data": {
                 "from_id": "A-two", "to_id": original["id"], "relation": "version-of",
@@ -170,16 +170,37 @@ class RenditionSnapshot(WorkspaceCase):
         catalog.submit(self.root, records, actor="test-runner", request_id="newer-version",
                        expected_state=catalog.status(self.root)["state_token"], reason="Newer revision")
 
-    def test_a_superseded_rendition_is_stale_alone_and_never_served_as_current(self):
+    def select_edition(self, receipt="D2", audience_ok=True):
+        """Select a (pending) rendition of receipt ``receipt`` in the live manifest."""
+        self.config["renditions"].append({
+            "path": f"data/extractions/.local/{receipt}/{'a' * 64}/extraction.json", "sha256": "b" * 64,
+            "receipt_id": receipt, "format": "text", "context": ["documents/AGENTS.md"]})
+        self.save_config()
+
+    def test_a_replacement_the_manifest_selects_supersedes_and_is_never_served_as_current(self):
         self.assertEqual(json.loads(self.cli("get", self.path)[1]).get("status"), None)
         self.newer_version()
+        # Not selected yet (unqualified or still pending review): the published edition stays readable.
+        self.assertNotIn("status", json.loads(self.cli("get", self.path)[1]))
+        self.select_edition()
         result = json.loads(self.cli("get", self.path)[1])
         self.assertEqual((result["status"], result["reason"]), ("stale", "superseded"))
         self.assertNotIn("pieces", result)
         found = json.loads(self.cli("search", "first")[1])
         self.assertNotIn(self.path, {hit["path"] for hit in found["hits"]})
         self.assertEqual(found["stale_paths"], [{"path": self.path, "reason": "superseded"}])
-        self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
+        self.assertEqual(found["pending_documents"], 1)
+        self.assertNotIn("status", json.loads(self.cli("get", "documents/AGENTS.md")[1]))
+
+    def test_a_newer_version_in_another_audience_never_hides_the_published_edition(self):
+        self.newer_version(audience="human")
+        self.select_edition()
+        self.assertNotIn("status", json.loads(self.cli("get", self.path)[1]))
+
+    def test_an_excluded_newer_version_never_hides_the_published_edition(self):
+        self.newer_version(coverage="excluded")
+        self.select_edition()
+        self.assertNotIn("status", json.loads(self.cli("get", self.path)[1]))
 
     def test_required_context_from_a_changed_document_is_not_served_as_current(self):
         agents = self.root / "documents/AGENTS.md"
