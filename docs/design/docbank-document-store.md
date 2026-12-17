@@ -37,16 +37,22 @@ source-neutrally and the daemon treats `source_kind` as an opaque string.
 - **First put of an origin (concurrency).** The origin's directory is claimed with an exclusive
   `POST /api/v1/path/mkdir` (docbank answers `exists` to every other writer), then the file is uploaded into it by
   directory ID, so two simultaneous first puts cannot create a suffixed duplicate node: the loser waits for the winner's
-  file and writes its own receipt as a later version of the same node (same bytes under another receipt are still their
+  file (or, when the winner releases its claim, claims the directory afresh; nothing is ever uploaded to a trashed
+  claim) and writes its own receipt as a later version of the same node (same bytes under another receipt are still their
   own version; a retry of the same receipt converges). A writer that fails after claiming trashes its empty claim.
   **API limitation:** docbank has no lease or lock, so an *abandoned* claim (a writer died between the mkdir and the
   upload) is taken over after 30 seconds, and two simultaneous takeovers of one abandoned claim are not serialised by
   the API; a put that finds a fresh claim without a file after 10 seconds fails `backend-unavailable` and is safe to
   retry. The receipt and origin identity of a put are validated against the catalog pin before any write
-  (`invalid-provenance`).
+  (`invalid-provenance`, which includes a `collector:` origin whose suffix is not a well formed upstream key even
+  without an `upstream_key`). With an `artifact_id` already bound, a put under another origin or collector receipt, or
+  as the successor of a version other than the one it is bound under, is `binding-refused` before any upload, so no
+  bytes are orphaned in the bank and a later rebind stays unambiguous.
 - **put.** Only an original can be put (`artifact_id` must pin an original; a rendition shares its original's receipt
   and would collide with it, so renditions stay local: `invalid-provenance`). Each put re-reads the node and decides
-  again after a lost race (HTTP 412), so a competing successor is refused, never appended after. An explicit
+  again after a lost race (HTTP 412), so a competing successor is refused, never appended after. A `supersedes` version that already has a successor in
+  the same node or by a cross-document link accepts only the exact retry of that successor: any other put is
+  `supersession-refused` with no write. An explicit
   `supersedes` is refused as `supersession-refused` when it would return the version itself or an ancestor, and a
   trashed node or one outside the vault root is `unknown-document`. A retry of a receipt the node already holds (found by the bound artifact, else the receipt lookup) returns
   that version even after newer versions exist; a receipt that would hold other bytes is `receipt-conflict`.
@@ -66,10 +72,13 @@ source-neutrally and the daemon treats `source_kind` as an opaque string.
   `PUT /nodes/{id}/superseded-by/{successor}` for the newest version of the old node, naming the exact successor
   version, which is stored in the link's note (`docbank-link:<old version>:<new version>`), so the link keeps pointing at those exact versions when either
   document gains later ones (a link made outside this backend has no pinned note and attaches to the newest version); the retry reports it, and another version of that document is
-  `supersession-refused`; idempotent; a cycle, a self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
+  `supersession-refused`; idempotent (a concurrent identical call converges; a target trashed between the reads and the write is
+  `unknown-version`); a replacement that is trashed or outside the root is not a replacement; a cycle, a self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
 - **verify_integrity / audit_integrity.** `POST /nodes/{id}/verify` for a node's head; the audit lists every live
   document under the vault root, verifies each node's head, reads and hashes every older version, and with an
-  instance root checks every bound blob against the catalog pin. Each version is counted once and a damaged bound
+  instance root checks every bound blob against the catalog pin. A file named exactly like the root is not listed as
+  a document of it; a node trashed or moved out between listing and checking is reported `missing`, never clean; when a
+  concurrent append moves the head, every listed version is hashed. Each version is counted once and a damaged bound
   version is reported once, with its catalog record. Every direct read, `versions`, verification, link and bound
   audit applies the same live, in-root scope: a trashed or foreign document is `unknown-version`/`unknown-document`
   (a bound one is `missing` in the audit and not a rebind candidate).

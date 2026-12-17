@@ -16,7 +16,7 @@ from tools.catalog import catalog_store as catalog
 from tools.context_index import integrity
 from tools.intake import store as ledger, upload
 from tools.substrate import docbank_client, identity_map, registry
-from tools.substrate.docbank_document_store import COLLECTOR_KIND, DocbankDocumentStore, LIBRARIAN_KIND, node_dir
+from tools.substrate.docbank_document_store import COLLECTOR_KIND, DocbankDocumentStore, LIBRARIAN_KIND, _multipart, node_dir
 from tools.substrate.errors import DocumentStoreFailure
 from tools.substrate.ports import DocumentStore
 
@@ -344,6 +344,124 @@ class DocbankSpecifics(DaemonCase):
                     registry.document_store("docbank", root=root, **options)
                 self.assertEqual(raised.exception.code, "backend-config")
 
+    # -- Carbon round 3 (8b3c35c): deterministic interleavings ----------------------------------------------
+
+    def hook(self, method, suffix, action, *, once=True):
+        """Run ``action()`` just before (``before``) or after the first matching call; a deterministic interleaving."""
+        real, state = self.store.client.send, {"done": False}
+
+        def wrapped(verb, path, **options):
+            hit = verb == method and path.endswith(suffix) and not (once and state["done"])
+            if hit:
+                state["done"] = True
+                action("before")
+            response = real(verb, path, **options)
+            if hit:
+                action("after")
+            return response
+        self.store.client.send = wrapped
+
+    def count(self):
+        return len(self.store._get("/api/v1/documents?path_prefix=" + self.store.vault_root + "/&page_size=250", "x")["items"])
+
+    def test_a_put_that_supersedes_a_linked_version_is_refused_without_any_write(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        self.store.mark_superseded(a1.version_id, b1.version_id)  # a cross-document link: no later version in A
+        before = (self.count(), len(self.store.versions(a1.document_id)), len(self.store.versions(b1.document_id)))
+        for extra in ({"origin_key": "receipt:D1"}, {"origin_key": "receipt:D3"}):
+            with self.subTest(extra=extra), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.put(b"synthetic doc three\n", expected_sha256=sha(b"synthetic doc three\n"),
+                               provenance={**extra, "supersedes": a1.version_id})
+            self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertEqual(before, (self.count(), len(self.store.versions(a1.document_id)),
+                                  len(self.store.versions(b1.document_id))))
+        self.assertEqual(self.put("receipt:D2", TWO, supersedes=a1.version_id), b1)  # the exact successor converges
+
+    def test_a_link_made_by_a_concurrent_identical_call_converges_and_a_vanished_target_is_typed(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        other = self.connect(self.daemon_)
+        self.hook("PUT", f"/superseded-by/{b1.document_id}", lambda when: other.mark_superseded(a1.version_id, b1.version_id)
+                  if when == "before" else None)
+        self.assertEqual(self.store.mark_superseded(a1.version_id, b1.version_id).superseded_by, b1.version_id)
+        self.assertEqual(list(self.store._successors(int(a1.document_id))), [int(b1.document_id)])
+        c1, d1 = self.put("receipt:D3", ONE), self.put("receipt:D4", TWO)
+        self.hook("PUT", f"/superseded-by/{d1.document_id}", lambda when: self.trash(d1) if when == "before" else None)
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.store.mark_superseded(c1.version_id, d1.version_id)
+        self.assertEqual(raised.exception.code, "unknown-version")
+
+    def test_a_trashed_successor_is_not_a_replacement(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        self.store.mark_superseded(a1.version_id, b1.version_id)
+        self.trash(b1)
+        self.assertIsNone(self.store.versions(a1.document_id)[0].superseded_by)
+        c1 = self.put("receipt:D3", b"synthetic doc three\n")
+        self.assertEqual(self.store.mark_superseded(a1.version_id, c1.version_id).superseded_by, c1.version_id)
+
+    def test_the_audit_ignores_a_file_named_like_the_root_and_never_reports_a_vanished_node_clean(self):
+        store = self.connect(self.daemon_, vault_root="/solo")
+        headers, body = _multipart("solo", ONE)  # a file named exactly like the root: docbank lists it for ``/solo/``
+        self.store.client.call("POST", "/api/v1/uploads", expect=(200, 201), query={"parent_path": "/", "name": "solo"},
+                               headers={"X-Docbank-Blob-Hash": sha(ONE), "X-Docbank-Blob-Size": str(len(ONE)), **headers},
+                               body=body)
+        report = store.audit_integrity()
+        self.assertEqual((report["checked"], report["clean"]), (0, True))
+        mine = self.put("receipt:D1", ONE)
+        self.hook("GET", "/api/v1/documents", lambda when: self.trash(mine) if when == "after" else None)
+        report = self.store.audit_integrity()
+        self.assertFalse(report["clean"])
+        self.assertEqual([i["problem"] for i in report["items"]], ["missing"])
+
+    def test_the_audit_verifies_the_enumerated_head_when_a_version_is_appended_meanwhile(self):
+        first = self.put("receipt:D1", ONE)
+        self.daemon_.blob(first.sha256).write_bytes(b"synthetic damaged bytes\n")
+        other = self.connect(self.daemon_)
+        self.hook("POST", "/verify", lambda when: other.put(TWO, expected_sha256=sha(TWO), provenance={
+            "origin_key": "receipt:D1", "collector_receipt_id": COLLECTOR_RECEIPT}) if when == "before" else None)
+        report = self.store.audit_integrity()
+        self.assertFalse(report["clean"])
+        self.assertIn(first.version_id, [i.get("version_id") or i.get("expected") and first.version_id for i in report["items"]])
+        self.assertEqual(report["items"][0]["expected"], first.sha256)
+
+    def test_a_writer_that_loses_its_claim_while_waiting_reclaims_instead_of_uploading_to_a_dead_claim(self):
+        from unittest import mock
+        from tools.substrate import docbank_document_store as module
+        key = "receipt:D7"
+        directory, mine = self.store._claim(key)
+        self.assertTrue(mine)
+        threading.Timer(0.5, self.store._release, args=(directory,)).start()
+        with mock.patch.object(module, "CLAIM_WAIT", 5.0):
+            version = self.connect(self.daemon_).put(ONE, expected_sha256=sha(ONE), provenance={"origin_key": key})
+        self.assertEqual(self.store.read(version.version_id), ONE)
+        live = self.store._find(key)
+        self.assertEqual(live, int(version.document_id))
+        node = self.store._node(live)
+        self.assertNotEqual(node["parent_id"], directory)  # not in the released claim
+
+    def test_a_claim_released_between_the_mkdir_conflict_and_the_lookup_is_claimed_again(self):
+        key = "receipt:D8"
+        directory, mine = self.store._claim(key)
+        self.assertTrue(mine)
+        path = node_dir(self.store.vault_root, key)
+        other = self.connect(self.daemon_)
+        real, state = other.client.send, {"done": False}
+
+        def wrapped(verb, target, **options):
+            if verb == "GET" and target == "/api/v1/path" and options.get("query", {}).get("path") == path and not state["done"]:
+                state["done"] = True
+                self.store._release(directory)  # the holder gives up after our mkdir answered ``exists``
+            return real(verb, target, **options)
+        other.client.send = wrapped
+        version = other.put(ONE, expected_sha256=sha(ONE), provenance={"origin_key": key})
+        self.assertEqual(other.read(version.version_id), ONE)
+
+    def test_a_collector_origin_needs_a_well_formed_upstream_key_even_without_one_given(self):
+        for key in ("collector:notahexkey", "collector:" + "A" * 24, "collector:" + "0f" * 11):
+            with self.subTest(key=key), self.assertRaises(DocumentStoreFailure) as raised:
+                self.put(key, ONE)
+            self.assertEqual(raised.exception.code, "invalid-provenance")
+        self.assertEqual(self.count(), 0)
+
     def test_a_missing_blob_of_an_older_version_is_an_integrity_failure_not_a_crash(self):
         first = self.put("receipt:D1", ONE)
         self.put("receipt:D1", TWO)
@@ -492,6 +610,36 @@ class InstanceCase(DaemonCase):
         self.assertEqual(self.store.rebind_candidates(), [])
         report = identity_map.rebind(self.root, self.store, [])
         self.assertEqual(report["unbound"], [ids["artifact_id"]])
+    def bank_state(self):
+        return (self.store._get("/api/v1/documents?path_prefix=/librarian/&page_size=250", "x")["items"] and
+                sorted((i["node_id"], i["content_version_id"]) for i in self.store._get(
+                    "/api/v1/documents?path_prefix=/librarian/&page_size=250", "x")["items"]))
+
+    def test_a_bound_artifact_is_refused_before_any_upload_under_another_origin_or_receipt(self):
+        ids = self.submit("sub-1", ONE)
+        bound = self.put(ids, ONE, upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT)
+        before, row = self.bank_state(), identity_map.bindings(self.root)
+        for extra in (dict(), dict(upstream_key=UPSTREAM), dict(upstream_key=UPSTREAM, collector_receipt_id="rcpt-" + "cd34" * 6),
+                      dict(upstream_key=OTHER_UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT)):
+            with self.subTest(extra=extra), self.assertRaises(DocumentStoreFailure) as raised:
+                self.put(ids, ONE, **extra)
+            self.assertEqual(raised.exception.code, "binding-refused")
+            self.assertEqual((self.bank_state(), identity_map.bindings(self.root)), (before, row))
+        self.assertEqual(self.put(ids, ONE, upstream_key=UPSTREAM, collector_receipt_id=COLLECTOR_RECEIPT), bound)
+        self.assertEqual(len(self.store.rebind_candidates()), 1)  # a rebind stays unambiguous
+
+    def test_a_bound_successor_is_refused_before_any_upload_under_a_conflicting_predecessor(self):
+        first, second, third = (self.submit("sub-" + n, raw, **extra) for n, raw, extra in (
+            ("1", ONE, {}), ("2", TWO, {}), ("3", b"synthetic doc three\n", {})))
+        a = self.put(first, ONE)
+        b = self.put(second, TWO, supersedes=a.version_id)
+        c = self.put(third, b"synthetic doc three\n", supersedes=b.version_id)
+        before = self.bank_state()
+        with self.assertRaises(DocumentStoreFailure) as raised:  # b is bound as a's successor: not c's
+            self.put(second, TWO, supersedes=c.version_id)
+        self.assertIn(raised.exception.code, ("binding-refused", "supersession-refused"))
+        self.assertEqual(self.bank_state(), before)
+        self.assertEqual(self.put(second, TWO, supersedes=a.version_id).version_id, b.version_id)  # the exact retry converges
 
 
 class IdentityMapTests(InstanceCase):

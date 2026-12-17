@@ -2,7 +2,7 @@
 
 ``python -m tests.docbank_review_eval`` runs one synthetic scenario per finding against a scratch API-only
 docbank daemon and reports ``correct`` (true when the backend behaves as the finding requires) for each.
-Run it on the commit before the fixes (60e30df, then f5d7435 for the r2_ scenarios) for the before result and on the branch for the after result.
+Run it on the commit before the fixes (60e30df; f5d7435 for r2_; 8b3c35c for r3_) for the before result and on the branch for the after result.
 A scenario that raises something other than a clean refusal counts as incorrect. All bytes are synthetic."""
 import hashlib
 import json
@@ -15,6 +15,7 @@ from tests import docbank_daemon
 from tools.catalog import catalog_store as catalog
 from tools.intake import store as ledger, upload
 from tools.substrate import docbank_client, identity_map, registry
+from tools.substrate.docbank_document_store import _multipart
 from tools.substrate.errors import DocumentStoreFailure
 
 ONE, TWO, THREE = b"synthetic one\n", b"synthetic two\n", b"synthetic three\n"
@@ -231,6 +232,137 @@ def empty_cursor_and_config(daemon):
     return cursor_ok and config_ok
 
 
+def _trash(store, version):
+    node = store._node(int(version.document_id))
+    store.client.call("POST", f"/api/v1/nodes/{node['id']}/trash", headers={"If-Match": str(node["revision"])})
+
+
+def _hook(store, method, suffix, action):
+    """Run ``action(when)`` around the first matching call of ``store``: a deterministic interleaving."""
+    real, state = store.client.send, {"done": False}
+
+    def wrapped(verb, path, **options):
+        hit = verb == method and path.endswith(suffix) and not state["done"]
+        if hit:
+            state["done"] = True
+            action("before")
+        response = real(verb, path, **options)
+        if hit:
+            action("after")
+        return response
+    store.client.send = wrapped
+
+
+def _documents(store):
+    return sorted(i["node_id"] for i in store._get(
+        "/api/v1/documents?path_prefix=" + store.vault_root + "/&page_size=250", "x")["items"])
+
+
+def linked_put_refused_without_write(daemon):
+    store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    a1, b1 = put(store, "receipt:D1", ONE), put(store, "receipt:D2", TWO)
+    store.mark_superseded(a1.version_id, b1.version_id)
+    before = _documents(store)
+    refused_all = all(_failure_code(lambda k=k: put(store, k, THREE, supersedes=a1.version_id)) == "supersession-refused"
+                      for k in ("receipt:D1", "receipt:D3"))
+    return refused_all and _documents(store) == before and len(store.versions(a1.document_id)) == 1
+
+
+def concurrent_link_converges(daemon):
+    store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    other = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    a1, b1 = put(store, "receipt:D1", ONE), put(store, "receipt:D2", TWO)
+    _hook(store, "PUT", f"/superseded-by/{b1.document_id}",
+          lambda when: other.mark_superseded(a1.version_id, b1.version_id) if when == "before" else None)
+    converged = store.mark_superseded(a1.version_id, b1.version_id).superseded_by == b1.version_id
+    c1, d1 = put(store, "receipt:D3", ONE), put(store, "receipt:D4", TWO)
+    _hook(store, "PUT", f"/superseded-by/{d1.document_id}", lambda when: _trash(store, d1) if when == "before" else None)
+    return converged and _failure_code(lambda: store.mark_superseded(c1.version_id, d1.version_id)) == "unknown-version"
+
+
+def audit_scope_is_exact(daemon):
+    store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    a1, b1 = put(store, "receipt:D1", ONE), put(store, "receipt:D2", TWO)
+    store.mark_superseded(a1.version_id, b1.version_id)
+    _trash(store, b1)
+    unlinked = store.versions(a1.document_id)[0].superseded_by is None  # a trashed successor is no replacement
+    solo = registry.document_store("docbank", url=daemon.url, api_key=daemon.key, vault_root="/solo")
+    headers, body = _multipart("solo", ONE)
+    store.client.call("POST", "/api/v1/uploads", expect=(200, 201), query={"parent_path": "/", "name": "solo"},
+                      headers={"X-Docbank-Blob-Hash": sha(ONE), "X-Docbank-Blob-Size": str(len(ONE)), **headers}, body=body)
+    try:
+        root_file_ignored = solo.audit_integrity()["checked"] == 0
+        mine = put(store, "receipt:D5", ONE)
+        _hook(store, "GET", "/api/v1/documents", lambda when: _trash(store, mine) if when == "after" else None)
+        report = store.audit_integrity()
+        vanished_reported = not report["clean"] and "missing" in [i["problem"] for i in report["items"]]
+        first = put(store, "receipt:D6", ONE)
+        daemon.blob(first.sha256).write_bytes(b"synthetic damaged bytes\n")
+        other = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+        _hook(store, "POST", "/verify", lambda when: put(other, "receipt:D6", TWO, collector_receipt_id="rcpt-" + "ab12" * 6)
+              if when == "before" else None)
+        moved = store.audit_integrity()
+        head_moved_reported = not moved["clean"] and any(i.get("expected") == first.sha256 for i in moved["items"])
+    except Exception:  # noqa: BLE001
+        return False
+    return unlinked and root_file_ignored and vanished_reported and head_moved_reported
+
+
+def dead_claim_never_filled(daemon):
+    from tools.substrate import docbank_document_store as module
+    store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    directory, mine = store._claim("receipt:D7")
+    timer = threading.Timer(0.5, store._release, args=(directory,))
+    timer.start()
+    old, module.CLAIM_WAIT = module.CLAIM_WAIT, 5.0
+    try:
+        version = registry.document_store("docbank", url=daemon.url, api_key=daemon.key).put(
+            ONE, expected_sha256=sha(ONE), provenance={"origin_key": "receipt:D7"})
+        return mine and store._node(int(version.document_id))["parent_id"] != directory \
+            and store._find("receipt:D7") == int(version.document_id)
+    finally:
+        module.CLAIM_WAIT = old
+        timer.cancel()
+
+
+def bound_artifact_preflight(daemon):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "instance"
+        root.mkdir()
+        ledger.initialize(root)
+        catalog.initialize(root)
+        drop = Path(directory) / "drop"
+        drop.mkdir()
+        ids = []
+        for number, raw in ((1, ONE), (2, TWO)):
+            (drop / f"{number}.md").write_bytes(raw)
+            ids.append(upload.submit(root, drop / f"{number}.md", upload.descriptor(
+                submission_id=f"sub-{number}", format_name="text", name=f"{number}.md", actor="eval-runner",
+                reason="Review eval"))["records"])
+        store = registry.document_store("docbank", root=root, url=daemon.url, api_key=daemon.key)
+        upstream, receipt = "0f" * 12, "rcpt-" + "ab12" * 6
+        first = store.put(ONE, expected_sha256=sha(ONE), provenance={
+            "artifact_id": ids[0]["artifact_id"], "upstream_key": upstream, "collector_receipt_id": receipt})
+        before, rows = _documents(store), identity_map.bindings(root)
+        wrong = ({}, {"upstream_key": upstream}, {"upstream_key": "1e" * 12, "collector_receipt_id": receipt})
+        refused_all = all(_failure_code(lambda e=e: store.put(ONE, expected_sha256=sha(ONE), provenance={
+            "artifact_id": ids[0]["artifact_id"], **e})) == "binding-refused" for e in wrong)
+        no_orphan = _documents(store) == before and identity_map.bindings(root) == rows
+        second = store.put(TWO, expected_sha256=sha(TWO), provenance={
+            "artifact_id": ids[1]["artifact_id"], "supersedes": first.version_id})
+        third_raw = b"synthetic three\n"
+        (drop / "3.md").write_bytes(third_raw)
+        third_ids = upload.submit(root, drop / "3.md", upload.descriptor(
+            submission_id="sub-3", format_name="text", name="3.md", actor="eval-runner", reason="Review eval"))["records"]
+        third = store.put(third_raw, expected_sha256=sha(third_raw), provenance={
+            "artifact_id": third_ids["artifact_id"], "supersedes": second.version_id})
+        documents = _documents(store)
+        conflict = _failure_code(lambda: store.put(TWO, expected_sha256=sha(TWO), provenance={
+            "artifact_id": ids[1]["artifact_id"], "supersedes": third.version_id})) is not None
+        suffix = _failure_code(lambda: put(store, "collector:notahexkey", ONE)) == "invalid-provenance"
+        return refused_all and no_orphan and conflict and _documents(store) == documents and suffix
+
+
 SCENARIOS = {
     "1_successor_keeps_the_exact_version": exact_successor,
     "2_rendition_cannot_collide_with_its_original": rendition_collision,
@@ -244,6 +376,11 @@ SCENARIOS = {
     "r2_3_concurrent_first_puts_make_one_node": concurrent_first_puts,
     "r2_4_identity_checked_before_any_write": identity_checked_before_write,
     "r2_5_empty_cursor_and_explicit_config": empty_cursor_and_config,
+    "r3_1_put_superseding_a_linked_version_writes_nothing": linked_put_refused_without_write,
+    "r3_2_concurrent_identical_link_converges_and_vanished_target_is_typed": concurrent_link_converges,
+    "r3_3_audit_and_successor_scope_are_exact": audit_scope_is_exact,
+    "r3_4_claim_lost_while_waiting_is_never_filled": dead_claim_never_filled,
+    "r3_5_bound_artifact_and_origin_checked_before_upload": bound_artifact_preflight,
 }
 
 
