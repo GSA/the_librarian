@@ -33,6 +33,20 @@ NOTICE = ("Body-free retrieval evaluation of this toolkit's behavior on this ins
           "case reports what is indexed, never that a fact does not exist.")
 
 
+def canonical_expectations(connection, case):
+    """``case`` with each expected locator that is an alias in this index (a flat slug an earlier index gave a
+    nested heading, or a leaf alias) replaced by the section's anchor locator, which is what a hit reports, so
+    a saved case keeps scoring the section it names."""
+    if not case.get("expect_locators"):
+        return case
+    named = []
+    for locator in case["expect_locators"]:
+        row = connection.execute("SELECT s.locator FROM aliases a JOIN sections s ON s.id=a.section_id "
+                                 "WHERE a.locator=?", (locator,)).fetchone()
+        named.append(locator if row is None else row[0])
+    return {**case, "expect_locators": named}
+
+
 def score(case, result, elapsed_ms):
     """One case's body-free outcome from a search envelope."""
     hits = result["hits"][:case["k"]]
@@ -199,6 +213,7 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
         batch = clock()
         for case in cases:
             begin = clock()
+            case = canonical_expectations(connection, case)
             try:
                 result = search(connection, case["query"], case["k"], case.get("path"), root=root,
                                 low_confidence=case.get("low_confidence", "include"))
