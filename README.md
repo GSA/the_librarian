@@ -177,6 +177,7 @@ Exposed MCP tools:
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
 - `contradictions(...)` and opt-in `propose_correction(...)` — read or report attributed `agent-contradiction` records (below).
 - `match_cards(question, limit)` — match a recurring question to operator-approved answer cards (below).
+- `silver_context(...)`, `silver_work_items(...)` and `silver_graph(...)` — bounded, paged reads of the Silver projection: business processes and domain context, work items by system/status/component/process/time window, and 1–3 hop CMDB/ontology traversal, each node and edge with locator, confidence and corrections ([details](docs/design/silver-queries.md)).
 
 ### Answer cards
 
@@ -252,8 +253,8 @@ python -m tools.review_events.contradictions --root "$PWD" promote ctr-… --kin
 the `promoted` disposition; repeating the command repairs a failure between the two steps. `routed` keeps a
 report visible while a work item handles it; `rejected` and `retracted` close it. Backups, `tools.backups
 --store agent-contradictions`, `tools.store_audit` and `tools.instance_backup` cover the store when it exists.
-Reports about a Silver ontology or entity ID, and surfacing in Silver structured queries, follow when those
-land (`#a420`, `#dj9f`; the projection itself is `docs/design/silver-projection.md`).
+Reports about a Silver ontology or entity ID, and surfacing agent contradictions in Silver structured queries, follow when those
+land (`#a420`; the projection is `docs/design/silver-projection.md`, its queries `docs/design/silver-queries.md`).
 
 ## Configuration and evaluation
 

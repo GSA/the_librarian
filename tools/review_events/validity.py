@@ -14,24 +14,16 @@ they have their own: a new review-event kind would change the review-event contr
 pins, and a review-event append changes the review state Docling selections bind.
 """
 
-import argparse
 from contextlib import closing
 from datetime import date
 import hashlib
-import json
-import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
-import uuid
 
-from tools import backups as snapshots, durable
-from tools.durable import fsync_directory
-from tools.review_events import event_store as store, review_events as contract
-from tools.review_events.event_history import (
-    canonical, fingerprint, require, validate_actor, validate_request,
-)
+from tools.review_events import event_store as store, review_events as contract, sqlite_store
+from tools.review_events.event_history import fingerprint, require, validate_actor
 
 
 SCHEMA = 1
@@ -190,16 +182,6 @@ class Snapshot:
 
 # ---------------------------------------------------------------------------------------------- storage
 
-def locations(root, *, allow_missing=False):
-    review_home = store.locations(root, allow_missing=allow_missing)[0]
-    home = contract.safe_path(review_home / "validity")
-    return home, home / DB_NAME, home / "backups"
-
-
-def schema_sql():
-    return f"PRAGMA application_id={APPLICATION_ID};\nPRAGMA user_version={SCHEMA};\n{DDL}"
-
-
 def contract_hash():
     return fingerprint({"contract": CONTRACT, "ddl": DDL, "kinds": KINDS, "record": RECORD_FIELDS,
                         "limits": LIMITS, "bounds": [MAX_SUCCESSORS, MAX_RECORDS]})
@@ -207,95 +189,23 @@ def contract_hash():
 
 def inspect(connection):
     """``(state, records)`` after checking structure, both hash chains and every record."""
-    require(connection.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
-            "Not a document-validity store")
-    require(connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA, "Unsupported store version")
-    require([r[0] for r in connection.execute("PRAGMA integrity_check")] == ["ok"], "SQLite integrity check failed")
-    require(not list(connection.execute("PRAGMA foreign_key_check")), "Foreign-key integrity check failed")
-    metadata = dict(connection.execute("SELECT key,value FROM metadata"))
-    require(set(metadata) == {"store_id", "created_at", "contract_hash", "authority"}, "Invalid store metadata")
-    require(metadata["authority"] == AUTHORITY and metadata["contract_hash"] == contract_hash(),
-            "Stored contract differs from installed contract; explicit migration required")
-    require(str(uuid.UUID(metadata["store_id"])) == metadata["store_id"], "Invalid store identity")
-    contract.timestamp(metadata["created_at"])
-    for name, sql in TRIGGERS.items():
-        row = connection.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
-        require(row is not None and row[0] == sql, "Append-only trigger missing or changed")
-    batches = [dict(r) for r in connection.execute("SELECT * FROM batches ORDER BY revision")]
-    rows = [dict(r) for r in connection.execute("SELECT * FROM declarations ORDER BY sequence")]
-    previous, records, members = "", [], {}
-    for sequence, row in enumerate(rows, 1):
-        require(row["sequence"] == sequence and row["previous_hash"] == previous, "Broken declaration hash chain")
-        record = json.loads(row["payload"], object_pairs_hook=contract.pairs)
-        require(isinstance(record, dict) and row["payload"] == canonical(record)
-                and row["payload_hash"] == fingerprint(record)
-                and row["validity_id"] == record.get("validity_id"), "Declaration payload hash mismatch")
-        require(row["entry_hash"] == fingerprint({k: v for k, v in row.items() if k != "entry_hash"}),
-                "Declaration chain integrity mismatch")
-        previous = row["entry_hash"]
-        records.append(record)
-        members.setdefault(row["revision"], []).append(record)
-    previous_batch = ""
-    for revision, batch in enumerate(batches, 1):
-        require(batch["revision"] == revision and batch["previous_hash"] == previous_batch, "Broken batch chain")
-        require(batch["batch_hash"] == fingerprint({k: v for k, v in batch.items() if k != "batch_hash"}),
-                "Batch hash mismatch")
-        validate_actor(batch["actor"])
-        validate_request(batch["request_id"])
-        contract.timestamp(batch["committed_at"])
-        recorded = members.get(revision, [])
-        require(len(recorded) == batch["record_count"], "Batch record count mismatch")
-        require(all(record["actor"] == batch["actor"] for record in recorded),
-                "Declaration actor differs from batch attribution")
-        previous_batch = batch["batch_hash"]
-    require(set(members) <= set(range(1, len(batches) + 1)), "Declaration references an invalid batch")
+    metadata, revision, records, head_hash, batch_head_hash = STORE.inspect_chain(
+        connection, triggers=TRIGGERS, table="declarations", noun="Declaration", id_column="validity_id")
     active = replay(records)
-    state = {"store_id": metadata["store_id"], "revision": len(batches), "records": len(records),
-             "declared_receipts": len(active), "head_hash": previous, "batch_head_hash": previous_batch,
-             "authority": AUTHORITY, "contract_hash": metadata["contract_hash"]}
-    state["state_token"] = fingerprint(state)
+    state = STORE.build_state(metadata, revision, head_hash, batch_head_hash,
+                              {"records": len(records), "declared_receipts": len(active)})
     return state, records
 
 
-def initialize(root):
-    home, db, backups = locations(root)
-    with store.writer_lock(home):
-        require(not db.exists(), "Store already exists; init never overwrites history")
-        temporary = home / ("init-" + uuid.uuid4().hex + ".partial")
-        store.reserve(temporary)
-        try:
-            with closing(sqlite3.connect(temporary, isolation_level=None)) as connection:
-                connection.execute("PRAGMA journal_mode=DELETE")
-                connection.execute("PRAGMA synchronous=FULL")
-                connection.executescript(schema_sql())
-                metadata = {"store_id": str(uuid.uuid4()), "created_at": store.now(),
-                            "contract_hash": contract_hash(), "authority": AUTHORITY}
-                connection.executemany("INSERT INTO metadata VALUES (?,?)", metadata.items())
-                connection.row_factory = sqlite3.Row
-                state = inspect(connection)[0]
-                initial = snapshot(connection, backups, "init")
-            store.seal(temporary)
-            os.replace(temporary, db)
-            fsync_directory(home)
-            return {"command": "init", **state, "backup": initial}
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-
-
-def read(root):
-    """The validated ``Snapshot``, or None when no validity store was initialized."""
-    _, db, _ = locations(root)
-    if not db.exists():
-        return None
-    try:
-        with closing(store.connect(db)) as connection:
-            connection.execute("BEGIN")
-            return Snapshot(*inspect(connection))
-    except contract.ReviewError:
-        raise
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        raise contract.ReviewError("Cannot read validated document-validity store: " + type(error).__name__) from error
+STORE = sqlite_store.SqliteStore(
+    directory="validity", db_name=DB_NAME, application_id=APPLICATION_ID, schema=SCHEMA, ddl=DDL,
+    authority=AUTHORITY, label="Document-validity", contract_hash=contract_hash, inspect=inspect,
+    snapshot_cls=Snapshot, module_name=__name__)
+locations, schema_sql, initialize = STORE.locations, STORE.schema_sql, STORE.initialize
+snapshot, verified_snapshot, backup = STORE.snapshot, STORE.verified_snapshot, STORE.backup
+backup_inventory, prune, restore = STORE.backup_inventory, STORE.prune, STORE.restore
+read, status = STORE.read, STORE.status
+_exact = sqlite_store.exact
 
 
 def draft(value):
@@ -340,167 +250,25 @@ def _records(root, drafts, actor, ids):
 
 def append(root, drafts, actor, request_id, expected_state):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none."""
-    validate_actor(actor)
-    validate_request(request_id)
-    require(isinstance(drafts, list) and 1 <= len(drafts) <= MAX_RECORDS,
-            f"A request records 1 to {MAX_RECORDS} declarations")
-    drafts = [draft(value) for value in drafts]
-    require(isinstance(expected_state, str) and HASH.fullmatch(expected_state) is not None,
-            "expected_state must be a state token")
-    input_hash = fingerprint(drafts)
-    home, db, backups = locations(root)
-    require(db.exists(), "Document-validity store is missing; run init first")
+    drafts, input_hash, home, db, backups = STORE.prepare_append(
+        root, drafts, actor, request_id, expected_state,
+        max_records=MAX_RECORDS, item_noun="declarations", normalize_draft=draft, state_required=True)
     with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
         state, existing = inspect(connection)
-        prior = connection.execute("SELECT * FROM batches WHERE request_id=?", (request_id,)).fetchone()
+        prior = STORE.idempotent_append(
+            connection, state, actor=actor, request_id=request_id, input_hash=input_hash,
+            table="declarations", id_column="validity_id", ids_key="validity_ids")
         if prior is not None:
-            require(prior["actor"] == actor and prior["input_hash"] == input_hash,
-                    "Request ID reused with a different actor or payload")
-            ids = [row[0] for row in connection.execute(
-                "SELECT validity_id FROM declarations WHERE revision=? ORDER BY sequence", (prior["revision"],))]
-            return {"command": "append", "idempotent": True, **state, "committed_revision": prior["revision"],
-                    "validity_ids": ids, "backup": None, "retention": None}
+            return prior
         require(state["state_token"] == expected_state, "Stale state token; re-read status before writing")
         ids = ["val-" + hashlib.sha256(f"{state['store_id']}:{request_id}:{n}".encode()).hexdigest()[:20]
                for n in range(len(drafts))]
         incoming = _records(root, drafts, actor, ids)
         replay(incoming, replay(existing), {record["validity_id"] for record in existing})
-        taken, retention = snapshots.daily_snapshot(
-            backups, store_id=state["store_id"], take=lambda: snapshot(connection, backups, "daily"),
-            verify=verified_snapshot, errors=(contract.ReviewError,),
-            days=contract.policy.backup_retention_days(root))
-        committed = False
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            require(connection.execute("SELECT count(*) FROM batches").fetchone()[0] == state["revision"],
-                    "Store changed outside the writer lock")
-            revision = state["revision"] + 1
-            batch = {"revision": revision, "request_id": request_id, "actor": actor, "committed_at": store.now(),
-                     "input_hash": input_hash, "record_count": len(incoming),
-                     "previous_hash": state["batch_head_hash"]}
-            batch["batch_hash"] = fingerprint(batch)
-            connection.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?,?)", tuple(batch.values()))
-            previous = state["head_hash"]
-            for sequence, record in enumerate(incoming, state["records"] + 1):
-                row = {"sequence": sequence, "validity_id": record["validity_id"], "revision": revision,
-                       "payload": canonical(record), "payload_hash": fingerprint(record), "previous_hash": previous}
-                row["entry_hash"] = fingerprint(row)
-                connection.execute("INSERT INTO declarations VALUES (?,?,?,?,?,?,?)", tuple(row.values()))
-                previous = row["entry_hash"]
-            connection.execute("COMMIT")
-            committed = True
-            store.seal(db)
-        except (OSError, sqlite3.Error, contract.ReviewError) as error:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            if committed:
-                raise contract.ReviewError(
-                    f"Write committed at revision {revision}, but post-commit durability failed. "
-                    "Do not resubmit as a new request; retry the same request or run backup.") from error
-            raise
-        state = inspect(connection)[0]
-        return {"command": "append", "idempotent": False, **state, "validity_ids": ids,
-                "backup": taken, "retention": retention}
-
-
-def snapshot(connection, backups, reason):
-    state = inspect(connection)[0]
-    store.private_directory(backups)
-    name = f"{state['store_id']}-r{state['revision']:08d}-{reason}-{uuid.uuid4().hex}"
-    final, temporary, receipt = (backups / (name + suffix) for suffix in (".sqlite3", ".partial", ".json"))
-    store.reserve(temporary)
-    try:
-        with closing(sqlite3.connect(temporary)) as target:
-            connection.backup(target)
-        with closing(store.connect(temporary)) as target:
-            require(inspect(target)[0] == state, "Backup does not match committed store")
-        store.seal(temporary)
-        record = {"backup_version": 1, "created_at": snapshots.utcnow().isoformat(), "reason": reason,
-                  "database": final.name, "sha256": store.file_hash(temporary),
-                  "bytes": temporary.stat().st_size, "state": state}
-        os.replace(temporary, final)
-        fsync_directory(backups)
-        durable.write_new_private(receipt, (canonical(record) + "\n").encode("utf-8"))
-        fsync_directory(backups)
-        return {"snapshot": str(final), "receipt": str(receipt), "revision": state["revision"]}
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-
-
-def verified_snapshot(path):
-    path = store.private_file(path)
-    require(path.suffix == ".sqlite3", "Snapshot must be a SQLite file")
-    record, _ = contract.read_json(store.private_file(path.with_suffix(".json")))
-    require(isinstance(record, dict) and set(record) == snapshots.RECEIPT_FIELDS
-            and record["backup_version"] == 1 and record["database"] == path.name, "Invalid backup receipt")
-    contract.timestamp(record["created_at"])
-    require(path.stat().st_size == record["bytes"] and store.file_hash(path) == record["sha256"],
-            "Snapshot bytes differ from backup receipt")
-    with closing(store.connect(path)) as connection:
-        require(inspect(connection)[0] == record["state"], "Snapshot state differs from receipt")
-    return record["state"]
-
-
-def backup(root):
-    home, db, backups = locations(root)
-    with store.writer_lock(home), closing(store.connect(db)) as connection:
-        return {"command": "backup", **snapshot(connection, backups, "manual")}
-
-
-def backup_inventory(root):
-    return snapshots.inventory(locations(root)[2])
-
-
-def prune(root, *, apply=False):
-    """Operator prune: newest verified snapshot per UTC day inside the window; dry run by default."""
-    home, db, backups = locations(root)
-    require(db.exists(), "Document-validity store is missing; run init first")
-    with store.writer_lock(home), closing(store.connect(db)) as connection:
-        store_id = inspect(connection)[0]["store_id"]
-        return snapshots.prune(backups, store_id=store_id, verify=verified_snapshot,
-                               errors=(contract.ReviewError,), days=contract.policy.backup_retention_days(root),
-                               apply=apply, thin=True)
-
-
-def restore(root, source, expected_state=None):
-    """Replace the store with a verified snapshot of the same lineage (a pre-restore backup is kept)."""
-    source = store.private_file(source)
-    source_state = verified_snapshot(source)
-    home, db, backups = locations(root)
-    require(source != db, "Restore source cannot be the live store")
-    with store.writer_lock(home):
-        safety = None
-        if db.exists():
-            with closing(store.connect(db)) as connection:
-                state = inspect(connection)[0]
-                require(expected_state == state["state_token"], "Replacing a store requires its current --expected-state")
-                require(source_state["store_id"] == state["store_id"], "Cannot replace a different store lineage")
-                safety = snapshot(connection, backups, "pre-restore")
-        else:
-            require(expected_state is None, "Absent store must not have replacement expectations")
-        temporary = home / ("restore-" + uuid.uuid4().hex + ".partial")
-        store.reserve(temporary)
-        try:
-            with closing(store.connect(source)) as original, closing(sqlite3.connect(temporary)) as target:
-                original.backup(target)
-            with closing(store.connect(temporary)) as restored:
-                require(inspect(restored)[0] == source_state, "Restored state differs from snapshot")
-            store.seal(temporary)
-            for suffix in ("-wal", "-shm", "-journal"):
-                require(not Path(str(db) + suffix).exists(), "SQLite sidecar present; stop and recover explicitly")
-            os.replace(temporary, db)
-            fsync_directory(home)
-            return {"command": "restore", **source_state, "safety_backup": safety}
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-
-
-def status(root):
-    current = read(root)
-    require(current is not None, "Document-validity store is missing; run init first")
-    return {"command": "status", **current.state}
+        return STORE.commit_batch(
+            root, connection, db, backups, state, incoming, actor=actor, request_id=request_id,
+            input_hash=input_hash, start_sequence=state["records"], id_of=lambda r: r["validity_id"],
+            table="declarations", id_column="validity_id", ids_key="validity_ids")
 
 
 # ---------------------------------------------------------------------------------------------- command line
@@ -515,14 +283,20 @@ def _write_receipt(result):
     return value
 
 
+def _mutate(args):
+    if args.command == "intake":
+        drafts = validity_file(contract.read_json(args.input)[0])
+    elif args.command == "declare":
+        drafts = [{"kind": "declare", "receipt_id": args.receipt, "effective_from": args.effective_from,
+                   "effective_to": args.effective_to, "superseded_by": args.superseded_by,
+                   "reason": args.reason, "source_receipt_id": args.source_receipt}]
+    else:
+        drafts = [{"kind": "clear", "receipt_id": args.receipt, "reason": args.reason}]
+    return _write_receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", type=Path, default=contract.ROOT)
-    parser.add_argument("--max-chars", type=int, default=60000)
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "status", "backup"):
-        sub.add_parser(name, allow_abbrev=False)
+    parser, sub = sqlite_store.common_parser(__doc__)
     listing = sub.add_parser("list", allow_abbrev=False, help="List recorded validity declarations")
     listing.add_argument("--receipt", help="Only this receipt (D...)")
     listing.add_argument("--status", choices=("active", "all"), default="active",
@@ -552,51 +326,13 @@ def main(argv=None):
         command.add_argument("--actor", required=True)
         command.add_argument("--request-id", required=True)
         command.add_argument("--expected-state", required=True)
-    restore_command = sub.add_parser("restore", allow_abbrev=False)
-    restore_command.add_argument("snapshot", type=Path)
-    restore_command.add_argument("--expected-state")
-    verify = sub.add_parser("verify-backup", allow_abbrev=False)
-    verify.add_argument("snapshot", type=Path)
+    sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
-    try:
-        require(1 <= args.max_chars <= 1000000, "Output budget must be 1-1000000 characters")
-        if args.command in ("init", "declare", "clear", "intake", "backup", "restore"):
-            # Refuse before any change: a committed write whose receipt cannot be printed is unreportable.
-            require(args.max_chars >= MIN_RECEIPT_CHARS,
-                    f"Mutations require a receipt budget of at least {MIN_RECEIPT_CHARS}")
-        if args.command == "init":
-            result = initialize(args.root)
-        elif args.command == "status":
-            result = status(args.root)
-        elif args.command == "list":
-            current = read(args.root)
-            require(current is not None, "Document-validity store is missing; run init first")
-            result = {"command": "list", **current.query(receipt=args.receipt, status=args.status,
-                                                         limit=args.limit, after=args.after)}
-        elif args.command == "backup":
-            result = backup(args.root)
-        elif args.command == "verify-backup":
-            result = {"command": "verify-backup", **verified_snapshot(args.snapshot)}
-        elif args.command == "restore":
-            result = restore(args.root, args.snapshot, args.expected_state)
-        else:
-            if args.command == "intake":
-                drafts = validity_file(contract.read_json(args.input)[0])
-            elif args.command == "declare":
-                drafts = [{"kind": "declare", "receipt_id": args.receipt, "effective_from": args.effective_from,
-                           "effective_to": args.effective_to, "superseded_by": args.superseded_by,
-                           "reason": args.reason, "source_receipt_id": args.source_receipt}]
-            else:
-                drafts = [{"kind": "clear", "receipt_id": args.receipt, "reason": args.reason}]
-            result = _write_receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
-        output = canonical({"notice": NOTICE, **result}) + "\n"
-        require(len(output) <= args.max_chars, "Complete output exceeds budget; no fields were truncated")
-        sys.stdout.write(output)
-        return 0
-    except (contract.ReviewError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        message = str(error) if isinstance(error, (contract.ReviewError, ValueError)) else type(error).__name__
-        print("validity: " + message, file=sys.stderr)
-        return 1
+    return sqlite_store.run_cli(
+        sys.modules[__name__], args, program="validity", notice=NOTICE, min_receipt_chars=MIN_RECEIPT_CHARS,
+        mutations=("declare", "clear", "intake"),
+        query_fn=lambda current, a: current.query(receipt=a.receipt, status=a.status, limit=a.limit, after=a.after),
+        mutate_fn=_mutate)
 
 
 if __name__ == "__main__":

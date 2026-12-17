@@ -13,21 +13,13 @@ reasons they have their own: a new review-event kind would change the review-eve
 every store pins, and a review-event append changes the review state Docling selections bind.
 """
 
-import argparse
 from contextlib import closing
 import hashlib
-import json
-from pathlib import Path
 import re
-import sqlite3
 import sys
-import uuid
 
-from tools import backups as snapshots
 from tools.review_events import event_store as store, review_events as contract, sqlite_store
-from tools.review_events.event_history import (
-    canonical, fingerprint, require, validate_actor, validate_request,
-)
+from tools.review_events.event_history import fingerprint, require, validate_actor
 
 
 SCHEMA = 1
@@ -269,83 +261,26 @@ def contract_hash():
 
 def inspect(connection):
     """``(state, records)`` after checking structure, both hash chains and every record."""
-    require(connection.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
-            "Not an agent-learning store")
-    require(connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA, "Unsupported store version")
-    require([r[0] for r in connection.execute("PRAGMA integrity_check")] == ["ok"], "SQLite integrity check failed")
-    require(not list(connection.execute("PRAGMA foreign_key_check")), "Foreign-key integrity check failed")
-    metadata = dict(connection.execute("SELECT key,value FROM metadata"))
-    require(set(metadata) == {"store_id", "created_at", "contract_hash", "authority"}, "Invalid store metadata")
-    require(metadata["authority"] == AUTHORITY and metadata["contract_hash"] == contract_hash(),
-            "Stored contract differs from installed contract; explicit migration required")
-    require(str(uuid.UUID(metadata["store_id"])) == metadata["store_id"], "Invalid store identity")
-    contract.timestamp(metadata["created_at"])
-    for name, sql in TRIGGERS.items():
-        row = connection.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
-        require(row is not None and row[0] == sql, "Append-only trigger missing or changed")
-    batches = [dict(r) for r in connection.execute("SELECT * FROM batches ORDER BY revision")]
-    rows = [dict(r) for r in connection.execute("SELECT * FROM entries ORDER BY sequence")]
-    previous, records, members = "", [], {}
-    for sequence, row in enumerate(rows, 1):
-        require(row["sequence"] == sequence and row["previous_hash"] == previous, "Broken entry hash chain")
-        record = json.loads(row["payload"], object_pairs_hook=contract.pairs)
-        require(isinstance(record, dict) and row["payload"] == canonical(record)
-                and row["payload_hash"] == fingerprint(record), "Entry payload hash mismatch")
-        check_record(record)
-        require(row["entry_id"] == entry_id(record), "Entry ID mismatch")
-        require(row["entry_hash"] == fingerprint({k: v for k, v in row.items() if k != "entry_hash"}),
-                "Entry chain integrity mismatch")
-        previous = row["entry_hash"]
-        records.append(record)
-        members.setdefault(row["revision"], []).append(record)
-    require(len(records) <= MAX_ENTRIES, "Store exceeds its entry bound")
-    previous_batch = ""
-    for revision, batch in enumerate(batches, 1):
-        require(batch["revision"] == revision and batch["previous_hash"] == previous_batch, "Broken batch chain")
-        require(batch["batch_hash"] == fingerprint({k: v for k, v in batch.items() if k != "batch_hash"}),
-                "Batch hash mismatch")
-        validate_actor(batch["actor"])
-        validate_request(batch["request_id"])
-        contract.timestamp(batch["committed_at"])
-        recorded = members.get(revision, [])
-        require(len(recorded) == batch["record_count"], "Batch record count mismatch")
-        require(all(record["actor"] == batch["actor"] for record in recorded),
-                "Entry actor differs from batch attribution")
-        previous_batch = batch["batch_hash"]
-    require(set(members) <= set(range(1, len(batches) + 1)), "Entry references an invalid batch")
+    metadata, revision, records, head_hash, batch_head_hash = STORE.inspect_chain(
+        connection, triggers=TRIGGERS, id_of=entry_id, check_record=check_record, max_entries=MAX_ENTRIES)
     _, history = replay(records)
     counts = {name: 0 for name in CURRENT}
     for versions in history.values():
         counts[versions[-1]["disposition"] if versions else "unreviewed"] += 1
-    state = {"store_id": metadata["store_id"], "revision": len(batches), "entries": len(records),
-             "learnings": len(history), "by_disposition": counts, "head_hash": previous,
-             "batch_head_hash": previous_batch, "authority": AUTHORITY, "contract_hash": metadata["contract_hash"]}
-    state["state_token"] = fingerprint(state)
+    state = STORE.build_state(metadata, revision, head_hash, batch_head_hash,
+                              {"entries": len(records), "learnings": len(history), "by_disposition": counts})
     return state, records
 
 
 STORE = sqlite_store.SqliteStore(
     directory="learnings", db_name=DB_NAME, application_id=APPLICATION_ID, schema=SCHEMA, ddl=DDL,
-    authority=AUTHORITY, label="Agent-learning", contract_hash=contract_hash, inspect=inspect)
+    authority=AUTHORITY, label="Agent-learning", contract_hash=contract_hash, inspect=inspect,
+    snapshot_cls=Snapshot, module_name=__name__)
 locations, schema_sql, initialize = STORE.locations, STORE.schema_sql, STORE.initialize
 snapshot, verified_snapshot, backup = STORE.snapshot, STORE.verified_snapshot, STORE.backup
 backup_inventory, prune, restore = STORE.backup_inventory, STORE.prune, STORE.restore
+read, status = STORE.read, STORE.status
 _registered, _exact = sqlite_store.registered, sqlite_store.exact
-
-
-def read(root):
-    """The validated ``Snapshot``, or None when no learning store was initialized."""
-    _, db, _ = locations(root)
-    if not db.exists():
-        return None
-    try:
-        with closing(store.connect(db)) as connection:
-            connection.execute("BEGIN")
-            return Snapshot(*inspect(connection))
-    except contract.ReviewError:
-        raise
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        raise contract.ReviewError("Cannot read validated agent-learning store: " + type(error).__name__) from error
 
 
 def draft(value):
@@ -392,88 +327,34 @@ def append(root, drafts, actor, request_id, expected_state=None):
     ``expected_state`` is optional: a recording agent has no way to follow the store's state, and
     request identity makes a retry idempotent. An operator may pin it to refuse a stale decision.
     """
-    validate_actor(actor)
-    validate_request(request_id)
-    require(isinstance(drafts, list) and 1 <= len(drafts) <= MAX_RECORDS,
-            f"A request records 1 to {MAX_RECORDS} entries")
-    drafts = [draft(value) for value in drafts]
-    require(expected_state is None or isinstance(expected_state, str) and HASH.fullmatch(expected_state) is not None,
-            "expected_state must be a state token")
-    input_hash = fingerprint(drafts)
-    home, db, backups = locations(root)
-    require(db.exists(), "Agent-learning store is missing; run init first")
+    drafts, input_hash, home, db, backups = STORE.prepare_append(
+        root, drafts, actor, request_id, expected_state,
+        max_records=MAX_RECORDS, item_noun="entries", normalize_draft=draft)
     with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
         state, existing = inspect(connection)
-        prior = connection.execute("SELECT * FROM batches WHERE request_id=?", (request_id,)).fetchone()
+        prior = STORE.idempotent_append(connection, state, actor=actor, request_id=request_id, input_hash=input_hash)
         if prior is not None:
-            require(prior["actor"] == actor and prior["input_hash"] == input_hash,
-                    "Request ID reused with a different actor or payload")
-            ids = [row[0] for row in connection.execute(
-                "SELECT entry_id FROM entries WHERE revision=? ORDER BY sequence", (prior["revision"],))]
-            return {"command": "append", "idempotent": True, **state, "committed_revision": prior["revision"],
-                    "entry_ids": ids, "backup": None, "retention": None}
+            return prior
         require(expected_state is None or state["state_token"] == expected_state,
                 "Stale state token; re-read status before writing")
         require(state["entries"] + len(drafts) <= MAX_ENTRIES,
                 f"The store is full ({MAX_ENTRIES} entries); an operator must back it up and plan a successor")
         ids = []
-        for number, value in enumerate(drafts):
+        for number in range(len(drafts)):
             digest = hashlib.sha256(f"{state['store_id']}:{request_id}:{number}".encode()).hexdigest()[:20]
             ids.append({"learning": "lrn-" + digest, "disposition": "dsp-" + digest})
         incoming = _records(root, drafts, actor, ids)
-        learnings, history = replay(existing)
-        replay(incoming, learnings, history)
-        taken, retention = snapshots.daily_snapshot(
-            backups, store_id=state["store_id"], take=lambda: snapshot(connection, backups, "daily"),
-            verify=verified_snapshot, errors=(contract.ReviewError,),
-            days=contract.policy.backup_retention_days(root))
-        committed = False
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            require(connection.execute("SELECT count(*) FROM batches").fetchone()[0] == state["revision"],
-                    "Store changed outside the writer lock")
-            revision = state["revision"] + 1
-            batch = {"revision": revision, "request_id": request_id, "actor": actor, "committed_at": store.now(),
-                     "input_hash": input_hash, "record_count": len(incoming),
-                     "previous_hash": state["batch_head_hash"]}
-            batch["batch_hash"] = fingerprint(batch)
-            connection.execute("INSERT INTO batches VALUES (?,?,?,?,?,?,?,?)", tuple(batch.values()))
-            previous = state["head_hash"]
-            for sequence, record in enumerate(incoming, state["entries"] + 1):
-                row = {"sequence": sequence, "entry_id": entry_id(record), "revision": revision,
-                       "payload": canonical(record), "payload_hash": fingerprint(record), "previous_hash": previous}
-                row["entry_hash"] = fingerprint(row)
-                connection.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?)", tuple(row.values()))
-                previous = row["entry_hash"]
-            connection.execute("COMMIT")
-            committed = True
-            store.seal(db)
-        except (OSError, sqlite3.Error, contract.ReviewError) as error:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            if committed:
-                raise contract.ReviewError(
-                    f"Write committed at revision {revision}, but post-commit durability failed. "
-                    "Do not resubmit as a new request; retry the same request or run backup.") from error
-            raise
-        state = inspect(connection)[0]
-        return {"command": "append", "idempotent": False, **state, "entry_ids": [entry_id(r) for r in incoming],
-                "backup": taken, "retention": retention}
-
-
-def status(root):
-    current = read(root)
-    require(current is not None, "Agent-learning store is missing; run init first")
-    return {"command": "status", **current.state}
+        learnings_by_id, history = replay(existing)
+        replay(incoming, learnings_by_id, history)
+        return STORE.commit_batch(
+            root, connection, db, backups, state, incoming, actor=actor, request_id=request_id,
+            input_hash=input_hash, start_sequence=state["entries"], id_of=entry_id)
 
 
 # ---------------------------------------------------------------------------------------------- command line
 
 def _json_option(text):
-    try:
-        return json.loads(text, object_pairs_hook=contract.pairs)
-    except ValueError as error:
-        raise contract.ReviewError("--citation must be a JSON object: " + str(error)) from error
+    return sqlite_store.json_option(text, "--citation")
 
 
 def _receipt(result):
@@ -483,14 +364,21 @@ def _receipt(result):
     return {name: result[name] for name in keep if name in result}
 
 
+def _mutate(args):
+    if args.command == "record":
+        drafts = [{"kind": args.kind, "summary": args.summary, "basis": args.basis, "detail": args.detail,
+                   "scope": args.scope, "citations": [_json_option(item) for item in args.citation],
+                   "tags": args.tag, "task_ref": args.task_ref, "session_ref": args.session_ref}]
+    elif args.command == "disposition":
+        drafts = [{"learning_id": args.learning_id, "disposition": args.outcome, "reason": args.reason,
+                   "superseded_by": args.superseded_by}]
+    else:
+        drafts = [{"learning_id": args.learning_id, "disposition": "retracted", "reason": args.reason}]
+    return _receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", type=Path, default=contract.ROOT)
-    parser.add_argument("--max-chars", type=int, default=60000)
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "status", "backup"):
-        sub.add_parser(name, allow_abbrev=False)
+    parser, sub = sqlite_store.common_parser(__doc__)
     listing = sub.add_parser("list", allow_abbrev=False, help="List recorded learnings with their disposition")
     listing.add_argument("--locator", help="Corpus citation locator, or the path of one")
     listing.add_argument("--receipt", help="Corpus citation receipt (D...)")
@@ -524,53 +412,15 @@ def main(argv=None):
         command.add_argument("--expected-state", help="Refuse unless the store is at this state token")
     for command in (disposition, retract):
         command.add_argument("--reason", required=True)
-    restore_command = sub.add_parser("restore", allow_abbrev=False)
-    restore_command.add_argument("snapshot", type=Path)
-    restore_command.add_argument("--expected-state")
-    verify = sub.add_parser("verify-backup", allow_abbrev=False)
-    verify.add_argument("snapshot", type=Path)
+    sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
-    try:
-        require(1 <= args.max_chars <= 1000000, "Output budget must be 1-1000000 characters")
-        if args.command in ("init", "record", "disposition", "retract", "backup", "restore"):
-            # Refuse before any change: a committed write whose receipt cannot be printed is unreportable.
-            require(args.max_chars >= MIN_RECEIPT_CHARS,
-                    f"Mutations require a receipt budget of at least {MIN_RECEIPT_CHARS}")
-        if args.command == "init":
-            result = initialize(args.root)
-        elif args.command == "status":
-            result = status(args.root)
-        elif args.command == "list":
-            current = read(args.root)
-            require(current is not None, "Agent-learning store is missing; run init first")
-            result = {"command": "list", **current.query(
-                locator=args.locator, receipt=args.receipt, kind=args.kind, tag=args.tag, text=args.text,
-                status=args.status, limit=args.limit, after=args.after)}
-        elif args.command == "backup":
-            result = backup(args.root)
-        elif args.command == "verify-backup":
-            result = {"command": "verify-backup", **verified_snapshot(args.snapshot)}
-        elif args.command == "restore":
-            result = restore(args.root, args.snapshot, args.expected_state)
-        else:
-            if args.command == "record":
-                drafts = [{"kind": args.kind, "summary": args.summary, "basis": args.basis, "detail": args.detail,
-                           "scope": args.scope, "citations": [_json_option(item) for item in args.citation],
-                           "tags": args.tag, "task_ref": args.task_ref, "session_ref": args.session_ref}]
-            elif args.command == "disposition":
-                drafts = [{"learning_id": args.learning_id, "disposition": args.outcome, "reason": args.reason,
-                           "superseded_by": args.superseded_by}]
-            else:
-                drafts = [{"learning_id": args.learning_id, "disposition": "retracted", "reason": args.reason}]
-            result = _receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
-        output = canonical({"notice": NOTICE, **result}) + "\n"
-        require(len(output) <= args.max_chars, "Complete output exceeds budget; no fields were truncated")
-        sys.stdout.write(output)
-        return 0
-    except (contract.ReviewError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, RecursionError) as error:
-        message = str(error) if isinstance(error, (contract.ReviewError, ValueError)) else type(error).__name__
-        print("learnings: " + message, file=sys.stderr)
-        return 1
+    return sqlite_store.run_cli(
+        sys.modules[__name__], args, program="learnings", notice=NOTICE, min_receipt_chars=MIN_RECEIPT_CHARS,
+        mutations=("record", "disposition", "retract"),
+        query_fn=lambda current, a: current.query(
+            locator=a.locator, receipt=a.receipt, kind=a.kind, tag=a.tag, text=a.text,
+            status=a.status, limit=a.limit, after=a.after),
+        mutate_fn=_mutate)
 
 
 if __name__ == "__main__":

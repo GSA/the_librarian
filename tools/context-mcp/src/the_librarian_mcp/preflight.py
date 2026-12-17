@@ -53,22 +53,30 @@ def module_command(config: Config, module: str, *arguments: str) -> list[str]:
     return [sys.executable, "-B", "-m", module, *arguments]
 
 
+def _runtime_probe(name: str, argv: list[str], config: Config, error_action: str,
+                   extract, default_action: str | None = None) -> dict:
+    check = run_check(name, argv, config, error_action)
+    if check["ok"]:
+        result = check["result"]
+        check.update(extract(result))
+        action = result.get("action")
+        check["action"] = action if default_action is None else (action or default_action)
+    return check
+
+
 def pdf_image_runtime(config: Config) -> dict:
     """Informational: whether cohort intake can read PDFs and images (the pinned Docling runtime).
 
     An unprovisioned runtime is not a failure; those files stay ``needs-runtime`` until it is.
     """
-    check = run_check(
+    return _runtime_probe(
         "pdf_image_runtime",
         module_command(config, "tools.extraction.pdf_image", "status", "--root", str(config.root)),
-        config, "Run python -m tools.extraction.pdf_image status --root ROOT and resolve its diagnostic.",
+        config,
+        "Run python -m tools.extraction.pdf_image status --root ROOT and resolve its diagnostic.",
+        lambda result: {"provisioned": result.get("provisioned") is True},
+        "PDF and image files in cohort intake are read through the pinned runtime.",
     )
-    if check["ok"]:
-        result = check["result"]
-        check["provisioned"] = result.get("provisioned") is True
-        check["action"] = result.get("action") or (
-            "PDF and image files in cohort intake are read through the pinned runtime.")
-    return check
 
 
 def legacy_converter_runtime(config: Config) -> dict:
@@ -76,18 +84,15 @@ def legacy_converter_runtime(config: Config) -> dict:
 
     An absent runtime is not a failure; those files stay ``needs-reader`` until it is provisioned.
     """
-    check = run_check(
+    return _runtime_probe(
         "legacy_converter_runtime",
         module_command(config, "tools.extraction.office_runtime", "status"),
-        config, "Run python -m tools.extraction.office_runtime status and resolve its diagnostic.",
+        config,
+        "Run python -m tools.extraction.office_runtime status and resolve its diagnostic.",
+        lambda result: {"provisioned": result.get("provisioned") is True,
+                        "ready": result.get("ready") is True},
+        "Legacy .doc/.xls/.ppt/.vsd files in cohort intake are converted by the sandboxed runtime.",
     )
-    if check["ok"]:
-        result = check["result"]
-        check["provisioned"] = result.get("provisioned") is True
-        check["ready"] = result.get("ready") is True
-        check["action"] = result.get("action") or (
-            "Legacy .doc/.xls/.ppt/.vsd files in cohort intake are converted by the sandboxed runtime.")
-    return check
 
 
 def format_coverage(config: Config) -> dict:
@@ -96,16 +101,13 @@ def format_coverage(config: Config) -> dict:
     Runs no fixture (``--no-run``), so it is cheap: it reports runtime availability and leaves the rest
     ``fixture-not-run``. ``python -m tools.format_coverage report`` runs the fixtures.
     """
-    check = run_check(
+    return _runtime_probe(
         "format_coverage",
         module_command(config, "tools.format_coverage", "status", "--no-run", "--root", str(config.root)),
-        config, "Run python -m tools.format_coverage report and resolve its diagnostic.",
+        config,
+        "Run python -m tools.format_coverage report and resolve its diagnostic.",
+        lambda result: {"unsupported": result.get("unsupported", [])},
     )
-    if check["ok"]:
-        result = check["result"]
-        check["unsupported"] = result.get("unsupported", [])
-        check["action"] = result.get("action")
-    return check
 
 
 START_ACTION = (
@@ -125,6 +127,13 @@ def server_arguments(config: Config) -> list[str]:
             "--max-source-chars", str(config.max_source_chars),
             "--max-output-chars", str(config.max_output_chars),
             "--max-results", str(config.max_results), "--timeout-seconds", str(config.timeout_seconds)]
+
+
+async def _call_json_tool(session, timed, name: str, arguments: dict) -> dict:
+    response = await timed(name, session.call_tool(name, arguments))
+    if response.is_error:
+        raise RuntimeError(f"{name} returned an error: {response.content[0].text[:500]}")
+    return json.loads(response.content[0].text)
 
 
 async def _fresh_session(command: list[str], config: Config, query: str, limit: float,
@@ -150,14 +159,9 @@ async def _fresh_session(command: list[str], config: Config, query: str, limit: 
     async with stdio_client(parameters, errlog=errlog) as (read, write):
         async with ClientSession(read, write) as session:
             await timed("initialize", session.initialize())
-            status = await timed("status", session.call_tool("status", {}))
-            if status.is_error:
-                raise RuntimeError(f"status returned an error: {status.content[0].text[:500]}")
-            status_payload = json.loads(status.content[0].text)
-            search = await timed("search", session.call_tool("search", {"query": query}))
-            if search.is_error:
-                raise RuntimeError(f"search returned an error: {search.content[0].text[:500]}")
-            if not isinstance(json.loads(search.content[0].text).get("hits"), list):
+            status_payload = await _call_json_tool(session, timed, "status", {})
+            search_payload = await _call_json_tool(session, timed, "search", {"query": query})
+            if not isinstance(search_payload.get("hits"), list):
                 raise RuntimeError("search returned no hits list")
     timings["total"] = round(time.monotonic() - begin, 3)
     return {"documents": status_payload.get("documents"), "fresh": status_payload.get("fresh")}
@@ -190,34 +194,40 @@ def fresh_start(config: Config, *, command: list[str] | None = None, query: str 
             "action": "Record these timings in the upgrade notes; the slowest step must stay under the client timeout."}
 
 
-def preflight(config: Config, *, refresh_index: bool = False, verify_start: bool = False,
-              server_command: list[str] | None = None, client_timeout: float = 60) -> dict:
-    checks = [run_check(
-        "runtime", [sys.executable, "-B", "-c", RUNTIME], config,
-        "Install the adapter's declared dependencies in this interpreter; do not alter the stores.",
-    )]
-    checks.append({
-        "name": "configuration", "ok": True, "root": str(config.root),
-        "context_module": config.context_module, "event_module": config.event_module,
-        "manifest": str(config.manifest), "index": str(config.db),
-        "action": "Use this absolute toolkit root and interpreter in the MCP client configuration.",
-    })
-    checks.append(run_check(
-        "schema_snapshots", module_command(config, "tools.schemas.export_schemas", "--check"),
-        config, "Review schema changes, regenerate schema-only snapshots and commit them with the code.",
-    ))
+def _core_checks(config: Config) -> list[dict]:
+    checks = [
+        run_check(
+            "runtime", [sys.executable, "-B", "-c", RUNTIME], config,
+            "Install the adapter's declared dependencies in this interpreter; do not alter the stores.",
+        ),
+        {
+            "name": "configuration", "ok": True, "root": str(config.root),
+            "context_module": config.context_module, "event_module": config.event_module,
+            "manifest": str(config.manifest), "index": str(config.db),
+            "action": "Use this absolute toolkit root and interpreter in the MCP client configuration.",
+        },
+        run_check(
+            "schema_snapshots", module_command(config, "tools.schemas.export_schemas", "--check"),
+            config, "Review schema changes, regenerate schema-only snapshots and commit them with the code.",
+        ),
+    ]
     for name, module in (("catalog", config.catalog_module),
                          ("review_events", "tools.review_events.event_store")):
         checks.append(run_check(
             name, module_command(config, module, "--root", str(config.root), "status"),
             config, "Inspect this authoritative store with its CLI; never rebuild it as an index.",
         ))
+    return checks
+
+
+def _index_checks(config: Config, prerequisites_ok: bool, *, refresh_index: bool) -> list[dict]:
     index_argv = module_command(
         config, config.context_module, "--root", str(config.root),
         "--manifest", str(config.manifest), "--db", str(config.db),
     )
+    checks = []
     if refresh_index:
-        if all(check["ok"] for check in checks):
+        if prerequisites_ok:
             checks.append(run_check(
                 "refresh_index", [*index_argv, "build"], config,
                 "Resolve the build diagnostic and retry explicitly; no store restore or initialization is automatic.",
@@ -232,9 +242,16 @@ def preflight(config: Config, *, refresh_index: bool = False, verify_start: bool
         "index", [*index_argv, "status"], config,
         "After maintained-context edits, run this command with --refresh-index; this refreshes only derived data.",
     ))
-    checks.append(pdf_image_runtime(config))
-    checks.append(legacy_converter_runtime(config))
-    checks.append(format_coverage(config))
+    return checks
+
+
+def preflight(config: Config, *, refresh_index: bool = False, verify_start: bool = False,
+              server_command: list[str] | None = None, client_timeout: float = 60) -> dict:
+    checks = _core_checks(config)
+    checks.extend(_index_checks(config, all(check["ok"] for check in checks),
+                                refresh_index=refresh_index))
+    checks.extend((pdf_image_runtime(config), legacy_converter_runtime(config),
+                   format_coverage(config)))
     if verify_start:
         checks.append(fresh_start(config, command=server_command, client_timeout=client_timeout))
     return {

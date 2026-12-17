@@ -83,15 +83,117 @@ _TYPES = {"string": lambda v: type(v) is str, "integer": lambda v: type(v) is in
 _IGNORED = {"title", "description"}
 
 
+_SCALAR_TYPES = (str, int, bool, type(None))
+
+
 class _NotCompilable(Exception):
     pass
 
 
 def _exact(value):
     """A scalar compared by Python type and value (``False`` is not ``0``, ``1.0`` is not ``1``)."""
-    if type(value) not in (str, int, bool, type(None)):
+    if type(value) not in _SCALAR_TYPES:
         raise _NotCompilable
     return type(value), value
+
+
+def _compile_ref(rule, defs, trail, format_checker):
+    name = rule[len("#/$defs/"):] if isinstance(rule, str) and rule.startswith("#/$defs/") else None
+    if name is None or name in trail or not isinstance(defs.get(name), dict):
+        raise _NotCompilable
+    return _compile(defs[name], defs, trail + (name,), format_checker)
+
+
+def _compile_type(rule, *_):
+    kinds = rule if isinstance(rule, list) else [rule]
+    checks = [_TYPES.get(kind) for kind in kinds]
+    if not kinds or None in checks:
+        raise _NotCompilable
+    if len(checks) == 1:
+        check = checks[0]
+        return lambda v: check(v)
+    return lambda v, cs=checks: any(c(v) for c in cs)
+
+
+def _compile_enum(rule, *_):
+    if not isinstance(rule, list):
+        raise _NotCompilable
+    allowed = {_exact(item) for item in rule}
+    return lambda v, allowed=allowed: type(v) in _SCALAR_TYPES and (type(v), v) in allowed
+
+
+def _compile_const(rule, *_):
+    wanted = _exact(rule)
+    return lambda v, wanted=wanted: type(v) in _SCALAR_TYPES and (type(v), v) == wanted
+
+
+def _compile_additional_properties(rule, *_):
+    if rule is not False and not isinstance(rule, dict):
+        raise _NotCompilable
+    return None
+
+
+def _compile_unique_items(rule, *_):
+    if rule is not True:
+        raise _NotCompilable
+    # Only strings are proven unique here; any other item makes the full walk decide.
+    return lambda v: type(v) is not list or (all(type(x) is str for x in v) and len(set(v)) == len(v))
+
+
+def _compile_format(rule, _defs, _trail, format_checker):
+    if format_checker is None:
+        raise _NotCompilable
+    return lambda v, name=rule: format_checker.conforms(v, name)
+
+
+def _compile_pattern(rule, *_):
+    matcher = re.compile(rule).search
+    return lambda v, matcher=matcher: type(v) is not str or matcher(v) is not None
+
+
+_KEYWORD_COMPILERS = {
+    "$ref": _compile_ref,
+    "type": _compile_type,
+    "enum": _compile_enum,
+    "const": _compile_const,
+    "required": lambda rule, *_: (lambda v, names=tuple(rule): type(v) is not dict or all(n in v for n in names)),
+    "properties": lambda *_args: None,
+    "additionalProperties": _compile_additional_properties,
+    "items": lambda rule, defs, trail, fc: (
+        lambda v, item=_compile(rule, defs, trail, fc): type(v) is not list or all(item(x) for x in v)),
+    "oneOf": lambda rule, defs, trail, fc: (
+        lambda v, branches=[_compile(sub, defs, trail, fc) for sub in rule]: sum(1 for b in branches if b(v)) == 1),
+    "minItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) >= n),
+    "maxItems": lambda rule, *_: (lambda v, n=rule: type(v) is not list or len(v) <= n),
+    "uniqueItems": _compile_unique_items,
+    "minLength": lambda rule, *_: (lambda v, n=rule: type(v) is not str or len(v) >= n),
+    "maxLength": lambda rule, *_: (lambda v, n=rule: type(v) is not str or len(v) <= n),
+    "minimum": lambda rule, *_: (lambda v, n=rule: type(v) is not int or v >= n),
+    "pattern": _compile_pattern,
+    "format": _compile_format,
+}
+
+
+def _compile_members(node, defs, trail, format_checker):
+    props = {name: _compile(sub, defs, trail, format_checker)
+             for name, sub in node.get("properties", {}).items()}
+    closed = node.get("additionalProperties") is False
+    extra = node.get("additionalProperties")
+    extra = _compile(extra, defs, trail, format_checker) if isinstance(extra, dict) else None
+
+    def members(value):
+        if type(value) is not dict:
+            return True
+        for key, member in value.items():
+            test = props.get(key)
+            if test is None:
+                if closed or (extra is not None and not extra(member)):
+                    return False
+            elif not test(member):
+                return False
+        return True
+
+    return members
 
 
 def _compile(node, defs, trail, format_checker):
@@ -104,85 +206,17 @@ def _compile(node, defs, trail, format_checker):
     if not isinstance(node, dict):
         raise _NotCompilable
     tests = []
-    props = {}
     for keyword, rule in node.items():
         if keyword in _IGNORED:
             continue
-        if keyword == "$ref":
-            name = rule[len("#/$defs/"):] if isinstance(rule, str) and rule.startswith("#/$defs/") else None
-            if name is None or name in trail or not isinstance(defs.get(name), dict):
-                raise _NotCompilable
-            tests.append(_compile(defs[name], defs, trail + (name,), format_checker))
-        elif keyword == "type":
-            kinds = rule if isinstance(rule, list) else [rule]
-            checks = [_TYPES.get(kind) for kind in kinds]
-            if not kinds or None in checks:
-                raise _NotCompilable
-            tests.append((lambda c: lambda v: c(v))(checks[0]) if len(checks) == 1
-                         else (lambda cs: lambda v: any(c(v) for c in cs))(checks))
-        elif keyword == "enum":
-            if not isinstance(rule, list):
-                raise _NotCompilable
-            allowed = {_exact(item) for item in rule}
-            tests.append(lambda v, allowed=allowed: type(v) in (str, int, bool, type(None)) and (type(v), v) in allowed)
-        elif keyword == "const":
-            wanted = _exact(rule)
-            tests.append(lambda v, wanted=wanted: type(v) in (str, int, bool, type(None)) and (type(v), v) == wanted)
-        elif keyword == "required":
-            names = tuple(rule)
-            tests.append(lambda v, names=names: type(v) is not dict or all(n in v for n in names))
-        elif keyword == "properties":
-            props = {name: _compile(sub, defs, trail, format_checker) for name, sub in rule.items()}
-        elif keyword == "additionalProperties":
-            if rule is not False and not isinstance(rule, dict):
-                raise _NotCompilable
-        elif keyword == "items":
-            item = _compile(rule, defs, trail, format_checker)
-            tests.append(lambda v, item=item: type(v) is not list or all(item(x) for x in v))
-        elif keyword == "oneOf":
-            branches = [_compile(sub, defs, trail, format_checker) for sub in rule]
-            tests.append(lambda v, branches=branches: sum(1 for b in branches if b(v)) == 1)
-        elif keyword == "minItems":
-            tests.append(lambda v, n=rule: type(v) is not list or len(v) >= n)
-        elif keyword == "maxItems":
-            tests.append(lambda v, n=rule: type(v) is not list or len(v) <= n)
-        elif keyword == "uniqueItems":
-            if rule is not True:
-                raise _NotCompilable
-            # Only strings are proven unique here; any other item makes the full walk decide.
-            tests.append(lambda v: type(v) is not list or (all(type(x) is str for x in v) and len(set(v)) == len(v)))
-        elif keyword == "minLength":
-            tests.append(lambda v, n=rule: type(v) is not str or len(v) >= n)
-        elif keyword == "maxLength":
-            tests.append(lambda v, n=rule: type(v) is not str or len(v) <= n)
-        elif keyword == "minimum":
-            tests.append(lambda v, n=rule: type(v) is not int or v >= n)
-        elif keyword == "pattern":
-            matcher = re.compile(rule).search
-            tests.append(lambda v, matcher=matcher: type(v) is not str or matcher(v) is not None)
-        elif keyword == "format":
-            if format_checker is None:
-                raise _NotCompilable
-            tests.append(lambda v, name=rule: format_checker.conforms(v, name))
-        else:
+        compiler = _KEYWORD_COMPILERS.get(keyword)
+        if compiler is None:
             raise _NotCompilable
+        test = compiler(rule, defs, trail, format_checker)
+        if test is not None:
+            tests.append(test)
     if "properties" in node or node.get("additionalProperties") is False:
-        closed = node.get("additionalProperties") is False
-        extra = node.get("additionalProperties")
-        extra = _compile(extra, defs, trail, format_checker) if isinstance(extra, dict) else None
-
-        def members(value):
-            if type(value) is not dict:
-                return True
-            for key, member in value.items():
-                test = props.get(key)
-                if test is None:
-                    if closed or (extra is not None and not extra(member)):
-                        return False
-                elif not test(member):
-                    return False
-            return True
-        tests.append(members)
+        tests.append(_compile_members(node, defs, trail, format_checker))
     if len(tests) == 1:
         return tests[0]
     return lambda value: all(test(value) for test in tests)
@@ -314,96 +348,98 @@ def schema_validate(bundle, schema=None, *, root=None):
     require(type(bundle["schema_version"]) is int, "schema_version must be an integer")
 
 
-def validate(bundle, root=ROOT, *, schema=None, stored=False, known=None, taken=None):
-    """Validate ``bundle``. ``known(event_id)`` returns an already validated event, and
-    ``taken(event_id)`` the event that corrects it, so a delta of new events is checked against a
-    validated history without handing that history in again (Kata m0tg); without them the bundle
-    must stand alone."""
-    root = safe_path(root)
-    schema_validate(bundle, schema, root=root)
-    events = {}
-    lookup = known or (lambda event_id: None)
-    for event in bundle["events"]:
-        event_id = event["event_id"]
-        require(event_id not in events and lookup(event_id) is None, "Duplicate event ID")
-        events[event_id] = event
-        source, scope, counts, provenance = (event[k] for k in ("source", "scope", "counts", "provenance"))
-        relative(source["locator"])
-        if source["parent_locator"] is not None:
-            relative(source["parent_locator"])
-        require((source["checksum"]["basis"] == "unknown") == (source["checksum"]["sha256"] is None),
-                "Checksum basis/value mismatch")
-        require("unspecified" not in scope["content"] or len(scope["content"]) == 1,
-                "Unspecified content cannot assert additional dimensions")
-        require("unspecified" not in scope["content"] or bool(event["uncertainties"]),
-                "Unclassified content requires explicit uncertainty")
-        require(bool(event["handling"]), "Explicit source handling is required")
-        recorded = timestamp(event["recorded_at"])
-        if event["reviewed_on"] is not None:
-            require(date.fromisoformat(event["reviewed_on"]) <= recorded.date(), "Review date is after recording")
-        require(event["outcome"] not in ("pending", "unreadable") or event["reviewed_on"] is None,
-                "Pending/unreadable scope cannot assert a completed review date")
-        require(event["outcome"] not in ("pending", "unreadable", "dispositioned") or event["reason"] is not None,
-                "Pending, unreadable and dispositioned outcomes need an explicit reason")
-        require(not any(x is None for x in (event["reviewer"], event["reviewed_on"], source["source_id"],
-                                           source["checksum"]["sha256"], *counts.values()))
-                or bool(event["uncertainties"]), "Unknown metadata/counts require explicit uncertainty")
-        require(all(v is None or type(v) is int for v in counts.values()), "Counts require integer tokens")
-        known = [v for k, v in counts.items() if k != "total" and v is not None]
-        if counts["total"] is not None:
-            require(sum(known) <= counts["total"], "Counts exceed declared total")
-            if len(known) == 4:
-                require(sum(known) == counts["total"], "Known counts do not partition the declared scope")
-        outcome = event["outcome"]
-        if outcome != "partial":
-            require(all(v == 0 for k, v in counts.items() if k not in ("total", outcome)),
-                    "Single-outcome scope has incompatible counts")
-            require(counts[outcome] is None or counts[outcome] > 0, "Outcome cannot have zero matching units")
-        else:
-            require(counts["reviewed"] is None or counts["reviewed"] > 0, "Partial review needs reviewed scope")
-            require(counts["pending"] is None or counts["unreadable"] is None
-                    or counts["pending"] + counts["unreadable"] > 0, "Partial review needs remaining scope")
-        if counts["total"] is not None:
-            if outcome == "partial":
-                minimum_unknown = int(counts["reviewed"] is None)
-                minimum_unknown += int(sum(counts[k] or 0 for k in ("pending", "unreadable")) == 0)
-            else:
-                minimum_unknown = int(counts[outcome] is None)
-            require(sum(known) + minimum_unknown <= counts["total"],
-                    "Declared total leaves no capacity for the required outcome")
-        ranged = scope["extent"] == "selected_ranges"
-        require(ranged == bool(scope["ranges"]), "Range extent mismatch")
-        if not ranged:
-            require(scope["coordinates"] == "not_applicable", "Unexpected coordinate convention")
-        else:
-            require(scope["unit"] in ("line", "character", "page"), "Range unit is unsupported")
-            require(scope["coordinates"] != "not_applicable", "Ranges need an explicit coordinate convention")
-            previous, total = -1, 0
-            inclusive = scope["coordinates"] == "one_based_inclusive"
-            for span in scope["ranges"]:
-                start, end = span["start"], span["end"]
-                require(type(start) is int and type(end) is int, "Range coordinates require integer tokens")
-                require(start >= int(inclusive) and end >= start + int(not inclusive), "Invalid range bounds")
-                require(start > previous if inclusive else start >= previous, "Unsorted or overlapping ranges")
-                total += end - start + int(inclusive)
-                previous = end
-            require(counts["total"] == total, "Range length does not match the scoped total")
-        if "attachments" in scope["content"]:
-            require(source["parent_locator"] is not None, "Attachment scope requires a parent locator")
-        if provenance["origin"] == "agent_review" and stored:
-            require(re.fullmatch(r"D0*[1-9][0-9]*", source["receipt_id"]) is not None,
-                    "Agent review requires a real receipt identity")
-            require(source["source_id"] is None or re.fullmatch(r"S[1-9][0-9]*", source["source_id"]) is not None,
-                    "Agent review requires a real or explicitly unknown source identity")
-            require(provenance["record"] is None and provenance["mapping_version"] is None
-                    and not provenance["unmapped_fields"], "Native review cannot claim legacy import provenance")
-            require(all(e["kind"] == "agent_statement" and e["pointer"] is None for e in event["evidence"]),
-                    "Native evidence must be explicitly attributed agent statements")
-            require(event["reviewer"] is not None, "Native review requires an attributed agent")
-            if event["outcome"] in ("reviewed", "partial"):
-                require(event["reviewed_on"] is not None, "Native completed review requires its review date")
-        else:
-            require(False, "Only attributed native review events are supported")
+def _validate_counts(counts, outcome):
+    require(all(v is None or type(v) is int for v in counts.values()), "Counts require integer tokens")
+    known = [v for k, v in counts.items() if k != "total" and v is not None]
+    if counts["total"] is not None:
+        require(sum(known) <= counts["total"], "Counts exceed declared total")
+        if len(known) == 4:
+            require(sum(known) == counts["total"], "Known counts do not partition the declared scope")
+    if outcome != "partial":
+        require(all(v == 0 for k, v in counts.items() if k not in ("total", outcome)),
+                "Single-outcome scope has incompatible counts")
+        require(counts[outcome] is None or counts[outcome] > 0, "Outcome cannot have zero matching units")
+    else:
+        require(counts["reviewed"] is None or counts["reviewed"] > 0, "Partial review needs reviewed scope")
+        require(counts["pending"] is None or counts["unreadable"] is None
+                or counts["pending"] + counts["unreadable"] > 0, "Partial review needs remaining scope")
+    if counts["total"] is None:
+        return
+    if outcome == "partial":
+        minimum_unknown = int(counts["reviewed"] is None)
+        minimum_unknown += int(sum(counts[k] or 0 for k in ("pending", "unreadable")) == 0)
+    else:
+        minimum_unknown = int(counts[outcome] is None)
+    require(sum(known) + minimum_unknown <= counts["total"],
+            "Declared total leaves no capacity for the required outcome")
+
+
+def _validate_scope(scope, source, counts):
+    ranged = scope["extent"] == "selected_ranges"
+    require(ranged == bool(scope["ranges"]), "Range extent mismatch")
+    if not ranged:
+        require(scope["coordinates"] == "not_applicable", "Unexpected coordinate convention")
+    else:
+        require(scope["unit"] in ("line", "character", "page"), "Range unit is unsupported")
+        require(scope["coordinates"] != "not_applicable", "Ranges need an explicit coordinate convention")
+        previous, total = -1, 0
+        inclusive = scope["coordinates"] == "one_based_inclusive"
+        for span in scope["ranges"]:
+            start, end = span["start"], span["end"]
+            require(type(start) is int and type(end) is int, "Range coordinates require integer tokens")
+            require(start >= int(inclusive) and end >= start + int(not inclusive), "Invalid range bounds")
+            require(start > previous if inclusive else start >= previous, "Unsorted or overlapping ranges")
+            total += end - start + int(inclusive)
+            previous = end
+        require(counts["total"] == total, "Range length does not match the scoped total")
+    if "attachments" in scope["content"]:
+        require(source["parent_locator"] is not None, "Attachment scope requires a parent locator")
+
+
+def _validate_agent_review(event, source, provenance, stored):
+    require(provenance["origin"] == "agent_review" and stored,
+            "Only attributed native review events are supported")
+    require(re.fullmatch(r"D0*[1-9][0-9]*", source["receipt_id"]) is not None,
+            "Agent review requires a real receipt identity")
+    require(source["source_id"] is None or re.fullmatch(r"S[1-9][0-9]*", source["source_id"]) is not None,
+            "Agent review requires a real or explicitly unknown source identity")
+    require(provenance["record"] is None and provenance["mapping_version"] is None
+            and not provenance["unmapped_fields"], "Native review cannot claim legacy import provenance")
+    require(all(e["kind"] == "agent_statement" and e["pointer"] is None for e in event["evidence"]),
+            "Native evidence must be explicitly attributed agent statements")
+    require(event["reviewer"] is not None, "Native review requires an attributed agent")
+    if event["outcome"] in ("reviewed", "partial"):
+        require(event["reviewed_on"] is not None, "Native completed review requires its review date")
+
+
+def _validate_event(event, stored):
+    source, scope, counts, provenance = (event[k] for k in ("source", "scope", "counts", "provenance"))
+    relative(source["locator"])
+    if source["parent_locator"] is not None:
+        relative(source["parent_locator"])
+    require((source["checksum"]["basis"] == "unknown") == (source["checksum"]["sha256"] is None),
+            "Checksum basis/value mismatch")
+    require("unspecified" not in scope["content"] or len(scope["content"]) == 1,
+            "Unspecified content cannot assert additional dimensions")
+    require("unspecified" not in scope["content"] or bool(event["uncertainties"]),
+            "Unclassified content requires explicit uncertainty")
+    require(bool(event["handling"]), "Explicit source handling is required")
+    recorded = timestamp(event["recorded_at"])
+    if event["reviewed_on"] is not None:
+        require(date.fromisoformat(event["reviewed_on"]) <= recorded.date(), "Review date is after recording")
+    require(event["outcome"] not in ("pending", "unreadable") or event["reviewed_on"] is None,
+            "Pending/unreadable scope cannot assert a completed review date")
+    require(event["outcome"] not in ("pending", "unreadable", "dispositioned") or event["reason"] is not None,
+            "Pending, unreadable and dispositioned outcomes need an explicit reason")
+    require(not any(x is None for x in (event["reviewer"], event["reviewed_on"], source["source_id"],
+                                       source["checksum"]["sha256"], *counts.values()))
+            or bool(event["uncertainties"]), "Unknown metadata/counts require explicit uncertainty")
+    _validate_counts(counts, event["outcome"])
+    _validate_scope(scope, source, counts)
+    _validate_agent_review(event, source, provenance, stored)
+
+
+def _validate_links(events, lookup, taken):
     successors = {}
     for event in events.values():
         for relation in event["relationships"]:
@@ -425,6 +461,24 @@ def validate(bundle, root=ROOT, *, schema=None, stored=False, known=None, taken=
             require(event["scope"] == prior["scope"], "Correction crosses declared scope")
             require(timestamp(event["recorded_at"]) > timestamp(prior["recorded_at"]),
                     "Correction must be recorded after its predecessor")
+    return len(successors)
+
+
+def validate(bundle, root=ROOT, *, schema=None, stored=False, known=None, taken=None):
+    """Validate ``bundle``. ``known(event_id)`` returns an already validated event, and
+    ``taken(event_id)`` the event that corrects it, so a delta of new events is checked against a
+    validated history without handing that history in again (Kata m0tg); without them the bundle
+    must stand alone."""
+    root = safe_path(root)
+    schema_validate(bundle, schema, root=root)
+    events = {}
+    lookup = known or (lambda event_id: None)
+    for event in bundle["events"]:
+        event_id = event["event_id"]
+        require(event_id not in events and lookup(event_id) is None, "Duplicate event ID")
+        events[event_id] = event
+        _validate_event(event, stored)
+    superseded = _validate_links(events, lookup, taken)
     return {"valid": True, "authority": bundle["authority"], "events": len(events),
-            "active_events": len(events) - len(successors), "superseded_events": len(successors),
+            "active_events": len(events) - superseded, "superseded_events": superseded,
             "boundary": "Contract validity is not review verification, intake disposition or acceptance."}

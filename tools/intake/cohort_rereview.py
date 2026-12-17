@@ -99,6 +99,44 @@ def _stale(c, args):
     return bool(known) and args["rendition_sha256"] not in known
 
 
+def _select_rendition_group(root, c, every, policy_sha, with_docs,
+                            include_current_deferred, include_older_rejected, snapshot):
+    """Decide one rendition's chain-head group: ``(selected_head, None)`` or ``(None, skip_reason)``."""
+    codes = {h["code"] or "" for h in every}
+    heads = sorted([h for h in every if h["args"]["policy_sha256"] == policy_sha] or every,
+                   key=lambda h: h["corr"])
+    # A succeeded review settles its rendition, except that a current-policy one whose
+    # selection is unfinished (interrupted, or the manifest was full) is resumed.
+    reviewed = [h for h in every if h["review"] == "succeeded"]
+    selecting = [h for h in reviewed if h["select"] in cohort_review.RUNNABLE | {"blocked"}
+                 and h["args"]["policy_sha256"] == policy_sha]
+    if reviewed and len(selecting) < len(reviewed):
+        return None, "reviewed"
+    if selecting:
+        return {**selecting[0], "reason": "resume"}, None
+    rejected = [h for h in every if (h["code"] or "").startswith("standing-rejected-")]
+    current = any(h["args"]["policy_sha256"] == policy_sha for h in every)
+    reconsidered = (include_older_rejected and rejected
+                    and all(h["args"]["policy_sha256"] != policy_sha for h in rejected))
+    if rejected and not reconsidered:
+        return None, "rejected"
+    if reconsidered and not current:
+        head = sorted(rejected, key=lambda h: h["corr"])[-1]
+        if with_docs and _stale(c, head["args"]):
+            return None, "stale-rendition"
+        return {**head, "reason": "older-policy-rejected"}, None
+    if "standing-exception-prohibited-scope" in codes:
+        return None, "out-of-scope"
+    if with_docs and _stale(c, heads[0]["args"]):
+        return None, "stale-rendition"
+    if runnable := [h for h in heads if h["review"] in cohort_review.RUNNABLE]:
+        return {**runnable[0], "reason": "resume"}, None
+    reason, skip = _reason(root, heads[0], policy_sha, include_current_deferred, snapshot)
+    if reason is None:
+        return None, skip or "unknown"
+    return {**heads[0], "reason": reason}, None
+
+
 def select(root, c, policy_sha, include_current_deferred=False, include_older_rejected=False):
     """``(selected, skipped)`` from the ledger on connection ``c``; reads, never writes.
 
@@ -118,42 +156,13 @@ def select(root, c, policy_sha, include_current_deferred=False, include_older_re
     with_docs = docs.present(c)
     selected, skipped = [], Counter()
     for _, every in sorted(groups.items()):
-        codes = {h["code"] or "" for h in every}
-        heads = sorted([h for h in every if h["args"]["policy_sha256"] == policy_sha] or every,
-                       key=lambda h: h["corr"])
-        # A succeeded review settles its rendition, except that a current-policy one whose
-        # selection is unfinished (interrupted, or the manifest was full) is resumed.
-        reviewed = [h for h in every if h["review"] == "succeeded"]
-        selecting = [h for h in reviewed if h["select"] in cohort_review.RUNNABLE | {"blocked"}
-                     and h["args"]["policy_sha256"] == policy_sha]
-        rejected = [h for h in every if (h["code"] or "").startswith("standing-rejected-")]
-        current = any(h["args"]["policy_sha256"] == policy_sha for h in every)
-        reconsidered = (include_older_rejected and rejected
-                        and all(h["args"]["policy_sha256"] != policy_sha for h in rejected))
-        if reviewed and len(selecting) < len(reviewed):
-            skipped["reviewed"] += 1
-        elif selecting:
-            selected.append({**selecting[0], "reason": "resume"})
-        elif rejected and not reconsidered:
-            skipped["rejected"] += 1
-        elif reconsidered and not current:
-            head = sorted(rejected, key=lambda h: h["corr"])[-1]
-            if with_docs and _stale(c, head["args"]):
-                skipped["stale-rendition"] += 1
-            else:
-                selected.append({**head, "reason": "older-policy-rejected"})
-        elif "standing-exception-prohibited-scope" in codes:
-            skipped["out-of-scope"] += 1
-        elif with_docs and _stale(c, heads[0]["args"]):
-            skipped["stale-rendition"] += 1
-        elif runnable := [h for h in heads if h["review"] in cohort_review.RUNNABLE]:
-            selected.append({**runnable[0], "reason": "resume"})
+        chosen, skip = _select_rendition_group(
+            root, c, every, policy_sha, with_docs,
+            include_current_deferred, include_older_rejected, snapshot)
+        if chosen is not None:
+            selected.append(chosen)
         else:
-            reason, skip = _reason(root, heads[0], policy_sha, include_current_deferred, snapshot)
-            if reason is None:
-                skipped[skip or "unknown"] += 1
-            else:
-                selected.append({**heads[0], "reason": reason})
+            skipped[skip] += 1
     return selected, dict(skipped)
 
 
