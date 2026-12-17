@@ -44,7 +44,7 @@ def canonical_expectations(connection, case):
         row = connection.execute("SELECT s.locator FROM aliases a JOIN sections s ON s.id=a.section_id "
                                  "WHERE a.locator=?", (locator,)).fetchone()
         named.append(locator if row is None else row[0])
-    return {**case, "expect_locators": named}
+    return {**case, "expect_locators": list(dict.fromkeys(named))}
 
 
 def score(case, result, elapsed_ms):

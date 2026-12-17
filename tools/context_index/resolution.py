@@ -33,8 +33,10 @@ def _normalize(text):
 
 
 def section_hash(text):
-    """The content hash of one section's Markdown (``anchors.section_sha256``)."""
-    return anchors.section_sha256(text.encode("utf-8"))
+    """The content hash of one section's Markdown (``anchors.section_sha256``); a document's docbank
+    envelope is metadata and is left out, as the grammar's document hash leaves it out."""
+    data = text.encode("utf-8")
+    return anchors.section_sha256(data[anchors.envelope_length(data):])
 
 
 def _result(requested, status, **values):

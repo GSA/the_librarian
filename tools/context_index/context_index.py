@@ -66,6 +66,7 @@ def engine_fingerprint():
         no_symlinks(Path(__file__).with_name("conflicts.py")),
         no_symlinks(Path(__file__).with_name("confidence.py")),
         no_symlinks(Path(__file__).with_name("inline_data.py")),
+        no_symlinks(Path(__file__).with_name("anchors.py")),
         no_symlinks(Path(policy.__file__)),
     )))
 

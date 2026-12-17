@@ -9,7 +9,7 @@ import os
 import unittest
 
 from tests import docbank_anchor_fixture as fixture
-from tools.context_index import anchors, context_index as index
+from tools.context_index import anchors, context_index as index, resolution
 
 
 class MirrorIsPinned(unittest.TestCase):
@@ -37,6 +37,11 @@ class LocalAnchorsEqualDocbank(unittest.TestCase):
                 got = [{key: section.get(key) for key in want[0]} for section in found["sections"]]
                 self.assertEqual(got, want)
                 self.assertEqual(found["fallback_anchors"], expected["fallback_anchors"])
+
+    def test_the_resolver_hashes_a_document_as_the_fixture_does_without_the_envelope(self):
+        for name, text, expected in fixture.cases():
+            with self.subTest(case=name):
+                self.assertEqual(resolution.section_hash(text), expected["sections"][0]["content_sha256"])
 
     def test_the_local_index_exposes_each_heading_anchor_and_leaf_alias(self):
         for name, text, expected in fixture.cases():

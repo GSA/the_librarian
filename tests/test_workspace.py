@@ -917,11 +917,21 @@ class WorkspaceTests(WorkspaceCase):
                  ROOT / "tools/context_index/renditions.py", qualification_path,
                  ROOT / "tools/context_index/packets.py", ROOT / "tools/context_index/conflicts.py",
                  ROOT / "tools/context_index/confidence.py",
-                 ROOT / "tools/context_index/inline_data.py", Path(policy.__file__)]
+                 ROOT / "tools/context_index/inline_data.py", ROOT / "tools/context_index/anchors.py",
+                 Path(policy.__file__)]
         contents = {path: path.read_bytes() for path in paths}
         with patch.object(Path, "read_bytes", autospec=True,
                           side_effect=lambda path: contents[path]
                           + (b"# changed" if path == qualification_path else b"")):
+            self.assertNotEqual(index.engine_fingerprint(), before)
+
+    def test_the_anchor_grammar_is_bound_into_engine_fingerprint(self):
+        """Kata dhtr: a grammar change makes an index built under the old one stale."""
+        grammar = ROOT / "tools/context_index/anchors.py"
+        before = index.engine_fingerprint()
+        with patch.object(Path, "read_bytes", autospec=True,
+                          side_effect=lambda path, real=Path.read_bytes: real(path)
+                          + (b"# changed" if path == grammar else b"")):
             self.assertNotEqual(index.engine_fingerprint(), before)
 
     def test_docling_review_state_binds_freshness_and_failed_rebuild_preserves_index(self):

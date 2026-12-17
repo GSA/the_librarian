@@ -175,6 +175,12 @@ class GenerateTests(EvalWorkspace):
 
 
 class RunTests(EvalWorkspace):
+    def test_a_flat_alias_and_the_sections_anchor_name_one_section_and_count_once(self):
+        card = self.scorecard([case(id="both", query="hohmann", expect_locators=[
+            "documents/orbit.md#transfer-windows", "documents/orbit.md#orbital-mechanics/transfer-windows"])])
+        [outcome] = card["cases"]
+        self.assertEqual((outcome["status"], outcome["expected"], outcome["found"]), ("pass", 1, 1))
+
     def test_scores_hits_ranks_misses_must_not_absence_and_confidence(self):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE document_confidence SET level='low', label=? WHERE path=?",

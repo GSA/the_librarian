@@ -26,9 +26,15 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   hash, line span and `page-<n>` / `line-<n>` fallback the fixture lists. The docbank-backend case is skipped
   until that backend exists (Kata ezpw); docbank pins the same fixture with its own
   `TestSectionAnchorGoldenV1`.
+- **Fallback anchors.** `page-<n>` and `line-<n>` for text before the first heading are quotation-placement
+  anchors in docbank: they have no section or content hash. `anchors.describe` produces them and the fixture
+  pins them, but the local Markdown index does not build sections for them, so `resolve` of such a locator on a
+  Markdown preamble is `missing` (fail closed). Rendition line records already carry `line-<n>` sections.
+  Indexing preamble spans is a separate change because it adds sections to search.
 - **Resolve port call.** `Retriever.resolve(locator, expected_content_sha256=None, claim=None)` returns a
   body-free result: `status` (`resolved`, `stale`, `missing`, `superseded`), `tier`, `resolved_locator`,
-  `resolved_anchor`, and `content_sha256` (or `current_content_sha256` when stale). The local backend
+  `resolved_anchor`, and `content_sha256` (or `current_content_sha256` when stale), hashed as the grammar hashes a section (a docbank
+  envelope is not part of a document's hash). The local backend
   (`tools/context_index/resolution.py`) does exact anchor or alias, and, when the anchor is gone and the caller
   gave a quote, the claim-quote fallback: the one section of the same document whose own text holds the
   whitespace-collapsed quote (tier `claim-quote`; a quote in several sections or none stays `missing`). It
