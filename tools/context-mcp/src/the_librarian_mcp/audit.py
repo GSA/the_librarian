@@ -220,12 +220,12 @@ class Log:
         self.sync_directory()
         os.unlink(self.path)
 
-    def write(self, *, tool, arguments, outcome, text, started_at, completed_at,
-              duration_ms, error_type=None):
+    def _build_record(self, *, tool, arguments, outcome, text, started_at, completed_at,
+                      duration_ms, error_type=None):
         require(outcome in OUTCOMES, "Audit outcome must be ok or error")
         require(isinstance(text, str), "Audit records the returned text exactly")
         require(isinstance(arguments, dict), "Audit arguments must be a JSON object")
-        record = {
+        return {
             "schema": SCHEMA, "run_id": self.run_id, "call_id": str(uuid.uuid4()),
             "started_at": started_at, "completed_at": completed_at,
             "duration_ms": duration_ms, "agent_label": self.agent_label,
@@ -236,30 +236,45 @@ class Log:
             "returned_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "references": references(text), "returned_text": text,
         }
+
+    def _rotate_if_needed(self, raw_len):
+        if not self.path.exists():
+            return
+        status = self.path.lstat()
+        if status.st_size and not self.ends_record():
+            self.rotate()  # preserve a record left unterminated by a failed write
+        elif status.st_size and status.st_size + raw_len > self.max_bytes:
+            descriptor = private_file(self.path, os.O_RDONLY)
+            os.close(descriptor)
+            self.rotate()
+
+    def _append_bytes(self, raw):
+        created = not self.path.exists()
+        descriptor = private_file(self.path, os.O_WRONLY | os.O_APPEND)
+        try:
+            view = memoryview(raw)
+            while view:
+                view = view[os.write(descriptor, view):]
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        if created:
+            self.sync_directory()
+
+    def write(self, *, tool, arguments, outcome, text, started_at, completed_at,
+              duration_ms, error_type=None):
+        record = self._build_record(
+            tool=tool, arguments=arguments, outcome=outcome, text=text,
+            started_at=started_at, completed_at=completed_at,
+            duration_ms=duration_ms, error_type=error_type,
+        )
         raw = (json.dumps(record, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
                + "\n").encode()
         private_directory(self.path.parent)
         with self.locked():
             self.recover()
-            if self.path.exists():
-                status = self.path.lstat()
-                if status.st_size and not self.ends_record():
-                    self.rotate()  # preserve a record left unterminated by a failed write
-                elif status.st_size and status.st_size + len(raw) > self.max_bytes:
-                    descriptor = private_file(self.path, os.O_RDONLY)
-                    os.close(descriptor)
-                    self.rotate()
-            created = not self.path.exists()
-            descriptor = private_file(self.path, os.O_WRONLY | os.O_APPEND)
-            try:
-                view = memoryview(raw)
-                while view:
-                    view = view[os.write(descriptor, view):]
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            if created:
-                self.sync_directory()
+            self._rotate_if_needed(len(raw))
+            self._append_bytes(raw)
         return record
 
 
@@ -286,6 +301,32 @@ def dedupe(files, active):
     return files
 
 
+def _tally_line(line, summary, tools, agents, outcomes):
+    try:
+        record = json.loads(line)
+        assert record["schema"] == SCHEMA
+        text = record["returned_text"]
+    except (ValueError, KeyError, TypeError, AssertionError):
+        summary["invalid_lines"] += 1
+        return
+    encoded = text.encode("utf-8")
+    summary["records"] += 1
+    tools[str(record.get("tool"))] += 1
+    agents[str(record.get("agent_label"))] += 1
+    outcomes[str(record.get("outcome"))] += 1
+    summary["returned_chars"] += len(text)
+    summary["returned_bytes"] += len(encoded)
+    if hashlib.sha256(encoded).hexdigest() != record.get("returned_sha256"):
+        summary["hash_mismatches"] += 1
+
+
+def _tally_paths(paths, summary, tools, agents, outcomes):
+    for path in paths:
+        summary["files"] += 1
+        for line in read_lines(path):
+            _tally_line(line, summary, tools, agents, outcomes)
+
+
 def report(root, log=None):
     """Body-free summary: counts by tool, agent and outcome, sizes and hash checks.
 
@@ -295,43 +336,23 @@ def report(root, log=None):
     summary = {"files": 0, "records": 0, "invalid_lines": 0, "hash_mismatches": 0,
                "returned_chars": 0, "returned_bytes": 0}
     tools, agents, outcomes = Counter(), Counter(), Counter()
+    folder = Path(root).resolve() / DIRECTORY
     if log is None:
-        folder = Path(root).resolve() / DIRECTORY
         # Every log with a writer lock is one active log plus its rotated files.
         actives = sorted(lock.with_name(lock.name[:-len(".lock")])
                          for lock in folder.glob("*.jsonl.lock")) if folder.is_dir() else []
     else:
         actives = [log_path(root, log)]
-
-    def tally(paths):
-        for path in paths:
-            summary["files"] += 1
-            for line in read_lines(path):
-                try:
-                    record = json.loads(line)
-                    assert record["schema"] == SCHEMA
-                    text = record["returned_text"]
-                except (ValueError, KeyError, TypeError, AssertionError):
-                    summary["invalid_lines"] += 1
-                    continue
-                summary["records"] += 1
-                tools[str(record.get("tool"))] += 1
-                agents[str(record.get("agent_label"))] += 1
-                outcomes[str(record.get("outcome"))] += 1
-                summary["returned_chars"] += len(text)
-                summary["returned_bytes"] += len(text.encode("utf-8"))
-                if hashlib.sha256(text.encode("utf-8")).hexdigest() != record.get("returned_sha256"):
-                    summary["hash_mismatches"] += 1
-
     actives = [active for active in actives if active.parent.is_dir()]
     for active in actives:
         with locked(active):  # writers rotate under this lock; stream a stable view
-            tally(dedupe(log_files(active), active))
+            _tally_paths(dedupe(log_files(active), active), summary, tools, agents, outcomes)
     if log is None and folder.is_dir():
         # Logs without a writer lock; files owned by a locked log were counted above,
         # whatever rotation happened since.
-        tally(path for path in sorted(folder.glob("*.jsonl"))
-              if not any(owns(active, path) for active in actives))
+        unlocked = (path for path in sorted(folder.glob("*.jsonl"))
+                    if not any(owns(active, path) for active in actives))
+        _tally_paths(unlocked, summary, tools, agents, outcomes)
     return {**summary, "by_tool": dict(sorted(tools.items())),
             "by_agent": dict(sorted(agents.items())),
             "by_outcome": dict(sorted(outcomes.items())),
