@@ -305,6 +305,8 @@ class RenditionSnapshot(WorkspaceCase):
                        expected_state=catalog.status(self.root)["state_token"], reason="Chain")
 
     def test_a_stale_rendition_is_left_out_of_every_selected_read(self):
+        from tools.intake import store
+        store.initialize(self.root)
         from tools.context_index import cli
         import argparse
 
