@@ -1614,6 +1614,38 @@ class SharedManifestTests(QualifyCase):
         self.qualify("b")
         self.assertEqual(self.manifest.read_bytes(), mid)
 
+    def snapshot_read(self, *operation):
+        import io
+        from tools.context_index import cli as index_cli
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = index_cli.main(["--root", str(self.root), *operation])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_pruning_before_publication_keeps_unrelated_searches_working(self):
+        self.qualify("a")
+        self.qualify("b")
+        (self.b / "b1.md").unlink()
+        for extra in ({"publish": False}, "interrupted"):
+            with self.subTest(extra=extra):
+                if extra == "interrupted":
+                    with unittest.mock.patch.object(cohort, "_publish", side_effect=KeyboardInterrupt), \
+                            self.assertRaises(KeyboardInterrupt):
+                        self.qualify("b")
+                else:
+                    self.qualify("b", **extra)
+                # The manifest dropped b1 but nothing was published: b1 is stale alone, never served.
+                code, out, err = self.snapshot_read("search", "markerb1")
+                self.assertEqual(code, 0, err)
+                found = json.loads(out)
+                self.assertEqual(found["hits"], [])
+                self.assertEqual([item["reason"] for item in found["stale_paths"]], ["deselected"])
+                for marker in ("markera0", "markerb0"):
+                    code, out, err = self.snapshot_read("search", marker)
+                    self.assertEqual((code, len(json.loads(out)["hits"])), (0, 1), err)
+        self.assertEqual(self.qualify("b")["counts"]["published"], 1)
+        self.assertEqual(self.search("markerb1"), [])
+
     def test_a_cohort_that_dropped_a_file_loses_only_its_own_selection(self):
         self.qualify("a")
         self.qualify("b")
