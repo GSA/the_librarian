@@ -7,29 +7,27 @@ anchor into a section, so ``get``, ``get_many``, ``10ee`` source-hash pins and c
 ``status`` is one of:
 
 - ``resolved``: one section. ``tier`` says how: ``anchor`` (the section's own anchor), ``alias`` (an
-  unambiguous alias of it: a leaf slug, an explicit ``<a id>`` anchor or a flat slug earlier indexes used), or
+  unambiguous alias of it: a leaf slug or an explicit ``<a id>`` anchor), or
   ``claim-quote`` (the anchor is gone but the caller's quoted claim is in the own text of exactly one heading
   or entry section of the same document; text before the first heading belongs to no section, so a quote that
   only it holds stays ``missing``).
 - ``stale``: the section is found (``tier`` says how) but its text no longer hashes as ``expected_content_sha256``;
   the result names ``current_content_sha256`` and never carries text.
-- ``missing``: no section matches, or the quote is in several sections or none. ``reason`` is
-  ``ambiguous-anchor`` when the name is contested: an earlier index gave it to one section and the shared
-  grammar gives it to another. The result lists each candidate's locator and content hash; a pinned
-  ``expected_content_sha256`` or a ``claim`` that selects exactly one of them resolves it. Nothing is guessed: a specific
-  anchor never resolves to a neighbouring section or to the whole document.
+- ``missing``: no section matches, or the quote is in several sections or none. Nothing is guessed: a specific
+  anchor never resolves to a neighbouring section or to the whole document. The flat numbered slugs earlier
+  indexes gave repeated headings (``notes-1``) are retired and are simply not indexed; a numbered name that is
+  a current anchor (``notes-2``, the second ``Notes``) is exact, and a pinned ``expected_content_sha256``
+  turns a citation that meant another heading into ``stale``.
 - ``superseded``: the receipt was replaced via ``correction_of``; the result names the replacement.
 
 The local backend does exact anchor or alias, and the quote fallback; a backend's own chunk identifiers never
 appear in ``resolved_locator``. No section text is returned.
 """
-import functools
 import re
 
 from tools.context_index import anchors
-from tools.context_index.context_index import canonical_locator, fail, parse_document
+from tools.context_index.context_index import canonical_locator, fail
 
-FLAT = re.compile(r"-\d+$")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPANS = ("rendition-heading",)  # heading spans of a rendition overlap the line records they group
 
@@ -107,54 +105,10 @@ def by_quote(connection, path, claim):
     return spans[0] if len(spans) == 1 else None
 
 
-@functools.lru_cache(maxsize=64)
-def _shadowed(path, text):
-    """``{name: [anchor, ...]}`` of the ambiguous names of a document (``parse_document``'s ``shadowed``)."""
-    nodes, _, _, _ = parse_document(path, text)
-    return {name: [nodes[index]["anchor"] for index in held] for name, held in nodes[0]["shadowed"].items()}
-
-
-def candidates(connection, locator):
-    """The sections a name has answered to when it is ambiguous, else None.
-
-    A flat slug earlier indexes gave a heading (``notes-2``, the third of three equal top-level headings) can be
-    another section's anchor under the shared grammar (the second one's). The name then names either, and a
-    saved citation must not silently reach the wrong text, even when the source hash is unchanged. Only a
-    heading name without ``/`` can be affected; the rows are ``section`` rows of the current index."""
-    path, _, fragment = locator.partition("#")
-    if not fragment or "/" in fragment or FLAT.search(fragment) is None:
-        return None  # a flat slug earlier indexes numbered ends in ``-<n>``
-    document = connection.execute("SELECT text FROM sections WHERE path=? AND kind='document'", (path,)).fetchone()
-    if document is None:
-        return None
-    held = _shadowed(path, document["text"]).get(fragment)
-    if not held:
-        return None
-    rows = [connection.execute("SELECT s.* FROM sections s WHERE s.locator=?",
-                               (path + "#" + anchor,)).fetchone() for anchor in held]
-    return [row for row in rows if row is not None]
-
-
 def section_for(connection, locator):
     """The section row whose own anchor or alias is ``locator`` (already canonical), else None: exact only."""
     return connection.execute("SELECT s.* FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
                               (locator,)).fetchone()
-
-
-def _ambiguous(connection, requested, named, expected, claim):
-    """An ambiguous name resolves only when the caller's content hash or quote selects exactly one of its sections."""
-    hashes = {row["locator"]: content_hash(connection, row) for row in named}
-    if expected is not None:
-        chosen = [row for row in named if hashes[row["locator"]] == expected]
-        if len(chosen) == 1:
-            return _found(connection, requested, "alias", chosen[0], expected)
-    elif claim is not None:
-        chosen = [row for row in named if _normalize(claim) in _normalize(_own_text(row, ()))]
-        if len(chosen) == 1:
-            return _found(connection, requested, "claim-quote", chosen[0], None)
-    return _result(requested, "missing", reason="ambiguous-anchor",
-                   candidates=[{"locator": row["locator"], "content_sha256": hashes[row["locator"]]}
-                               for row in named])
 
 
 def resolve(connection, locator, *, expected_content_sha256=None, claim=None, root=None):
@@ -166,9 +120,6 @@ def resolve(connection, locator, *, expected_content_sha256=None, claim=None, ro
         fail("A claim to follow must be a nonempty string")
     requested = canonical_locator(locator, root)
     row = section_for(connection, requested)
-    named = candidates(connection, requested) if row is not None else None
-    if named:
-        return _ambiguous(connection, requested, named, expected_content_sha256, claim)
     if row is not None:
         return _found(connection, requested, "anchor" if row["locator"] == requested else "alias", row,
                       expected_content_sha256)

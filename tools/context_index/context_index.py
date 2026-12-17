@@ -250,14 +250,6 @@ def validate_context(context, root=None):
         canonical_locator(locator, root)
 
 
-def github_slug(title):
-    title = re.sub(r"<[^>]*>", "", title).lower()
-    return "".join(
-        char for char in title
-        if char in "-_ " or unicodedata.category(char)[0] in "LNM"
-    ).replace(" ", "-")
-
-
 def visible_lines(lines):
     """Retain line positions while excluding fenced code from structure/link parsing."""
     result = []
@@ -276,25 +268,11 @@ def visible_lines(lines):
     return result
 
 
-def legacy_slug_aliases(titles):
-    """The flat slugs earlier indexes gave headings (``github_slug`` with ``-1``, ``-2`` suffixes over the whole
-    document), in heading order. They stay citable as aliases so no saved locator needs a migration."""
-    used, slugs = set(), []
-    for title in titles:
-        base = github_slug(title)
-        slug, suffix = base, 0
-        while slug in used:
-            suffix += 1
-            slug = f"{base}-{suffix}"
-        used.add(slug)
-        slugs.append(slug)
-    return slugs
-
-
 def parse_document(path, text):
     """Sections of one Markdown document. A heading's anchor and leaf alias follow the shared grammar
-    (``tools.context_index.anchors``, docbank-section-anchor/v1); the flat slug earlier indexes used stays
-    an alias when it names nothing else."""
+    (``tools.context_index.anchors``, docbank-section-anchor/v1). The flat numbered slugs earlier indexes gave
+    headings (``notes-1`` for the second ``Notes`` of a document) are retired: a name is a current anchor, a
+    current leaf alias or an explicit ``<a id>`` anchor, or it is not indexed."""
     lines = text.splitlines(keepends=True)
     visible = visible_lines(lines)
     envelope = anchors_grammar.envelope_length(text.encode("utf-8"))
@@ -304,8 +282,6 @@ def parse_document(path, text):
         heading["first"] += skipped
         heading["last"] += skipped
     assigned = anchors_grammar.assign([(heading["level"], heading["plain"]) for heading in found])
-    legacy = dict(zip((number for number, heading in enumerate(found) if heading["kind"] == "atx"),
-                      legacy_slug_aliases([heading["source"] for heading in found if heading["kind"] == "atx"])))
     heading_at = {heading["first"]: number for number, heading in enumerate(found)}
     heading_titles = {number: heading["source"] for number, heading in enumerate(found)}
     resume = 0
@@ -361,7 +337,7 @@ def parse_document(path, text):
                 heading_stack.pop()
             node_id = add(assigned[which]["anchor_id"], aliases, heading_titles[which], start, level, "heading",
                           heading_stack[-1])
-            derived[node_id] = [assigned[which]["alias"], legacy.get(which)]
+            derived[node_id] = assigned[which]["alias"]
             heading_stack.append(node_id)
         elif stripped:
             flush()
@@ -396,26 +372,11 @@ def parse_document(path, text):
             if anchor in aliases and aliases[anchor] != index:
                 fail(f"Ambiguous duplicate anchor in {path}: #{anchor}")
             aliases[anchor] = index
-    # The grammar's anchors are exact: a section's own anchor always names it, because that is the locator the
-    # index returns. A flat slug earlier indexes gave a heading is added as an alias only where it names nothing
-    # else, so it never takes a name from an anchor or an explicit alias. Where it collides with another
-    # section's anchor (the third of three equal top-level headings was ``notes-2``; the second one's anchor is
-    # ``notes-2`` now) the saved name is ambiguous: ``shadowed`` maps it to every section that has answered to it,
-    # and ``resolution`` refuses it unless a content-hash pin or a quote picks one.
-    shadowed = {}
-    for position in (1, 0):
-        for index, names in derived.items():
-            name = names[position]
-            if not name or name == nodes[index]["anchor"]:
-                continue
-            if aliases.setdefault(name, index) == index:
-                if name not in nodes[index]["aliases"]:
-                    nodes[index]["aliases"].append(name)
-            elif position == 1:
-                holders = shadowed.setdefault(name, [aliases[name]])
-                if index not in holders:
-                    holders.append(index)
-    nodes[0]["shadowed"] = shadowed
+    # A leaf alias is offered only where it names nothing else: it never takes a name from an anchor or an
+    # explicit alias (the grammar already omits a leaf that is another section's anchor).
+    for index, name in derived.items():
+        if name and aliases.setdefault(name, index) == index and name not in nodes[index]["aliases"]:
+            nodes[index]["aliases"].append(name)
     for index, node in enumerate(nodes):
         node["text"] = "".join(lines[node["start"]:node["end"]])
         node["lead_text"] = "".join(lines[node["start"]:node["lead_end"]])
@@ -506,10 +467,6 @@ def get_section(connection, locator, root=None):
     ).fetchone()
     if row is None:
         fail(f"Locator not indexed: {locator}; use search or select a manifest-listed section")
-    from tools.context_index import resolution
-    if resolution.candidates(connection, locator):
-        fail(f"Locator is ambiguous: {locator} names different sections (an earlier index gave it to one, the "
-             "shared anchor grammar to another); cite another name, or resolve it with a content hash or a quote")
     return row
 
 

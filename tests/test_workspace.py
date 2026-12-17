@@ -133,7 +133,7 @@ class WorkspaceTests(WorkspaceCase):
         self.assertEqual((stale["status"], stale["expected_source_hash"], stale["current_source_hash"],
                           stale["replacement_locator"], stale["path"], stale["receipt_id"]),
                          ("stale", seen, current, "documents/README.md#the-librarian/interfaces",
-                          "documents/README.md", None))  # the pinned flat alias reads as the section's anchor
+                          "documents/README.md", None))  # the pinned leaf alias reads as the section's anchor
         self.assertNotIn("pieces", stale)
         code, out, _ = self.cli("get", locator, "--format=compact", f"--expected-source-hash={current}")
         self.assertEqual(code, 0)

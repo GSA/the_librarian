@@ -96,28 +96,29 @@ class LocalAnchorsEqualDocbank(AnchorContract, unittest.TestCase):
                         self.assertEqual(aliases[section["heading_slug"]], nodes.index(node))
                     self.assertEqual(aliases[section["anchor_id"]], nodes.index(node))
 
-    def test_every_flat_slug_an_earlier_index_gave_still_names_the_same_section(self):
+    def test_the_retired_flat_numbered_slugs_are_not_indexed_and_current_anchors_are_exact(self):
+        """Owner scope 2026-12-17: earlier indexes numbered repeated headings over the whole document
+        (``notes-1``). That recovery is retired; only current anchors and current grammar aliases name sections."""
         text = dict((name, text) for name, text, _ in fixture.cases())["nested-collisions"]
         nodes, aliases, _, _ = index.parse_document("nested-collisions.md", text)
-        before = {"guide": "guide", "setup": "guide/setup", "notes": "guide/setup/notes", "usage": "guide/usage",
-                  "notes-1": "guide/usage/notes", "notes-2": "guide/usage/notes-2", "setup-1": "guide/setup-2",
-                  "appendix": "appendix", "notes-3": "appendix/notes"}
         by_anchor = {node["anchor"]: number for number, node in enumerate(nodes)}
-        self.assertEqual({flat: aliases[flat] for flat in before},
-                         {flat: by_anchor[anchor] for flat, anchor in before.items()})
+        for retired in ("notes-1", "setup-1", "notes-3"):
+            self.assertNotIn(retired, aliases)
+        for anchor, number in by_anchor.items():  # every current anchor names its own section
+            self.assertEqual(aliases[anchor], number)
+        self.assertEqual(aliases["notes-2"], by_anchor["guide/usage/notes-2"])  # a current leaf alias
+        self.assertEqual(aliases["setup-2"], by_anchor["guide/setup-2"])
 
-    def test_a_leaf_alias_never_redirects_a_flat_slug_an_earlier_index_gave_another_section(self):
-        """Roborev 1749: with two ``Notes`` under Guide and one under Appendix, the old flat ``notes-2`` named
-        Appendix's Notes while the new leaf ``notes-2`` names Guide's second. The saved locator keeps its meaning."""
+    def test_a_leaf_alias_never_takes_a_name_from_another_sections_anchor(self):
         text = "# Guide\n\n## Notes\n\none\n\n## Notes\n\ntwo\n\n# Appendix\n\n## Notes\n\nthree\n"
         nodes, aliases, _, _ = index.parse_document("guide.md", text)
         by_anchor = {node["anchor"]: number for number, node in enumerate(nodes)}
-        self.assertEqual(aliases["notes-2"], by_anchor["appendix/notes"])  # the earlier index's meaning
-        self.assertEqual(aliases["notes-1"], by_anchor["guide/notes-2"])
-        self.assertEqual(aliases["notes"], by_anchor["guide/notes"])
-        for anchor in ("guide/notes", "guide/notes-2", "appendix/notes"):  # full anchors are always exact
+        self.assertEqual(aliases["notes-2"], by_anchor["guide/notes-2"])
+        self.assertNotIn("notes-1", aliases)
+        for anchor in ("guide/notes", "guide/notes-2", "appendix/notes"):
             self.assertEqual(aliases[anchor], by_anchor[anchor])
-        self.assertNotIn("notes-2", nodes[by_anchor["guide/notes-2"]]["aliases"])
+        for node in nodes:  # no alias is also another section's anchor
+            self.assertFalse(set(node["aliases"]) & {other["anchor"] for other in nodes if other is not node})
 
 
 class DocbankAnchorsEqualTheFixture(AnchorContract, unittest.TestCase):

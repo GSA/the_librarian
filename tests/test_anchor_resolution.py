@@ -1,7 +1,7 @@
 """Section anchors and citation resolution on synthetic documents (Kata dhtr, Carbon review of #173).
 
-Covers the cases the shared golden fixture does not: a saved flat locator that a new canonical anchor would
-redirect, a quote fallback that must not reach the whole document or a neighbour, a section hash that must
+Covers the cases the shared golden fixture does not: repeated headings whose retired numbered slugs are no
+longer indexed, a quote fallback that must not reach the whole document or a neighbour, a section hash that must
 equal docbank's whatever precedes the heading, and the block rules of the pinned Goldmark parser
 (``tests/docbank_anchor_cases``: inputs plus the sections docbank's grammar finds at the pinned commit)."""
 from contextlib import closing
@@ -34,45 +34,56 @@ class Indexed(WorkspaceCase):
                               root=self.root, **pins)
 
 
-class RepeatedSiblingsKeepTheirMeaning(Indexed):
-    """Carbon 1: the flat slug an earlier index gave the third ``Notes`` (``notes-2``) is the second one's
-    canonical anchor now. Neither may win silently, even when the source hash is unchanged."""
+class RepeatedHeadings(Indexed):
+    """Owner scope 2026-12-17: the numbered slugs earlier indexes gave repeated headings are retired. Current
+    canonical anchors are exact, a retired number is missing (or found by its quote), and an old number that is
+    a current anchor is guarded by the hash pins, never presented as the old heading."""
 
-    def test_a_name_that_two_sections_could_answer_to_is_refused_unless_a_hash_or_quote_picks_one(self):
-        connection = self.indexed(THREE)
-        found = resolution.resolve(connection, "documents/d.md#notes-2", root=self.root)
-        self.assertEqual((found["status"], found["reason"], found["resolved_locator"]),
-                         ("missing", "ambiguous-anchor", None))
-        self.assertEqual({item["locator"] for item in found["candidates"]},
-                         {"documents/d.md#notes-2", "documents/d.md#notes-3"})
-        self.assertNotIn("content_sha256", found)
-        source = connection.execute("SELECT hash FROM documents").fetchone()[0]
-        for pins in ({}, {"expected_source_hash": source}):
-            with self.subTest(pins=pins), self.assertRaisesRegex(index.IndexError_, "ambiguous"):
-                self.read(connection, "documents/d.md#notes-2", **pins)
-        digests = {item["locator"]: item["content_sha256"] for item in found["candidates"]}
-        for locator, digest in digests.items():
-            with self.subTest(pin=locator):
-                picked = resolution.resolve(connection, "documents/d.md#notes-2", expected_content_sha256=digest,
-                                            root=self.root)
-                self.assertEqual((picked["status"], picked["resolved_locator"]), ("resolved", locator))
-        none = resolution.resolve(connection, "documents/d.md#notes-2", expected_content_sha256="0" * 64,
-                                  root=self.root)
-        self.assertEqual((none["status"], none["reason"]), ("missing", "ambiguous-anchor"))
-
-    def test_the_canonical_anchor_a_section_returns_is_always_exact(self):
+    def test_current_numbered_anchors_are_exact_and_retired_numbers_are_missing(self):
         connection = self.indexed(THREE)
         for anchor, text in (("notes", "first text"), ("notes-2", "second text"), ("notes-3", "third text")):
             with self.subTest(anchor=anchor):
-                search = index.search(connection, text.split()[0] + " text", 10, None, root=self.root)
-                self.assertTrue(any(hit["locator"] == "documents/d.md#" + anchor for hit in search["hits"]))
+                found = resolution.resolve(connection, "documents/d.md#" + anchor, root=self.root)
+                self.assertEqual((found["status"], found["tier"], found["resolved_anchor"]),
+                                 ("resolved", "anchor", anchor))
+                self.assertIn(text, self.read(connection, "documents/d.md#" + anchor)["pieces"][0]["text"])
+        retired = resolution.resolve(connection, "documents/d.md#notes-1", root=self.root)
+        self.assertEqual((retired["status"], retired["resolved_locator"]), ("missing", None))
+        with self.assertRaisesRegex(index.IndexError_, "not indexed"):
+            self.read(connection, "documents/d.md#notes-1")
 
-    def test_nested_leaf_collisions_keep_the_old_meaning_and_the_full_anchor_stays_exact(self):
+    def test_an_old_citation_that_now_names_another_heading_is_stale_when_it_carries_a_hash_pin(self):
+        """The old ``notes-2`` was the third ``Notes``; it is the second's current anchor. A citation saved with the
+        third's content hash or the old source hash never reads the second's text as the third's."""
+        old = self.indexed(THREE, "old.md")
+        third = resolution.resolve(old, "documents/old.md#notes-3", root=self.root)["content_sha256"]
+        current = self.indexed(THREE.replace("first text", "first text, edited"), "d.md")
+        found = resolution.resolve(current, "documents/d.md#notes-2", expected_content_sha256=third, root=self.root)
+        self.assertEqual((found["status"], "content_sha256" in found), ("stale", False))
+        self.assertNotIn("pieces", found)
+        pinned = self.read(current, "documents/d.md#notes-2",
+                           expected_source_hash=old.execute("SELECT hash FROM documents").fetchone()[0])
+        self.assertEqual(pinned["status"], "stale")
+        self.assertNotIn("pieces", pinned)
+
+    def test_a_quote_finds_the_heading_a_vanished_number_meant(self):
+        connection = self.indexed(THREE)
+        gone = resolution.resolve(connection, "documents/d.md#notes-1", claim="third text", root=self.root)
+        self.assertEqual((gone["status"], gone["tier"], gone["resolved_locator"]),
+                         ("resolved", "claim-quote", "documents/d.md#notes-3"))
+        self.assertEqual(resolution.resolve(connection, "documents/d.md#notes-1", claim="no such words",
+                                            root=self.root)["status"], "missing")
+        self.assertEqual(resolution.resolve(connection, "documents/d.md#notes-1", claim="text",
+                                            root=self.root)["status"], "missing")  # three sections hold it
+
+    def test_nested_repeats_use_the_current_hierarchical_anchors_and_aliases(self):
         connection = self.indexed("# Guide\n\n## Notes\n\none\n\n## Notes\n\ntwo\n\n# Appendix\n\n## Notes\n\nthree\n")
-        old = resolution.resolve(connection, "documents/d.md#notes-2", root=self.root)
-        self.assertEqual(old["resolved_locator"], "documents/d.md#appendix/notes")
-        exact = resolution.resolve(connection, "documents/d.md#guide/notes-2", root=self.root)
-        self.assertEqual((exact["resolved_locator"], exact["tier"]), ("documents/d.md#guide/notes-2", "anchor"))
+        for locator, anchor in (("guide/notes-2", "guide/notes-2"), ("appendix/notes", "appendix/notes"),
+                                ("notes-2", "guide/notes-2")):
+            found = resolution.resolve(connection, "documents/d.md#" + locator, root=self.root)
+            self.assertEqual(found["resolved_locator"], "documents/d.md#" + anchor)
+        self.assertEqual(resolution.resolve(connection, "documents/d.md#notes-1", root=self.root)["status"],
+                         "missing")
 
 
 class QuoteFallbackStaysInsideSections(Indexed):

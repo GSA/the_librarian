@@ -142,11 +142,8 @@ def _unresolved(connection, requested, expected_source_hash, root, command="get"
     """A text-free superseded or stale packet for a locator the index no longer serves, else None."""
     # The retriever port's resolve call decides whether the citation names a section (exact anchor or alias);
     # anything else is fail-closed: a superseded or pinned-stale packet without text, else get_section refuses.
-    found = resolution.resolve(connection, requested, root=root)
-    if found["status"] == "resolved":
+    if resolution.resolve(connection, requested, root=root)["status"] == "resolved":
         return None
-    if found.get("reason") == "ambiguous-anchor":
-        get_section(connection, requested, root)  # refuses with the ambiguity message
     superseded = superseded_packet(connection, requested, root=root, command=command)
     if superseded is not None:
         return superseded

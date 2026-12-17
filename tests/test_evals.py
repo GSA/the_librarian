@@ -175,7 +175,7 @@ class GenerateTests(EvalWorkspace):
 
 
 class RunTests(EvalWorkspace):
-    def test_a_flat_alias_and_the_sections_anchor_name_one_section_and_count_once(self):
+    def test_a_leaf_alias_and_the_sections_anchor_name_one_section_and_count_once(self):
         card = self.scorecard([case(id="both", query="hohmann", expect_locators=[
             "documents/orbit.md#transfer-windows", "documents/orbit.md#orbital-mechanics/transfer-windows"])])
         [outcome] = card["cases"]

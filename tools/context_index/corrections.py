@@ -79,8 +79,7 @@ def _entry(snapshot, record, drift, moved_to=None):
     return value
 
 
-# A stored locator names a section by its anchor or by any alias (a leaf slug, or the flat slug earlier indexes
-# used), so a correction recorded before the anchors followed the shared grammar still resolves.
+# A stored locator names a section by its anchor or by a current alias (a leaf slug or an explicit ``<a id>``).
 SECTION = ("SELECT s.id,s.path,s.line_start,s.line_end,s.text,d.hash FROM aliases a "
            "JOIN sections s ON s.id=a.section_id JOIN documents d ON d.path=s.path WHERE a.locator=?")
 
@@ -99,8 +98,7 @@ def drift(connection, target_):
     one section of the document still holds the quote, the correction follows it there and stays active
     (``section`` is that section; ``relocated`` names it)."""
     store = _store()
-    section = None if resolution.candidates(connection, target_["locator"]) else \
-        connection.execute(SECTION, (target_["locator"],)).fetchone()
+    section = connection.execute(SECTION, (target_["locator"],)).fetchone()
     claim = store.normalize(target_["claim"])
     if section is None:
         section = relocated(connection, target_)

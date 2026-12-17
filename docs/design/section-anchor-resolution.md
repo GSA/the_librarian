@@ -14,14 +14,25 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   and no section has it as its full anchor. Text before the first heading is cited `page-<n>` (paged
   renditions whose envelope names the page) or `line-<n>`. `content_sha256`, line spans and the heading path
   are verification metadata, not identity. `context_index.parse_document` builds its sections from this module.
-- **No migration, and no silent redirect.** The flat slugs earlier indexes gave headings (`notes`, `notes-1`,
-  `setup-1`, numbered over the whole document) stay citable as aliases, but never take a name from a section's
-  grammar anchor: the anchor an index returns is always exact. Where a saved flat name is also another section's
-  anchor (three equal top-level `Notes`: the old `notes-2` was the third, the anchor `notes-2` is the second),
-  the name is ambiguous. `resolve` returns `missing` with `reason: ambiguous-anchor` and each candidate's
-  locator and content hash; a pinned `expected_content_sha256` or a `claim` that selects exactly one resolves it.
-  `get`, `get_many` and `10ee` pins refuse it (even with an unchanged source hash), and a stored correction on
-  it follows its quote. Nested leaf aliases that a flat slug already names are not offered.
+- **Retired flat slugs (no migration).** Earlier indexes numbered repeated headings over the whole document
+  (`notes`, `notes-1`, `setup-1`) and kept those names as aliases. That recovery is retired: only the current
+  anchor, a current grammar leaf alias and an explicit `<a id>` name a section. The one collision rule is that
+  a leaf alias never takes a name from another section's anchor (the grammar already omits it), so an anchor is
+  always exact. There is no second legacy resolver and no deployed data to convert. Consequences, shown with
+  three equal top-level `Notes` (anchors `notes`, `notes-2`, `notes-3`) in
+  `tests/test_anchor_resolution.py::RepeatedHeadings`:
+
+  | citation | before (flat aliases kept) | now |
+  | --- | --- | --- |
+  | `#notes-1` (old name of the second) | the second | `missing`; resolves by quote when a `claim` is given |
+  | `#notes-2` (old name of the third) | ambiguous, refused | the second (its current anchor); a pinned content hash or source hash that belonged to the third makes it `stale` |
+  | `#notes-3` | the third | the third (current anchor) |
+  | stored correction on `#notes-2`, claim in the third | followed its quote | reports `claim-not-found`, never the second's text as the third's |
+  | stored correction whose heading vanished | followed its quote | follows its quote (`relocated_to`) |
+
+  An old citation that carried a hash pin (`expected_content_sha256`, or a `10ee` source-hash pin) is never read
+  as another heading; one without a pin that names a number which is now a different heading's anchor cannot be
+  told apart from a current citation, which is the accepted cost of retiring the recovery.
 - **Shared fixture.** `tests/docbank_anchor_golden/` mirrors the synthetic golden fixture docbank commits at
   `document/testdata/anchors/golden-v1/` (docbank#sdts). It is imported by pinned docbank commit
   (`PINNED_COMMIT` in `tests/docbank_anchor_fixture.py`), never edited: `python -m tests.docbank_anchor_fixture
@@ -58,13 +69,13 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   `relocated_to` and, only when the source changed, `drift: source-changed`. A claim in several sections, or in
   none, keeps the existing drift states (`locator-missing`, `locator-and-claim-missing`, `claim-not-found`).
   `corrections.sql` and the stored target are unchanged: no fingerprint columns. A stored locator that is a
-  flat alias still finds its section.
+  current anchor or leaf alias still finds its section.
 - **Not here.** SimHash and Jaccard similarity matching was dropped from the plan: docbank resolves the exact
   anchor plus content hash, and the Librarian adds only the exact quote fallback.
-- **Evidence.** `tests/test_anchor_contract.py` (fixture, flat aliases), `tests/substrate_contract.py`
+- **Evidence.** `tests/test_anchor_contract.py` (fixture, retired flat slugs), `tests/substrate_contract.py`
   `RetrieverContract` resolve cases run by `tests/test_substrate_local_retriever.py` (exact, alias, missing,
   stale, quote, malformed hash, unselected document, returned locators), `tests/test_corrections.py` (a renamed
-  heading stays active; a claim in several sections is not guessed; a changed claim still drifts).
+  or vanished heading stays active by its quote; a claim in several sections is not guessed; a changed claim still drifts).
   `tests/retriever_eval_golden.json` and `tests/identity_map_eval_golden.json` were regenerated: the only
   differences are nested sections now listed under their full anchor.
 - **Block rules and content hashes.** `anchors.scan_lines` follows the pinned Goldmark parser for GFM tables (a

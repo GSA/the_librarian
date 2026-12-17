@@ -196,26 +196,25 @@ class Corrections(WorkspaceCase):
                 self.assertNotIn("relocated_to", placement["entry"])
                 self.assertEqual(placement["drift"], "locator-missing")
 
-    def test_a_correction_on_an_old_flat_locator_keeps_its_section_when_a_leaf_alias_would_collide(self):
-        text = ("# Guide\n\n## Notes\n\nFirst note text.\n\n## Notes\n\nBackups are kept for 30 days.\n\n"
-                "# Appendix\n\n## Notes\n\nAppendix note text.\n")
-        self.write(text)
+    def test_a_correction_whose_numbered_heading_disappears_follows_its_quote(self):
+        """Owner scope 2026-12-17: quote-based relocation is kept. The second ``Notes`` becomes ``Other``, so
+        ``notes-2`` is not indexed any more and the correction finds its heading by the quoted claim."""
+        self.write("# Notes\n\nfirst text\n\n# Notes\n\nsecond text\n")
         self.build()
-        old_flat = "documents/policy.md#notes-2"  # earlier indexes named Appendix's Notes this
-        drafts = [{"kind": "dispute", "locator": old_flat, "claim": "Appendix note text.",
+        drafts = [{"kind": "dispute", "locator": "documents/policy.md#notes-2", "claim": "second text",
                    "summary": "Disputed.", "source": DOCUMENT}]
-        corrections.append(self.root, drafts, "test-runner", "req-flat", self.state())
+        corrections.append(self.root, drafts, "test-runner", "req-retired", self.state())
+        self.write("# Notes\n\nfirst text\n\n# Other\n\nsecond text\n")
+        self.build()
         with closing(index.readonly(self.db)) as connection:
             placement = reading.place(connection, corrections.read(self.root))[0]
-            appendix = connection.execute("SELECT id FROM sections WHERE locator=?",
-                                          ("documents/policy.md#appendix/notes",)).fetchone()[0]
-        self.assertIsNone(placement["drift"])
-        self.assertEqual(placement["section"]["id"], appendix)
+        self.assertEqual(placement["entry"]["relocated_to"], "documents/policy.md#other")
+        self.assertEqual("second text" in placement["section"]["text"], True)
 
-    def test_a_stored_contested_flat_locator_follows_its_quote_and_never_the_other_section(self):
-        """Carbon 1: of three equal top-level headings the old ``notes-2`` was the third and is the second's
-        anchor now. A correction stored under that name (recorded before anchors followed the shared grammar)
-        must not land on the second's text, whatever the source hash."""
+    def test_a_correction_whose_old_number_now_names_another_heading_reports_drift_not_a_match(self):
+        """The old ``notes-2`` was the third ``Notes``; it is the second's current anchor (exact, so the citation
+        reaches the second). The third's claim is not there: the correction reports ``claim-not-found`` and never
+        presents the second's text as the third's."""
         self.write("# Notes\n\nfirst text\n\n# Notes\n\nsecond text\n\n# Notes\n\nthird text\n")
         self.build()
         with closing(index.readonly(self.db)) as connection:
@@ -223,19 +222,15 @@ class Corrections(WorkspaceCase):
             target = {"locator": "documents/policy.md#notes-2", "path": "documents/policy.md",
                       "claim": "third text", "source_hash": source_hash}
             section, drift = reading.drift(connection, target)
-            third = connection.execute("SELECT id FROM sections WHERE locator=?",
-                                       ("documents/policy.md#notes-3",)).fetchone()[0]
-            wrong = {**target, "claim": "second text"}
-            other = reading.drift(connection, wrong)
-        self.assertEqual((section["id"], drift), (third, None))
-        self.assertEqual((other[1], "second text" in other[0]["text"], "third text" in other[0]["text"]),
-                         (None, True, False))  # each claim finds its own section, by its quote
+            exact = reading.drift(connection, {**target, "claim": "second text"})
+        self.assertEqual((drift, "third text" in section["text"]), ("claim-not-found", False))
+        self.assertEqual(("second text" in exact[0]["text"], exact[1]), (True, None))
 
-    def test_a_correction_recorded_under_a_flat_locator_still_finds_its_section(self):
+    def test_a_correction_recorded_under_a_current_leaf_alias_still_finds_its_section(self):
         nested = "# Policies\n\n## Retention policy\n\nBackups are kept for 30 days before deletion.\n"
         self.write(nested)
         self.build()
-        self.record("req-1")  # the flat locator earlier indexes gave this nested heading
+        self.record("req-1")  # the current leaf alias of this nested heading
         with closing(index.readonly(self.db)) as connection:
             placement = reading.place(connection, corrections.read(self.root))[0]
         self.assertIsNone(placement["drift"])
