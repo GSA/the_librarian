@@ -4,9 +4,11 @@ import hashlib
 import io
 import json
 import unittest
+import unittest.mock
 
 from tools.context_index import context_index as index
 from tools.catalog import catalog_store as catalog
+from tools.review_events import event_store as events
 from tests.support import WorkspaceCase
 from tests import test_workspace
 
@@ -146,6 +148,7 @@ class RenditionSnapshot(WorkspaceCase):
 
     def setUp(self):
         super().setUp()
+        events.initialize(self.root)  # before the build: the store's identity is part of the index
         self.prepared = self.selected_text()
         self.path = self.prepared["rendition"]
 
@@ -202,6 +205,37 @@ class RenditionSnapshot(WorkspaceCase):
         self.select_edition()
         self.assertNotIn("status", json.loads(self.cli("get", self.path)[1]))
 
+    def test_selection_scoped_reads_use_the_published_selection_not_pending_additions(self):
+        self.select_edition()  # pending: the live manifest names D2, the published index does not
+        code, out, err = self.cli("catalog", "--selected", "--summary")
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)
+        self.assertEqual((found["state"]["scope"], found["pending_documents"]), ("published-selection", 1))
+        records = json.loads(self.cli("catalog", "--selected", "--limit", "50")[1])["records"]
+        self.assertEqual({r["data"].get("receipt_id") for r in records if r["kind"] == "artifact"}, {"D1"})
+        code, out, err = self.cli("review-events")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["pending_documents"], 1)
+
+    def test_selection_scoped_reads_refuse_a_whole_index_change(self):
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
+        for operation in (("catalog", "--selected"), ("review-events",)):
+            code, out, err = self.cli(*operation)
+            self.assertEqual((code, out), (1, ""), operation)
+            self.assertIn("Index is stale", err)
+
+    def test_a_snapshot_change_during_a_selection_scoped_read_is_refused(self):
+        from tools.context_index import cli
+        real = cli.Selection.recheck
+
+        def drift(selection):
+            self.select_edition("D3")  # a pending addition lands while the read is assembled
+            return real(selection)
+        with unittest.mock.patch.object(cli.Selection, "recheck", drift):
+            code, out, err = self.cli("review-events")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("became stale during read", err)
+
     def test_required_context_from_a_changed_document_is_not_served_as_current(self):
         agents = self.root / "documents/AGENTS.md"
         agents.write_text(agents.read_text() + "\nEdited after publication.\n")
@@ -215,6 +249,25 @@ class RenditionSnapshot(WorkspaceCase):
         self.assertEqual(json.loads(self.cli("outline", "documents/AGENTS.md")[1])["status"], "stale")
         self.assertNotIn("sections", json.loads(self.cli("outline", "documents/AGENTS.md")[1]))
         self.assertNotIn("status", json.loads(self.cli("outline", "documents/README.md")[1]))
+
+    def edit_original(self):
+        original = self.root / "sources/notes.txt"
+        original.write_bytes(original.read_bytes() + b"edited\n")
+
+    def test_a_stale_bare_rendition_outline_is_text_free_and_names_its_receipt(self):
+        self.make_stale()
+        for command in ("outline", "get"):
+            result = json.loads(self.cli(command, self.path)[1])
+            self.assertEqual((result["status"], result["receipt_id"]), ("stale", "D1"), command)
+            self.assertNotIn("sections", result)
+            self.assertNotIn("pieces", result)
+        code, out, err = self.cli("outline", self.path + "#no-such-anchor")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Locator not indexed", err)
+
+    def make_stale(self):
+        self.newer_version()
+        self.select_edition()
 
     def test_a_contradicted_registration_makes_that_rendition_stale_alone(self):
         child = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
@@ -231,6 +284,44 @@ class RenditionSnapshot(WorkspaceCase):
                        actor="test-runner", request_id="unrelated",
                        expected_state=catalog.status(self.root)["state_token"], reason="Unrelated")
         self.assertTrue(json.loads(self.cli("search", "first")[1])["hits"])
+
+
+class MatchCards(SnapshotCase):
+    def setUp(self):
+        from tools.review_events import event_store
+        WorkspaceCase.setUp(self)
+        event_store.initialize(self.root)  # before the build: the store's identity is part of the index
+        (self.root / "documents").mkdir()
+        for name, text in DOCS.items():
+            (self.root / name).write_text(text)
+        self.config["documents"] = [{"path": n, "role": "doc", "context": []} for n in DOCS]
+        self.build()
+
+    def test_match_cards_carries_snapshot_metadata_on_every_path(self):
+        self.select("documents/c.md", "# Gamma\n\ngammaword is here.\n")
+        code, out, err = self.cli("match-cards", "What is the escalation path?")  # no card store
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)
+        self.assertEqual((found["pending_documents"], found["pending_paths"]), (1, ["documents/c.md"]))
+        self.assertRegex(found["index_published_at"], r"^\d{4}-")
+
+    def test_a_snapshot_change_during_match_cards_is_refused(self):
+        from tools.context_index import cards as reading
+        real = reading._Read.recheck
+
+        def drift(read):
+            self.select("documents/c.md", "# Gamma\n\ngammaword is here.\n")
+            return real(read)
+        with unittest.mock.patch.object(reading._Read, "recheck", drift):
+            code, out, err = self.cli("match-cards", "What is the escalation path?")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("became stale during read", err)
+
+    def test_match_cards_refuses_a_whole_index_change(self):
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
+        code, out, err = self.cli("match-cards", "What is the escalation path?")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Index is stale", err)
 
 
 class StrictConsumers(SnapshotCase):
