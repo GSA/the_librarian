@@ -150,9 +150,12 @@ class SelectionBoundary(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((event["event_id"], event["outcome"], event["scope"]["content"]),
                          ("rev-1", "reviewed", ["text"]))
 
+    def change_policy(self):
+        """A real whole-index change: the instance policy differs from the one the index was built under."""
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
+
     async def test_a_stale_index_refuses_both_tools(self):
-        manifest = self.root / "config/selection.local.json"
-        manifest.write_text(manifest.read_text() + "\n")
+        self.change_policy()
         async with self.session() as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             for tool in ("catalog", "review_events"):
@@ -160,6 +163,23 @@ class SelectionBoundary(unittest.IsolatedAsyncioTestCase):
                 text = await self.call(session, tool, arguments, error=True)
                 self.assertIn("Index is stale", text)
                 self.assertNotIn(self.receipt["kept"], text)
+
+    async def test_a_pending_addition_is_reported_and_the_published_selection_still_answers(self):
+        manifest = self.root / "config/selection.local.json"
+        selection = json.loads(manifest.read_text())
+        (self.root / "documents/added.md").write_text("# Added\n\nPending synthetic text.\n")
+        selection["documents"].append({"path": "documents/added.md", "role": "doc", "context": []})
+        manifest.write_text(json.dumps(selection))
+        async with self.session() as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            page = await self.call(session, "catalog")
+            events = await self.call(session, "review_events", {"scope": "extraction"})
+            self.assertEqual(self.ids(page) & {self.receipt["rejected"]}, set())
+            self.assertIn(self.receipt["kept"], self.ids(page))
+            self.assertEqual(self.event_receipts(events), {self.receipt["kept"]})
+            for payload in (page, events):
+                self.assertEqual(payload["pending_documents"], 1)
+                self.assertEqual(payload["pending_paths"], ["documents/added.md"])
 
     async def test_expose_catalog_restores_whole_store_access_and_is_reported(self):
         async with self.session("--expose-catalog", "--audit-log", "--agent-label", "tester"

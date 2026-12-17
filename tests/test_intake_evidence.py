@@ -343,3 +343,125 @@ class ContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class InterimRetirementTests(EvidenceCase):
+    """An interim publication retires what a newer revision replaced, atomically with its own selection."""
+
+    REVISION = "Resolved: retries no longer duplicate the invoice line."
+
+    def setUp(self):
+        super().setUp()
+        self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z"),
+                    fx.jira_event(3, 2, "EX-102", "Open", "2027-01-05T10:00:00Z")])
+        self.qualify()
+        self.old = {s["receipt_id"]: s for s in self.selected()}
+        self.stage([fx.jira_event(2, 5, "EX-101", "Done", "2027-01-08T09:00:00Z", correction_of=1,
+                                  description=self.REVISION)])
+
+    def served(self):
+        """Paths of the published index's documents."""
+        with contextlib.closing(index.readonly(self.root / INDEX)) as db:
+            return {row[0] for row in db.execute("SELECT path FROM documents")}
+
+    def interrupted(self, **extra):
+        from tools.intake import cohort
+        real = cohort._publish
+
+        def publish(*args):
+            real(*args)
+            raise KeyboardInterrupt
+        with unittest.mock.patch.object(cohort, "_publish", publish):
+            with self.assertRaises(KeyboardInterrupt):
+                self.qualify(publish_every=1, **extra)
+
+    def test_an_interim_publication_never_serves_a_revision_beside_its_replacement(self):
+        self.interrupted()  # replaced, interim-published, then aborted before the final publication
+        paths = self.served()
+        self.assertNotIn(self.old["D1"]["path"], paths)
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D2", "D3"})
+        self.assertIn(next(s for s in self.selected() if s["receipt_id"] == "D3")["path"], paths)
+
+    def test_the_unaffected_document_stays_served_through_the_replacement(self):
+        self.interrupted()
+        self.assertIn(self.old["D2"]["path"], self.served())
+
+    def test_a_completed_run_reports_the_retirement_once_and_serves_only_the_replacement(self):
+        report, _ = self.qualify(publish_every=1)
+        self.assertEqual(report["counts"]["retired_revisions"], 1)
+        replacement = {s["path"] for s in self.selected() if s["receipt_id"] == "D3"}
+        self.assertEqual({h["path"] for h in self.search("Resolved")}, replacement)
+        self.assertNotIn(self.old["D1"]["path"], {h["path"] for h in self.search("duplicate invoice")})
+
+
+class InBatchRetirementTests(EvidenceCase):
+    """Revisions of one record inside a batch: retirement is final, counted once and never undone."""
+
+    def revision(self, seq, number, status, correction_of=None, key="EX-101", **kw):
+        return fx.jira_event(seq, number, key, status, f"2027-01-0{seq}T09:00:00Z", correction_of=correction_of,
+                             description=f"Revision {seq} of {key}: unique{key.replace('-', '')}r{seq}.", **kw)
+
+    def deselections(self):
+        """Receipts each deselect apply call named, in order."""
+        from tools.intake import deselect
+        real, calls = deselect.deselect, []
+
+        def spy(root, manifest, **kw):
+            if kw.get("apply"):
+                calls.append(list(kw["receipts"]))
+            return real(root, manifest, **kw)
+        return calls, unittest.mock.patch.object(deselect, "deselect", spy)
+
+    def stop_at_final_publication(self, every):
+        from tools.intake import cohort
+        real, state = cohort._publish, {"n": 0}
+
+        def publish(*args):
+            state["n"] += 1
+            if state["n"] > state["interim"]:
+                raise KeyboardInterrupt
+            return real(*args)
+        state["interim"] = 0
+        return state, unittest.mock.patch.object(cohort, "_publish", publish)
+
+    def test_an_in_batch_replacement_is_retired_once_and_never_restored_before_an_interrupted_final_publication(self):
+        self.stage([self.revision(1, 1, "Open"), self.revision(2, 2, "Done", correction_of=1)])
+        calls, patched = self.deselections()
+        state, stop = self.stop_at_final_publication(1)
+        state["interim"] = 2  # both interim publications happen; the final one is interrupted
+        with patched, stop:
+            with self.assertRaises(KeyboardInterrupt):
+                self.qualify(publish_every=1)
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D2"})
+        self.assertEqual(calls, [["D1"]])  # one deselection, however many publications ran
+
+    def test_a_completed_run_counts_one_retirement_and_a_replay_adds_none(self):
+        self.stage([self.revision(1, 1, "Open"), self.revision(2, 2, "Done", correction_of=1)])
+        report, _ = self.qualify(publish_every=1)
+        self.assertEqual(report["counts"]["retired_revisions"], 1)
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D2"})
+        calls, patched = self.deselections()
+        with patched:
+            again, _ = self.qualify(publish_every=1)
+        self.assertEqual((calls, again["counts"]["retired_revisions"]), ([], 0))
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D2"})
+
+    def test_a_chain_of_three_with_an_unrelated_record_keeps_only_the_newest_in_two_slots(self):
+        from tools.context_index import renditions
+        self.stage([self.revision(1, 1, "Open"), self.revision(2, 2, "Done", correction_of=1),
+                    self.revision(3, 3, "Closed", correction_of=2),
+                    self.revision(4, 4, "Open", key="EX-102")])
+        with unittest.mock.patch.object(renditions, "MAX_SELECTIONS", 2):
+            report, _ = self.qualify(publish_every=1)
+        selected = sorted(s["receipt_id"] for s in self.selected())
+        self.assertEqual(selected, ["D3", "D4"])  # the replaced D1 and D2 never take a slot from D4
+        self.assertEqual(report["counts"]["retired_revisions"], 2)
+        self.assertEqual(report["counts"]["qualification"].get("qualified"), 2)
+
+    def test_independent_replacements_in_separate_windows_are_all_counted(self):
+        self.stage([self.revision(1, 1, "Open"), self.revision(2, 2, "Open", key="EX-102"),
+                    self.revision(3, 3, "Done", correction_of=1), self.revision(4, 4, "Done", correction_of=2, key="EX-102")])
+        report, _ = self.qualify(publish_every=1)  # D1 and D2 are retired in different windows
+        self.assertEqual(report["counts"]["retired_revisions"], 2)
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D3", "D4"})

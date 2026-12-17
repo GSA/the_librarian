@@ -2,6 +2,7 @@
 """Local, derived Markdown retrieval. No source writes or remote access."""
 
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
@@ -184,7 +185,7 @@ def original_allowed(path, root=None, settings=None):
 def rendition_api(root=None):
     api = {
         name: globals()[name] for name in (
-            "fail", "fields", "validate_context", "no_symlinks", "relative_name", "digest",
+            "fail", "fields", "IndexError_", "validate_context", "no_symlinks", "relative_name", "digest",
             "load_catalog", "load_event_reader", "strict_object", "eligible", "canonical_locator", "original_allowed",
         )
     }
@@ -482,6 +483,8 @@ CREATE TABLE sections (
 );
 CREATE TABLE aliases (locator TEXT PRIMARY KEY, section_id INTEGER REFERENCES sections(id));
 CREATE TABLE rendition_documents (path TEXT PRIMARY KEY REFERENCES documents(path), payload TEXT NOT NULL);
+CREATE TABLE document_pins (path TEXT PRIMARY KEY REFERENCES documents(path), pin TEXT NOT NULL);
+CREATE TABLE published_selection (config TEXT NOT NULL);
 CREATE TABLE rendition_locations (locator TEXT PRIMARY KEY REFERENCES sections(locator), payload TEXT NOT NULL);
 CREATE TABLE document_confidence (
     path TEXT PRIMARY KEY REFERENCES documents(path),
@@ -562,6 +565,9 @@ def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
         connection.execute(f"PRAGMA user_version={SCHEMA}")
         connection.executescript(DDL)
         connection.executemany("INSERT INTO metadata VALUES (?,?)", expected.items())
+        connection.execute("INSERT INTO published_selection VALUES (?)", (json.dumps(config, sort_keys=True),))
+        connection.execute("INSERT INTO metadata VALUES ('published_at',?)",
+                           (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
         hashes = {}
         for document in config["documents"]:
             path = document["path"]
@@ -677,6 +683,26 @@ def open_index(root, manifest, db, config, manifest_hash, expected=None, *, reus
                                             expected, reuse=reuse)
 
 
+SCHEMA_TABLES = (("published_selection", "selection"), ("rendition_documents", "rendition"), ("document_confidence", "confidence"),
+                 ("superseded_receipts", "supersession"), ("document_pins", "pin"))
+
+
+def schema_reasons(connection):
+    """The first missing table of a published index as a one-item reason list (empty when all exist)."""
+    for table, name in SCHEMA_TABLES:
+        if not has_table(connection, table):
+            return [f"{name} schema missing; run build"]
+    return []
+
+
+def stale_documents(connection):
+    """``{path: reason}`` of the documents a snapshot reader found changed since publication (empty
+    unless ``snapshot.install`` recorded them on this connection)."""
+    if connection.execute("SELECT 1 FROM sqlite_temp_master WHERE name='stale_documents'").fetchone() is None:
+        return {}
+    return dict(connection.execute("SELECT path,reason FROM temp.stale_documents"))
+
+
 def freshness(connection, root, manifest, db, config, manifest_hash, expected=None, *, reuse=False):
     """Reasons the index is stale; ``expected`` is a ``metadata_expected`` the caller just computed.
 
@@ -689,12 +715,9 @@ def freshness(connection, root, manifest, db, config, manifest_hash, expected=No
     if expected is None:
         expected = metadata_expected(root, manifest_hash, config, pinned=reuse, cache_db=db if reuse else None)
     reasons = [f"metadata changed: {key}" for key in expected if actual.get(key) != expected[key]]
-    if not has_table(connection, "rendition_documents"):
-        return [*reasons, "rendition schema missing; run build"]
-    if not has_table(connection, "document_confidence"):
-        return [*reasons, "confidence schema missing; run build"]
-    if not has_table(connection, "superseded_receipts"):
-        return [*reasons, "supersession schema missing; run build"]
+    missing = schema_reasons(connection)
+    if missing:
+        return [*reasons, *missing]
     stored = dict(connection.execute(
         "SELECT path,hash FROM documents WHERE path NOT IN (SELECT path FROM rendition_documents)"))
     current = {}
@@ -757,13 +780,17 @@ def validate_scope(connection, path, versions, low_confidence="include"):
         relative_name(path)
         if connection.execute("SELECT 1 FROM documents WHERE path=?", (path,)).fetchone() is None:
             fail(f"Search path is not in the selection: {path}")
+        if path in stale_documents(connection):
+            fail(f"Search path changed since publication (stale): {path}; run build")
     return check_versions(versions)
 
 
-def scope_clause(path, versions):
+def scope_clause(path, versions, connection=None):
     """SQL (over ``sections s``, ``documents d``) and parameters narrowing a search to one document and/or
     to documents whose source hash is listed. The same narrowing serves search and absence."""
     clause, parameters = "", []
+    if connection is not None and stale_documents(connection):
+        clause += " AND s.path NOT IN (SELECT path FROM temp.stale_documents)"
     if path is not None:
         clause += " AND s.path=?"
         parameters.append(path)
@@ -775,7 +802,7 @@ def scope_clause(path, versions):
 
 def term_presence(connection, terms, path, versions=None):
     """Count sections matching each term alone, over the existing index; adds no schema."""
-    restriction, extra = scope_clause(path, versions)
+    restriction, extra = scope_clause(path, versions, connection)
     counts = {}
     for term in dict.fromkeys(terms):
         counts[term] = connection.execute(
@@ -795,7 +822,7 @@ def classify_absence(connection, query, path, versions=None, low_confidence="inc
     if len(absent) == len(counts):
         matching_any = 0
     else:
-        restriction, extra = scope_clause(path, versions)
+        restriction, extra = scope_clause(path, versions, connection)
         matching_any = connection.execute(
             "SELECT count(DISTINCT s.id) FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
             "JOIN documents d ON d.path=s.path WHERE search_fts MATCH ?" + restriction,
@@ -875,7 +902,7 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     connection.create_function("receipt_number", 1, receipt_number, deterministic=True)
     versions = validate_scope(connection, path, versions, low_confidence)
     parameters = [literal_query(query)]
-    restriction, extra = scope_clause(path, versions)
+    restriction, extra = scope_clause(path, versions, connection)
     parameters.extend(extra)
     matching = ("FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
                 "JOIN documents d ON d.path=s.path JOIN document_confidence c ON c.path=s.path "

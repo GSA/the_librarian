@@ -12,7 +12,7 @@ from tools.context_index import (
     confidence, contradictions, corrections, flags as integrity_flags, renditions, validity as document_validity,
 )
 from tools.context_index.context_index import (
-    REFERENCE, canonical_locator, envelope, fail, get_section, has_table, visible_lines,
+    REFERENCE, canonical_locator, envelope, fail, get_section, has_table, stale_documents, visible_lines,
 )
 
 
@@ -106,6 +106,27 @@ def superseded_packet(connection, requested, root=None, command="get"):
     )
 
 
+def _receipt(rendition):
+    """The receipt ID of a rendition's stored payload (it lives under ``source``), or None."""
+    return None if rendition is None else json.loads(rendition[0]).get("source", {}).get("receipt_id")
+
+
+def changed_packet(connection, requested, selected, reason, root=None, command="get"):
+    """A text-free ``status: "stale"`` packet for a published document that changed since publication.
+
+    ``selected`` is a section row or the document's path (a bare rendition has no document section)."""
+    path = selected if isinstance(selected, str) else selected["path"]
+    current = connection.execute("SELECT hash FROM documents WHERE path=?", (path,)).fetchone()["hash"]
+    rendition = connection.execute("SELECT payload FROM rendition_documents WHERE path=?", (path,)).fetchone()
+    return envelope(
+        root=root, command=command, status="stale", requested_locator=requested, path=path,
+        reason=reason, published_source_hash=current,
+        receipt_id=_receipt(rendition),
+        caveat=(f"The published document {path} changed since the index was published ({reason}); its "
+                "published text is not served as current. Other documents are unaffected. Rebuild the "
+                "index to publish the change."))
+
+
 def validate_source_hash(value):
     if not isinstance(value, str) or SOURCE_HASH.fullmatch(value) is None:
         fail("Expected source hash must be 64 lowercase hexadecimal characters (SHA-256)")
@@ -127,7 +148,7 @@ def stale_packet(connection, requested, locator, path, expected_source_hash, roo
         path=path,
         expected_source_hash=expected_source_hash,
         current_source_hash=current,
-        receipt_id=None if rendition is None else json.loads(rendition[0]).get("receipt_id"),
+        receipt_id=_receipt(rendition),
         replacement_locator=locator,
         caveat=(
             f"The selected document {path} no longer has the pinned source hash; its changed text is "
@@ -231,6 +252,9 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         return validity.stamp(unresolved)
     whole = _document_locators(connection, requested)
     selected = get_section(connection, whole[0] if whole else requested, root)
+    changed = stale_documents(connection).get(selected["path"])
+    if changed is not None:
+        return validity.stamp(changed_packet(connection, requested, selected, changed, root))
     if expected_source_hash is not None:
         stale = stale_packet(connection, requested, requested if whole else selected["locator"],
                              selected["path"], expected_source_hash, root=root)
@@ -244,6 +268,12 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
     else:
         pieces, page, excerpts = _page(connection, config, whole or [requested], docs, rendition_metadata,
                                        root, offset, max_chars)
+    changed = stale_documents(connection)
+    for piece in pieces:
+        if piece["path"] in changed and piece["path"] != selected["path"]:
+            # Required context from a document changed since publication is not served as current.
+            return validity.stamp({**changed_packet(connection, requested, selected, changed[piece["path"]], root),
+                                   "stale_context_path": piece["path"]})
     required = sum(len(piece["text"]) for piece in pieces)
     links = _outbound_links(connection, pieces, docs, rendition_metadata)
     if required > max_chars:
@@ -299,6 +329,14 @@ def outline(connection, locator, *, root=None):
     unresolved = _unresolved(connection, requested, None, root, command="outline")
     if unresolved is not None:
         return unresolved
+    changed = stale_documents(connection)
+    path = requested.partition("#")[0]
+    if path in changed:
+        # A bare rendition path has no section of its own; an unknown anchor is still refused.
+        if requested != path or connection.execute(
+                "SELECT 1 FROM rendition_documents WHERE path=?", (path,)).fetchone() is None:
+            get_section(connection, requested, root)
+        return changed_packet(connection, requested, path, changed[path], root, command="outline")
     docs, rendition_metadata = _documents(connection)
     if requested in rendition_metadata:
         # A rendition has no document-level section: list its heading spans.

@@ -264,6 +264,10 @@ class FindConflictsTests(WorkspaceCase):
         code, out, _ = self.cli("find-conflicts", "filing fee", "--max-output-chars=50")
         self.assertEqual((code, out), (1, ""))
         (self.root / "documents/a.md").write_text("# Fees\n\nChanged.\n")
+        code, out, err = self.cli("find-conflicts", "filing fee")  # the changed document is stale alone
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["conflicts"], [])
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         code, out, err = self.cli("find-conflicts", "filing fee")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("stale", err)

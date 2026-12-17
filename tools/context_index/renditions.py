@@ -198,7 +198,7 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True):
     for item in selections:
         piece, kept = _check_selection(work, item)
         if keep:
-            result.append(kept)
+            result.append((*kept, _pin(piece)))
         pieces.append(piece)
     return result, engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
 
@@ -209,6 +209,11 @@ def _combine(pieces, review_state, superseded_rows=()):
     if not superseded_rows:
         return base
     return "[" + base + ", " + json.dumps(list(superseded_rows), sort_keys=True) + "]"
+
+
+def _pin(piece):
+    """The per-document pin an index records for one selection's identity JSON."""
+    return hashlib.sha256(piece.encode("utf-8")).hexdigest()
 
 
 def pinned_identity(root, config, engine, review_snapshot=None):
@@ -224,6 +229,86 @@ def pinned_identity(root, config, engine, review_snapshot=None):
     selections = config.get("renditions", [])
     if not selections:
         return ""
+    pieces, review_state, superseded_rows = _pinned(root, config, engine, review_snapshot)
+    return engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+
+
+def pinned_pins(root, config, engine, paths):
+    """``{path: pin}`` of the selections named in ``paths``, from the catalog's pins alone (no file opened).
+
+    The same per-document pins a build records (``document_pins``); a snapshot reader compares them
+    to find which indexed renditions changed without refusing the whole index."""
+    chosen = {**config, "renditions": [i for i in config.get("renditions", []) if i["path"] in paths]}
+    if not chosen["renditions"]:
+        return {}
+    pieces, _, _ = _pinned(root, chosen, engine, None, supersession=False, tolerant=True)
+    return {item["path"]: None if isinstance(piece, Exception) else _pin(piece)
+            for item, piece in zip(chosen["renditions"], pieces)}
+
+
+def selected_successors(root, published, live, engine, paths):
+    """The ``paths`` of published selections that a newer edition replaces in the live manifest.
+
+    A published original is replaced when a ``version-of`` chain leads to an original whose receipt the
+    live manifest selects but the published one does not (a pending replacement), within the same
+    audience and policy boundary as ``_superseded`` (not excluded, original still allowed). A newer
+    version the manifest does not select (unqualified, excluded, another audience) never hides it."""
+    wanted = [item for item in published.get("renditions", []) if item["path"] in paths]
+    published_receipts = {item["receipt_id"] for item in published.get("renditions", [])}
+    pending = {item["receipt_id"] for item in live.get("renditions", [])} - published_receipts
+    if not wanted or not pending:
+        return set()
+    from tools.catalog import pins
+    found = set()
+    with pins.snapshot(root) as snapshot:
+        heads = {rid: json.loads(text) for rid, text in snapshot.texts(i["receipt_id"] for i in wanted).items()}
+        roots = {item["path"]: heads[item["receipt_id"]]["data"]["artifact_id"]
+                 for item in wanted if item["receipt_id"] in heads}
+        records = {aid: json.loads(text) for aid, text in snapshot.texts(set(roots.values())).items()}
+        audience = {path: records[aid]["data"].get("audience") for path, aid in roots.items() if aid in records}
+        frontier = {path: [aid] for path, aid in roots.items() if aid in records}
+        # Each published path walks the version chain on its own: two published editions of one chain share
+        # nodes, so a visited set shared between them would hide a pending successor from the older one.
+        visited = {path: set(ids) for path, ids in frontier.items()}
+        for _ in range(MAX_SELECTIONS):
+            children = snapshot.version_children({aid for ids in frontier.values() for aid in ids})
+            ids = {child for kids in children.values() for child in kids}
+            if not ids:
+                break
+            artifacts = {aid: json.loads(text) for aid, text in snapshot.texts(ids).items()}
+            owners = {aid: art.get("data", {}).get("receipt_id") for aid, art in artifacts.items()
+                      if art.get("kind") == "artifact" and isinstance(art.get("data", {}).get("receipt_id"), str)}
+            receipts = {rid: json.loads(text) for rid, text in snapshot.texts(set(owners.values())).items()}
+            next_frontier = {}
+            for path, current in frontier.items():
+                for aid in current:
+                    for child in children.get(aid, ()):
+                        data = artifacts.get(child, {}).get("data", {})
+                        owner = receipts.get(owners.get(child), {})
+                        # The same boundary as ``_superseded`` at every hop, not only the last: a hop that
+                        # is not the canonical original of its receipt, is excluded, is another audience's
+                        # or whose path the policy refuses ends the walk there.
+                        if (artifacts.get(child, {}).get("kind") != "artifact" or data.get("role") != "original"
+                                or owner.get("kind") != "receipt" or owner.get("data", {}).get("artifact_id") != child
+                                or data.get("coverage") == "excluded" or data.get("audience") != audience.get(path)
+                                or not engine.original_allowed(data.get("path")) or child in visited[path]):
+                            continue
+                        visited[path].add(child)
+                        next_frontier.setdefault(path, []).append(child)
+                        if data.get("receipt_id") in pending:
+                            found.add(path)
+            frontier = {path: ids for path, ids in next_frontier.items() if path not in found}
+            if not frontier:
+                break
+    return found
+
+
+def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=False):
+    """``(pieces, review state, superseded rows)`` of ``config``'s selections from the catalog pins.
+
+    With ``tolerant`` a selection the pins contradict yields its exception in place of its piece, so one
+    catalog read reports every selection (a reader marks that one stale); otherwise it raises."""
+    selections = config["renditions"]
     from tools.catalog import pins
     reviewed = any(item["format"] == "docling" or "review_event_ids" in item for item in selections)
     if reviewed and review_snapshot is None:
@@ -240,9 +325,14 @@ def pinned_identity(root, config, engine, review_snapshot=None):
             related = snapshot.texts(
                 name for item in part for name in _rendition_ids(item))
             for item in part:
-                pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
-        superseded_rows = _superseded(snapshot, selections, engine)
-    return engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+                try:
+                    pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
+                except engine.IndexError_ as error:
+                    if not tolerant:
+                        raise
+                    pieces.append(error)
+        superseded_rows = _superseded(snapshot, selections, engine) if supersession else []
+    return pieces, review_state, superseded_rows
 
 
 def _superseded(snapshot, selections, engine):
@@ -983,13 +1073,14 @@ def heading_sections(value, rows, lines):
 
 
 def store(connection, selected, engine, superseded_rows=()):
-    for item, raw, value, metadata, label in selected:
+    for item, raw, value, metadata, label, pin in selected:
         path = item["path"]
         connection.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (
             path, item["sha256"], "machine-rendition-not-independent-evidence", "[]", "{}",
         ))
         connection.execute("INSERT INTO document_confidence VALUES (?,?,?)",
                            (path, label["level"], json.dumps(label, ensure_ascii=False)))
+        connection.execute("INSERT INTO document_pins VALUES (?,?)", (path, pin))
         connection.execute("INSERT INTO rendition_documents VALUES (?,?)",
                            (path, json.dumps(metadata, ensure_ascii=False)))
         ids = {}
