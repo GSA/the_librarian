@@ -4,7 +4,6 @@ Covers the cases the shared golden fixture does not: repeated headings whose ret
 longer indexed, a quote fallback that must not reach the whole document or a neighbour, a section hash that must
 equal docbank's whatever precedes the heading, and the block rules of the pinned Goldmark parser
 (``tests/docbank_anchor_cases``: inputs plus the sections docbank's grammar finds at the pinned commit)."""
-from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3

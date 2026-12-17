@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import types
-import unicodedata
 from urllib.parse import quote, unquote
 import uuid
 
