@@ -11,7 +11,7 @@
   |---|---|---|
   | Authority | Catalog (`LCAT`, hash-chained immutable revisions, ABORT triggers on update/delete); review events (`LREV`, append-only hash chain with corrections, schema `contract_hash`); claim corrections (`LRCO`, optional, hash-chained records and batches, ABORT triggers, `synchronous=FULL`); agent learnings (`LRLG`, same pattern, low-confidence agent notes, never source authority); agent contradictions (`LRCD`, same pattern, unverified reports against a quoted claim, never source authority); document validity (`LRVY`, same pattern, declared effective windows and successors per receipt) | Cannot be recomputed. Never rebuilt as an upgrade or recovery step (`tests/test_authority_store_upgrade_paths.py`). |
   | Operational | Intake ledger (`LINT`, exact request bytes, stages, attempts, replays; `synchronous=FULL`, rollback journal) | Private work intent. Cannot reconstruct authority. |
-  | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; a stale index refuses reads. |
+  | Derived | FTS5 context index (`LCTX`) with engine fingerprint, manifest hash, policy hash, audience and a logical corpus root | Rebuildable; readers serve the published snapshot, and a whole-index change refuses reads (see [snapshot reads](../published-snapshot-reads.md)). |
 
   Evidence: `tests/test_workspace.py::test_new_application_ids_and_superseded_refusal`
   (superseded `FCAT`/`FREV`/`FCTX` identities refuse with a migration message),

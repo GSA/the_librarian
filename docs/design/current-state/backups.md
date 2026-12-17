@@ -174,7 +174,7 @@
   `changes(cursor, limit)` and `audit_integrity`. A refusal is a `DocumentStoreFailure` with a short code
   (`digest-mismatch`, `integrity-mismatch`, `supersession-refused`, `unknown-version`, `unknown-document`,
   `cursor-expired`, `invalid-provenance`, `ambiguous-chain`; a refusal that came from intake keeps the intake
-  code, for example `submission_conflict`). `registry.document_store(root, "local")` returns the backend.
+  code, for example `submission_conflict`). `registry.document_store("local", root=root)` returns the backend (the `docbank` backend is in [its own doc](../docbank-document-store.md)); `submit_file` and `stage_files` are the separate `FileIntake` port (`registry.file_intake(root)`).
 - **Local backend.** `tools/substrate/local_document_store.py` (`LocalDocumentStore`) adds no storage. `put`
   checks the digest first (nothing is staged on a mismatch), then calls `tools.intake.upload.submit`, so the
   retained file, its sidecar, the ledger stage and the catalog receipt are exactly what intake always wrote

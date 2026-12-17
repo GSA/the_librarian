@@ -56,7 +56,7 @@ def provenance(key, supersedes=None):
 class LocalDocumentStoreContract(DocumentStoreContract, unittest.TestCase):
     def make_backend(self):
         self.root = make_instance(self)
-        return registry.document_store(self.root, "local")
+        return registry.document_store("local", root=self.root)
 
     def provenance(self, key, supersedes=None):
         return provenance(key, supersedes)
@@ -79,7 +79,7 @@ class LocalSpecifics(unittest.TestCase):
         self.assertIsInstance(self.store, DocumentStore)
         self.assertEqual(self.store.name, "local")
         with self.assertRaises(ValueError):
-            registry.document_store(self.root, "docbank")
+            registry.document_store("nonesuch", root=self.root)
 
     def test_a_put_registers_through_the_ordinary_intake_path(self):
         version = self.put("alpha")

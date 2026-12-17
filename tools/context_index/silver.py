@@ -28,7 +28,7 @@ import uuid
 from contextlib import closing, contextmanager
 
 from tools import policy
-from tools.context_index import confidence, corrections, silver_records as records
+from tools.context_index import confidence, corrections, silver_queries, silver_records as records
 from tools.context_index.context_index import (
     IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
     read_overlay, readonly, receipt_number, validate_db_path,
@@ -72,7 +72,7 @@ CREATE TABLE evidence (
     owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
     source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
     attribution TEXT, whole INTEGER NOT NULL DEFAULT 0, open_corrections TEXT NOT NULL DEFAULT '[]',
-    learnings TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
+    learnings TEXT NOT NULL DEFAULT '[]', attributions TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
 CREATE TABLE projected_documents (
     path TEXT PRIMARY KEY, receipt_id TEXT NOT NULL, source_hash TEXT NOT NULL);
 CREATE INDEX ontology_edges_from ON ontology_edges(from_id);
@@ -243,8 +243,20 @@ class Graph:
     def add(self, table, node_id, row, evidence):
         self.rows[table].setdefault(node_id, row)
         for item in (evidence, *evidence.get("also", ())):
-            self.evidence.setdefault(node_id, {}).setdefault(item["locator"], item)
+            self.cite(node_id, item)
         return node_id
+
+    def cite(self, owner, item):
+        """Record ``item`` as evidence of ``owner``. Learnings that assert the same fact at one locator share one
+        evidence row listing every attribution, so revoking one leaves the others' support; text the document
+        itself states at that locator is never replaced by, or counted as, a learning's claim."""
+        held = self.evidence.setdefault(owner, {})
+        current = held.get(item["locator"])
+        asserted = [item["attribution"]] if item.get("attribution") else []
+        if current is None or (current["attributions"] and not asserted):
+            held[item["locator"]] = {**item, "attributions": asserted}
+        elif current["attributions"] and asserted[0] not in current["attributions"]:
+            current["attributions"].append(asserted[0])
 
     def replace(self, table, node_id, row, evidence):
         """Records arrive oldest revision first, so the newest revision of a record replaces the older ones."""
@@ -475,6 +487,11 @@ COLUMNS = {
 }
 
 
+def attributions(item):
+    """The learnings asserting an evidence row, in learning-ID order so a rebuild is identical."""
+    return sorted(item["attributions"], key=lambda found: found["learning_id"])
+
+
 def write(connection, graph):
     for table, columns in COLUMNS.items():
         for key, row in sorted(graph.rows[table].items()):
@@ -486,11 +503,12 @@ def write(connection, graph):
             connection.execute(f"INSERT INTO {table} (id,{','.join(columns)},receipt_id,path,locator,source_hash,"
                                f"confidence,correction_status) VALUES ({marks})", values)
             connection.executemany(
-                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(key, item["locator"], item["receipt_id"], item["path"], item["source_hash"],
                   canonical(item["confidence"]), item["correction_status"],
-                  canonical(item["attribution"]) if item.get("attribution") else None, int(bool(item.get("whole"))),
-                  canonical(item.get("open_corrections", [])), canonical(item.get("learnings", [])))
+                  canonical(attributions(item)[0]) if item["attributions"] else None, int(bool(item.get("whole"))),
+                  canonical(item.get("open_corrections", [])), canonical(item.get("learnings", [])),
+                  canonical(attributions(item)))
                  for item in evidence])
     connection.executemany("INSERT INTO projected_documents VALUES (?,?,?)", graph.documents)
     for key, history in sorted(graph.revisions.items()):
@@ -626,9 +644,9 @@ class Currency:
         now = self.accepted.get(row["locator"], set()) | self.accepted.get(path, set())
         if set(json.loads(row["learnings"])) != now:
             reasons.append("learnings-changed")
-        attributed = json.loads(row["attribution"])["learning_id"] if row["attribution"] else None
-        if attributed is not None and self.disposition.get(attributed) != "accepted":
-            reasons.append("learning-revoked")  # rejected, retracted, superseded or no longer in the store
+        asserted = [a["learning_id"] for a in json.loads(row["attributions"])]
+        if asserted and all(self.disposition.get(learning) != "accepted" for learning in asserted):
+            reasons.append("learning-revoked")  # every learning asserting it was rejected, retracted, superseded or lost
         return reasons
 
     def reasons(self, owner):
@@ -712,7 +730,8 @@ def evidence_of(target, owner):
     return [{"locator": row["locator"], "receipt_id": row["receipt_id"], "source_hash": row["source_hash"],
              "confidence": confidence.codes(json.loads(row["confidence"])),
              "correction_status": row["correction_status"],
-             **({"attribution": json.loads(row["attribution"])} if row["attribution"] else {})}
+             **({"attribution": json.loads(row["attribution"]),
+                 "attributions": json.loads(row["attributions"])} if row["attribution"] else {})}
             for row in target.execute("SELECT * FROM evidence WHERE owner_id=? ORDER BY locator", (owner,))]
 
 
@@ -785,6 +804,24 @@ def query(target, table, *, text=None, node=None, limit=10, currency=None):
     return result
 
 
+def read(args, target, currency):
+    """The result of the read-only command ``args`` names, served from the last published projection."""
+    page = {"limit": args.limit, "after": args.after, "expected_state": args.expected_state} if hasattr(args, "after") else {}
+    if args.command == "status":
+        return {"command": "silver-status", **counts(target), "projection": currency.summary()}
+    if args.command == "query":
+        return {"command": "silver-query", **query(target, args.table, text=args.text, node=args.id,
+                                                    limit=args.limit, currency=currency)}
+    if args.command == "context":
+        return silver_queries.context(target, currency, text=args.text, node_id=args.id, kind=args.kind, **page)
+    if args.command == "work-items":
+        return silver_queries.work_items(target, currency, system=args.system, status=args.status,
+                                         component=args.component, process=args.process, since=args.since,
+                                         until=args.until, **page)
+    return silver_queries.graph(target, currency, node_id=args.id, name=args.name, hops=args.hops,
+                                direction=args.direction, edge_types=args.edge_types, **page)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], allow_abbrev=False)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -798,6 +835,32 @@ def main(argv=None):
     ask.add_argument("--text", help="whole-phrase match on the name, title or reference")
     ask.add_argument("--id")
     ask.add_argument("--limit", type=int, default=10)
+    bounded = argparse.ArgumentParser(add_help=False)
+    bounded.add_argument("--limit", type=int, default=silver_queries.DEFAULT_LIMIT)
+    bounded.add_argument("--after", help="the next_after of the previous page (needs --expected-state)")
+    bounded.add_argument("--expected-state", help="the state_token of the previous page; a changed result refuses")
+    bounded.add_argument("--max-output-chars", type=int, default=60000,
+                         help="refuse, never truncate, a result whose serialized form is longer (default: 60000)")
+    around = commands.add_parser("context", parents=[bounded], help="Business processes, entities, rules, systems and "
+                                 "CMDB items with their relations, each with locator, confidence and corrections")
+    around.add_argument("--text", help="whole-phrase match on the name")
+    around.add_argument("--id")
+    around.add_argument("--kind", choices=silver_queries.CONTEXT_KINDS)
+    items = commands.add_parser("work-items", parents=[bounded], help="Jira and ServiceNow work items by system, "
+                                "status, component (CMDB item), business process and effective time window")
+    items.add_argument("--system", choices=("jira", "servicenow"))
+    items.add_argument("--status")
+    items.add_argument("--component", help="a CMDB item ID, name or sys_id the work item references")
+    items.add_argument("--process", help="a business process ID or name whose CMDB items the work item references")
+    items.add_argument("--since", help="effective at or after this ISO date or timestamp")
+    items.add_argument("--until", help="effective before the end of this date, or at this timestamp")
+    walk = commands.add_parser("graph", parents=[bounded], help="Nodes within 1..%d hops of one node over ontology "
+                               "edges and CMDB relationships" % silver_queries.MAX_HOPS)
+    walk.add_argument("--id")
+    walk.add_argument("--name", help="an exact name, reference or sys_id that picks one node")
+    walk.add_argument("--hops", type=int, default=1)
+    walk.add_argument("--direction", choices=silver_queries.DIRECTIONS, default="both")
+    walk.add_argument("--edge-type", action="append", dest="edge_types", choices=silver_queries.EDGE_TYPES)
     args = parser.parse_args(argv)
     try:
         root = no_symlinks(args.root)
@@ -808,11 +871,13 @@ def main(argv=None):
             result = build(root, manifest, db, config, manifest_hash)
         else:
             with open_projection(root, manifest, db, config, manifest_hash) as (_, target, currency):
-                result = ({"command": "silver-status", **counts(target), "projection": currency.summary()}
-                          if args.command == "status"
-                          else {"command": "silver-query", **query(target, args.table, text=args.text, node=args.id,
-                                                                  limit=args.limit, currency=currency)})
-        print(json.dumps({"notice": NOTICE, **result}, ensure_ascii=False))
+                result = read(args, target, currency)
+        output = json.dumps({"notice": NOTICE, **result}, ensure_ascii=False) + "\n"
+        budget = getattr(args, "max_output_chars", None)
+        if budget is not None and (budget < 1 or len(output) > budget):
+            fail(f"Complete serialized output requires {len(output)} characters; --max-output-chars is {budget}. "
+                 "Increase the budget (at least 1) or narrow the filters or --limit. Nothing has been truncated.")
+        sys.stdout.write(output)
         return 0
     except (IndexError_, OSError, UnicodeError, ValueError, sqlite3.Error) as error:
         print(f"silver: {error}", file=sys.stderr)

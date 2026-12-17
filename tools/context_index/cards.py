@@ -21,7 +21,7 @@ import re
 from tools import policy
 from tools.context_index import corrections, flags as integrity_flags
 from tools.context_index.context_index import (
-    envelope, fail, freshness, get_section, load_manifest, readonly, validate_db_path,
+    envelope, fail, get_section, load_manifest, readonly, stale_documents, validate_db_path,
 )
 
 MAX_LIMIT = 10
@@ -61,21 +61,49 @@ def score(asked, card_question):
     return shared / union if shared >= MIN_SHARED and shared / union >= THRESHOLD else 0.0
 
 
+class _Read:
+    """A read-only connection to the published index and the snapshot ``state`` it was assessed as.
+
+    ``recheck`` refuses the result when the snapshot (published time, pending, stale) or a whole-index
+    input changed while it was assembled; ``stamp`` adds the pending and published-at fields."""
+
+    def __init__(self, root, manifest=None, db=None):
+        from tools.context_index import snapshot
+        self.snapshots = snapshot
+        self.root = root
+        self.manifest = policy.selection_path(root, manifest)
+        self.config, self.manifest_hash = load_manifest(self.manifest, root)
+        self.db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
+        self.connection = readonly(self.db)
+        try:
+            self.state = self._assess("Index is stale; run build before using answer cards. ")
+        except Exception:
+            self.connection.close()
+            raise
+
+    def _assess(self, prefix):
+        state = self.snapshots.assess(self.connection, self.root, self.manifest, self.db, self.config,
+                                      self.manifest_hash)
+        if state.reasons:
+            fail(prefix + "; ".join(state.reasons))
+        return state
+
+    def recheck(self):
+        after = self._assess("Index became stale during read; run build. ")
+        if (after.stale, after.pending, after.published_at) != (
+                self.state.stale, self.state.pending, self.state.published_at):
+            fail("Index became stale during read; run build. The published snapshot changed")
+
+    def stamp(self, result):
+        return self.snapshots.stamp_stale(self.state.stamp(result), self.state)
+
+    def close(self):
+        self.connection.close()
+
+
 def _fresh(root, manifest=None, db=None):
-    """A read-only connection to the published index, refusing a stale one."""
-    manifest = policy.selection_path(root, manifest)
-    config, manifest_hash = load_manifest(manifest, root)
-    db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
-    connection = readonly(db)
-    try:
-        reasons = freshness(connection, root, manifest, db, config, manifest_hash, reuse=True)
-    except Exception:
-        connection.close()
-        raise
-    if reasons:
-        connection.close()
-        fail("Index is stale; run build before using answer cards. " + "; ".join(reasons))
-    return connection
+    """A read-only connection to the published index, refusing a whole-index-stale one."""
+    return _Read(root, manifest, db).connection
 
 
 def locate(root, claims):
@@ -85,6 +113,8 @@ def locate(root, claims):
     with closing(_fresh(root)) as connection:
         for claim in claims:
             section = get_section(connection, claim["locator"], root)
+            if section["path"] in stale_documents(connection):
+                fail(f"Index is stale for {section['path']}: it changed since publication; run build")
             if store.normalize(claim["quote"]) not in store.normalize(section["text"]):
                 fail(f"Quote is not in the indexed text at {section['locator']}; quote it exactly as get returns it")
             source_hash = connection.execute("SELECT hash FROM documents WHERE path=?",
@@ -112,6 +142,8 @@ def _reasons(connection, card, placements, flagged):
                             "current_source_hash": document["hash"]})
         if claim["path"] in flagged.documents:
             reasons.append({**found, "code": "integrity-changed"})
+        if claim["path"] in stale_documents(connection):
+            reasons.append({**found, "code": "source-changed-since-publication"})
         section = connection.execute(
             "SELECT s.line_start,s.line_end,s.text FROM aliases a JOIN sections s ON s.id=a.section_id "
             "WHERE a.locator=?", (claim["locator"],)).fetchone()
@@ -159,9 +191,11 @@ def match(root, question, limit=MAX_LIMIT, manifest=None, db=None):
     except store.contract.ReviewError as error:
         fail(f"Answer-card store failed validation; no result returned: {error}")
     result = {"command": "match-cards", "notice": NOTICE, "matches": [], "stale": []}
-    with closing(_fresh(root, manifest, db)) as connection:  # refused for every question, like search and get
+    read = _Read(root, manifest, db)  # refused for every question, like search and get
+    with closing(read.connection) as connection:
         if snapshot is None:
-            return envelope(root=root, status="no_match", store="absent", **result)
+            read.recheck()
+            return read.stamp(envelope(root=root, status="no_match", store="absent", **result))
         ranked = sorted(((score(asked, terms(card["question"])), snapshot.sequence[card["card_id"]], card)
                          for card in snapshot.cards if snapshot.status(card["card_id"]) == "approved"),
                         key=lambda item: (-item[0], -item[1]))
@@ -177,5 +211,6 @@ def match(root, question, limit=MAX_LIMIT, manifest=None, db=None):
                 else:
                     result["matches"].append({**_matched(snapshot, card), "score": round(value, 3),
                                               "status": "matched"})
-    return envelope(root=root, status="matched" if result["matches"] else "no_match", store="present",
-                    state_token=snapshot.state["state_token"], **result)
+        read.recheck()
+    return read.stamp(envelope(root=root, status="matched" if result["matches"] else "no_match",
+                               store="present", state_token=snapshot.state["state_token"], **result))

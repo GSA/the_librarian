@@ -51,7 +51,7 @@ so re-staging an ingested submission with them is the same submission, not `subm
 
 - `bind(root, store, artifact_id, version, ...)` refuses a handle whose blob hash is not the catalog pin
   (`IntegrityMismatch`, nothing written), a second handle for a bound artifact (`binding-refused`) and an
-  artifact that is not a present, hashed original or rendition of a receipt. Binding the same handle again returns
+  artifact that is not a present, hashed original or rendition of a receipt (a rendition's original must be present too). Binding the same handle again returns
   the same row.
 - `read_verified` and `get` re-check the backend's hash against the catalog pin on every read and fail closed
   (`ReadTests`).

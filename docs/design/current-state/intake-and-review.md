@@ -485,8 +485,9 @@
   (at least 4000 output characters); the actor is `agent:<label>` and the tool takes none
   (`tests/test_contradictions_mcp.py`). `tools.initialize`, `tools.backups` (`--store agent-contradictions`),
   `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
-  targets named by a Silver ontology or entity ID (`#a420`; the projection is `#fqr3`) and surfacing in Silver structured queries
-  (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
+  targets named by a Silver ontology or entity ID (`#a420`; the projection is `#fqr3`) and surfacing agent contradictions in
+  the Silver queries (`#dj9f`, `docs/design/silver-queries.md`, which show claim corrections only), which do not exist yet;
+  retrieval-gap reports remain `record_learning` entries.
 - **Document validity windows and successors, evaluated at read time** (Kata 252m). Standing
   policies, SOPs and contracts change; receipt-level `correction_of` supersession only says a receipt
   was replaced by an upload. `python -m tools.review_events.validity` keeps an append-only store at
@@ -924,9 +925,9 @@
   authorization, freshness, availability, ledger evidence) for the current
   manifest with no ingest, review or model call, so an interrupted run is
   recovered at the cost of one publication. It is idempotent on the manifest
-  hash. There is deliberately no interim publication during a run: the index
-  pins the manifest bytes and the review-event store state, so it is stale again
-  at the next review a run appends and could not serve progress. Measured cost
+  hash. `qualify` also publishes every `--publish-every` selections (default 500)
+  and readers serve the published snapshot meanwhile
+  ([snapshot reads](../published-snapshot-reads.md)). Measured cost
   of a first publish (synthetic): about 2.5 s plus 5 to 6 ms per selection at
   1,000 to 2,000 review events, dominated by per-selection validation rather than
   the index build, so an incremental build is not pursued. Evidence:

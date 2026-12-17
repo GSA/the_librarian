@@ -1,6 +1,6 @@
 """The substrate ports as typed, runtime-checkable Protocols.
 
-``Backup`` (``tools.substrate.local_backup``), ``DocumentStore`` (``tools.substrate.local_document_store``) and
+``Backup`` (``tools.substrate.local_backup``), ``DocumentStore`` (``tools.substrate.local_document_store``; also ``docbank``) and
 ``Extractor`` (``tools.substrate.local_extractor``) and ``Retriever`` (``tools.substrate.local_retriever``)
 have ``local`` backends today; every port is implemented. Signatures may still be refined. Every method is body-free by contract: results hold hashes, counts and identifiers, never
 source document text, except ``SearchHit.excerpt`` and extraction output, which are the point of those ports.
@@ -49,6 +49,19 @@ class DocumentStore(Protocol):
 
     def audit_integrity(self, *, workers: int = 4, limit: int = 1000) -> Mapping[str, Any]:
         """Re-hash every retained file and report each mismatch; read-only."""
+
+
+@runtime_checkable
+class FileIntake(Protocol):
+    """The local file intake: stage and register files (with their intake descriptors) in the catalog.
+
+    This is not a ``DocumentStore`` method: a document bank has no ledger, receipt or descriptor, so only the
+    ``local`` backend implements it (``registry.file_intake``). The one ingest path is
+    drop -> ``FileIntake`` (catalog receipt) -> ``DocumentStore.put`` (a bank) -> identity-map bind."""
+
+    def submit_file(self, path: Path, descriptor: Mapping[str, Any], *, known: Any = None) -> Mapping[str, Any]: ...
+
+    def stage_files(self, items: Sequence[Any], known: Any = None) -> Sequence[Any]: ...
 
 
 CAPABILITIES = ("detect", "retain", "metadata", "text", "pages")

@@ -204,7 +204,12 @@ class DocumentStoreContract(SubstrateContract):
         self.assertEqual([v.superseded_by for v in self.store.versions(a.document_id)],
                          [b.version_id, c.version_id, None])
 
+    # A bank that records a replacement between two documents (docbank's node-level supersession) sets this.
+    cross_document_supersession = False
+
     def test_versions_of_different_documents_cannot_supersede_each_other(self):
+        if self.cross_document_supersession:
+            self.skipTest("this backend declares replacement between documents")
         old = self.put("alpha", b"synthetic old\n")
         other = self.put("beta", b"synthetic other\n")
         with self.assertRaises(DocumentStoreFailure) as raised:

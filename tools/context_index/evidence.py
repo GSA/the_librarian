@@ -17,7 +17,7 @@ import json
 import re
 
 from tools.context_index import corrections, flags as integrity_flags, packets
-from tools.context_index.context_index import canonical_locator, envelope, fail
+from tools.context_index.context_index import canonical_locator, envelope, fail, stale_documents
 
 MARKER_NAME = "librarian-evidence/v1"
 MARKER = re.compile(r"^<!-- " + re.escape(MARKER_NAME) + r" (\{.*\}) -->[ \t]*$")
@@ -106,6 +106,8 @@ def render(connection, locators, max_chars, root=None):
         section = _section(connection, locator)
         if section is None:
             fail(f"Locator not indexed: {locator}; use search or select a manifest-listed section")
+        if section["path"] in stale_documents(connection):
+            fail(f"Document changed since publication (stale): {section['path']}; run build")
         source_hash, receipt_id = _document(connection, section["path"])
         total += len(section["text"])
         if total > max_chars:
@@ -170,6 +172,10 @@ def _status(connection, pin, claims, flagged, root):
         return {**item, "state": "stale", "current_source_hash": document[0], "replacement_locator": pin["path"]}
     current, receipt_id = _document(connection, section["path"])
     item.update(current_source_hash=current, receipt_id=receipt_id or pin["receipt_id"])
+    changed = stale_documents(connection).get(section["path"])
+    if changed is not None:
+        # Changed since publication: the published text is not current, whatever hash it carries.
+        return {**item, "state": "stale", "reason": changed, "replacement_locator": section["locator"]}
     if current != pin["source_hash"]:
         return {**item, "state": "stale", "replacement_locator": section["locator"]}
     found = flagged.documents.get(section["path"])

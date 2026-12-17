@@ -301,6 +301,40 @@ def _reconcile(root, manifest, system, current, cache, compose):
             "orphaned": sum(orphan(r) for r in listed)}
 
 
+PUBLISH_EVERY = 500
+
+
+def _check_publishing(publish, publish_every):
+    if type(publish) is not bool or type(publish_every) is not int or publish_every < 0:
+        raise IntakeError("invalid_publish_option")
+
+
+class _Interim:
+    """Publish after every ``every`` newly qualified selections of a run; a refused or failed interim
+    publication never stops the run (the final publication reports it)."""
+
+    def __init__(self, root, policy_path, policy_sha, manifest, index_path, every, retire=None):
+        self.args = (root, policy_path, policy_sha, manifest, index_path)
+        self.every, self.count, self.since, self.retire = every, 0, 0, retire
+
+    def settled(self, entry):
+        if not self.every or entry.get("qualification") != "qualified":
+            return
+        self.since += 1
+        if self.since < self.every:
+            return
+        self.since = 0
+        try:
+            # Retire what the selections so far replaced first: an interim publication never holds an
+            # older revision beside the newer one, and a refused retirement publishes nothing.
+            if self.retire is not None:
+                self.retire(self.args[0])
+            stage, _ = _publish(*self.args)
+        except IntakeError:
+            return
+        self.count += stage["status"] == "succeeded"
+
+
 def _publish(root, policy_path, policy_sha, manifest, index_path):
     """Return the publish stage, staging a fresh request when saved success is stale."""
     manifest_sha = hashlib.sha256((root / manifest).read_bytes()).hexdigest()[:16]
@@ -411,8 +445,13 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
             context=None, index_path=DEFAULT_INDEX, concurrency=1, adaptive=True,
             initial_concurrency=None, inspected_form="list", trust_stat=False, deferred="hold",
             extract_concurrency=cohort_runtime.DEFAULT_CONCURRENCY,
-            origin=None, parse_workers=None, exclusions=None, receipts=None, max_parts=None):
+            origin=None, parse_workers=None, exclusions=None, receipts=None, max_parts=None,
+            publish=True, publish_every=PUBLISH_EVERY):
     """Ingest, model-review, select and publish the cohort; return body-free counts and usage.
+
+    ``publish`` (default on) publishes the index when the run ends; ``publish_every`` (default
+    ``PUBLISH_EVERY`` qualified selections, 0 for never) also publishes during a long run. Readers serve
+    the last published index meanwhile and report the rest as pending (Kata zdda).
 
     ``receipts`` (receipt IDs) limits the model review to those documents: every other extracted
     entry without a saved review is left ``pending-review`` (``not-in-receipts``) with no call, while
@@ -458,19 +497,27 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
         root, report, system=system, policy_path=policy_path, manifest=manifest, model=model,
         transport=transport, context=context, index_path=index_path, concurrency=concurrency,
         adaptive=adaptive, initial_concurrency=initial_concurrency, inspected_form=inspected_form,
-        deferred=deferred, exclusions=exclusions, receipts=receipts, max_parts=max_parts)
+        deferred=deferred, exclusions=exclusions, receipts=receipts, max_parts=max_parts,
+        publish=publish, publish_every=publish_every)
 
 
 def qualify_ingested(root, report, *, system, policy_path, manifest, model, transport, context,
                      index_path=DEFAULT_INDEX, concurrency=1, adaptive=True, initial_concurrency=None,
                      inspected_form="list", deferred="hold", exclusions=None, receipts=None,
-                     max_parts=None, before_publish=None):
+                     max_parts=None, before_publish=None, publish=True, publish_every=PUBLISH_EVERY,
+                     retire_interim=None):
     """Review, select and publish the extracted entries of an ``ingest`` ``report`` (see ``qualify``).
 
     An entry the caller marked ``qualification: "superseded"`` is never reviewed or selected (a newer
     revision replaces it). ``before_publish(root)``, when given, runs after selection and before the
     index is published, so a caller can retire selections a newer revision replaced in the same publication.
+    ``retire_interim(root)`` does the selection retirement of ``before_publish`` alone, before each interim
+    publication, so an interrupted run never leaves a replaced revision published beside its replacement.
+    ``publish=False`` leaves the selections unpublished (run ``publish`` later); ``publish_every`` publishes
+    after every that many newly qualified selections during the run (0: only at the end), the same
+    ``standing-publish`` stage, so an interrupted run has served what it finished.
     """
+    _check_publishing(publish, publish_every)
     root = Path(root).resolve()
     standing_policy, policy_sha = _ensure_standing_inputs(
         root, policy_path, manifest, model, context)
@@ -500,23 +547,30 @@ def qualify_ingested(root, report, *, system, policy_path, manifest, model, tran
     retried = Counter(retries) if retries is not None else None
     limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive,
                                halt=cohort_review.CREDENTIAL_CODES)
+    interim = _Interim(root, policy_path, policy_sha, manifest, index_path,
+                       publish_every if publish else 0, retire_interim)
     with limiter.gating(transport) as gated:
         guarded = cohort_review.credential_stop(gated)
-        cohort_review.review_all(root, extracted, {
+        cohort_review.review_all(root, extracted, {"settled": interim.settled, **{
             "policy": standing_policy, "policy_path": policy_path, "policy_sha": policy_sha,
             "manifest": manifest, "model": model, "transport": guarded, "usage": usage,
             "snapshot": snapshot, "inspected_form": inspected_form, "deferred": deferred,
-            "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}, concurrency)
+            "receipts": None if receipts is None else frozenset(receipts), "max_parts": max_parts}}, concurrency)
     cohort_review.check_credentials(limiter)
     others = _reconcile_qualified(root, manifest, system, current, cohorts, extracted, keep)
     if before_publish is not None:
         before_publish(root)
     with store.locked(root) as c, c:
         omissions.record_qualification(c, system, extracted)
-    pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
+    if publish:
+        pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
+        done = pub["status"] == "succeeded" and bool(inspected.get("availability", {}).get("available"))
+    else:
+        done = False
     others["orphaned"] = pruned["orphaned"]
-    _qualification_counts(report, extracted, others, pub["status"] == "succeeded"
-                          and bool(inspected.get("availability", {}).get("available")))
+    _qualification_counts(report, extracted, others, done)
+    if interim.count:
+        report["counts"]["interim_publications"] = interim.count
     report["usage"] = {"prompt_tokens": usage["prompt_tokens"],
                        "completion_tokens": usage["completion_tokens"]}
     # Body-free effective model-call rate and what the adaptive limit did; timing-dependent, so
@@ -731,6 +785,11 @@ def _parser():
                                  help="documents whose catalog registrations share one revision "
                                       "(default %d; 1 commits each registration on its own)" % BATCH_SIZE)
         if name == "qualify":
+            command.add_argument("--no-publish", action="store_true",
+                                 help="leave the qualified selections unpublished (run publish later)")
+            command.add_argument("--publish-every", type=int, default=PUBLISH_EVERY, metavar="N",
+                                 help="also publish after every N newly qualified selections during "
+                                      "the run (default %d; 0: only at the end)" % PUBLISH_EVERY)
             _model_options(command, models_required=True, deferred="hold")
             command.add_argument("--context", action="append", dest="context")
             command.add_argument("--index", default=DEFAULT_INDEX, dest="index_path")
@@ -881,7 +940,8 @@ def _inbox_report(args):
             initial_concurrency=args.initial_concurrency,
             inspected_form=args.inspected_form, trust_stat=args.trust_stat,
             deferred=args.deferred, extract_concurrency=args.extract_concurrency, origin=origin,
-            parse_workers=args.parse_workers, exclusions=rules, **_narrowing(args))
+            parse_workers=args.parse_workers, exclusions=rules, publish=not args.no_publish,
+            publish_every=args.publish_every, **_narrowing(args))
     if args.command == "ingest":
         return ingest(args.root, args.inbox, system=args.system, actor=args.actor,
                       limit=args.limit, batch_size=args.batch_size, trust_stat=args.trust_stat,

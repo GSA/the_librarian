@@ -34,11 +34,14 @@ def target(root, locator, claim):
     manifest = policy.selection_path(root)
     config, manifest_hash = load_manifest(manifest, root)
     db = validate_db_path(root, root / policy.validate_instance_roots(root)["context_index_db"])
-    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, stale):
-        reasons = stale()
-        if reasons:
-            fail("Index is stale; run build before recording a correction. " + "; ".join(reasons))
+    from tools.context_index import snapshot
+    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, _):
+        state = snapshot.assess(connection, root, manifest, db, config, manifest_hash)
+        if state.reasons:
+            fail("Index is stale; run build before recording a correction. " + "; ".join(state.reasons))
         section = get_section(connection, locator, root)
+        if section["path"] in state.stale:
+            fail(f"Document changed since publication (stale): {section['path']}; run build before recording a correction")
         if store.normalize(claim) not in store.normalize(section["text"]):
             fail(f"Claim is not in the indexed text at {section['locator']}; quote it exactly as get returns it")
         source_hash = connection.execute("SELECT hash FROM documents WHERE path=?", (section["path"],)).fetchone()[0]
