@@ -124,17 +124,31 @@ def load_config(root):
     return value
 
 
+def check_vault_root(value):
+    """``value`` as a docbank directory path the backend may own: absolute, normalised, no ``.``/``..``/empty
+    segment and no control or backslash character; otherwise ``backend-config``."""
+    if not isinstance(value, str) or not value.startswith("/") or value == "/" or len(value) > 512 \
+            or value.endswith("/") or any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value) \
+            or any(part in ("", ".", "..") for part in value[1:].split("/")):
+        raise _config_failure("The docbank vault root must be a normalised absolute path such as /librarian")
+    return value
+
+
 class Client:
     def __init__(self, url, api_key, *, timeout=TIMEOUT):
-        parts = urllib.parse.urlsplit(url or "")
-        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password \
+        try:
+            parts = urllib.parse.urlsplit(url or "")
+            host, port = parts.hostname, parts.port  # either raises ValueError for a malformed host or port
+        except (ValueError, AttributeError, TypeError) as error:
+            raise _config_failure("The docbank URL is malformed (host or port)") from error
+        if parts.scheme not in ("http", "https") or not host or parts.username or parts.password \
                 or parts.path not in ("", "/") or parts.query or parts.fragment:
             raise _config_failure("The docbank URL must be http(s)://host[:port] with no credentials or path")
-        if parts.scheme == "http" and not _loopback(parts.hostname):
+        if parts.scheme == "http" and not _loopback(host):
             raise _config_failure("A docbank URL that is not on this machine must use https")
-        if not api_key:
-            raise _config_failure("No docbank API key is configured")
-        self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
+        if not isinstance(api_key, str) or not api_key or any(ord(c) < 33 or ord(c) > 126 for c in api_key):
+            raise _config_failure("The docbank API key must be one printable token")
+        self.scheme, self.host, self.port = parts.scheme, host, port
         self.api_key, self.timeout = api_key, timeout
 
     def _connect(self):

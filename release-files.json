@@ -60,6 +60,8 @@
   "tests/test_substrate_docbank_document_store.py",
   "tests/docbank_backend_eval.py",
   "tests/test_docbank_backend_eval.py",
+  "tests/docbank_review_eval.py",
+  "tests/test_docbank_review_eval.py",
   "tests/test_substrate_identity_map.py",
   "tests/identity_map_eval.py",
   "tests/test_identity_map_eval.py",

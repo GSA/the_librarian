@@ -39,8 +39,8 @@ def _docbank_document_store(root=None, *, url=None, api_key=None, api_key_file=N
         key_path = Path(key_file)
         api_key = docbank_client.read_key(key_path if key_path.is_absolute() or root is None else Path(root) / key_path)
     client = docbank_client.Client(url or settings.get("url"), api_key)
-    return DocbankDocumentStore(client, root=root, vault_root=vault_root or settings.get("vault_root")
-                                or docbank_client.DEFAULT_VAULT_ROOT)
+    return DocbankDocumentStore(client, root=root, vault_root=vault_root if vault_root is not None
+                                else settings.get("vault_root", docbank_client.DEFAULT_VAULT_ROOT))
 
 
 _BACKUPS = {"local": _local_backup}

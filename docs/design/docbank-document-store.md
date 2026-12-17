@@ -11,7 +11,7 @@ intake (catalog receipt) -> `DocumentStore(docbank).put` -> docbank, with every 
 `api_key_file`, `vault_root`) override it. The key file is a regular file readable only by its owner, relative
 to the instance root or absolute. A plain `http` URL is accepted only for a loopback host. The constructor calls
 `GET /api/v1/restrictions` and refuses to start unless `intake_api_only` is true (`intake-not-api-only`). No URL or key is in
-the repository. Failures are `DocumentStoreFailure` with `backend-config`, `backend-unavailable`,
+the repository. Failures are `DocumentStoreFailure` with `backend-config` (also a malformed URL or port, an unusable key or a vault root that is not a normalised absolute path), `backend-unavailable`,
 `backend-refused` and the shared codes; messages hold the HTTP status and docbank's problem code, never its
 detail text or bytes. Evidence: `tests/test_substrate_docbank_document_store.py` (`DocbankSpecifics`,
 `ConfigTests`); the contract tests run against a scratch daemon (`tests/docbank_daemon.py`) and skip with a
@@ -33,7 +33,11 @@ source-neutrally and the daemon treats `source_kind` as an opaque string.
 - **Nodes.** One node per upstream item: its directory is derived from the join origin key
   (`collector:<upstream_key>` or `receipt:<receipt id>`), so equal bytes from two origins are two nodes. A
   `Version` is a docbank content version; the document ID is the node ID.
-- **put.** A retry of a receipt the node already holds (found by the bound artifact, else the receipt lookup) returns
+- **put.** Only an original can be put (`artifact_id` must pin an original; a rendition shares its original's receipt
+  and would collide with it, so renditions stay local: `invalid-provenance`). Each put re-reads the node and decides
+  again after a lost race (HTTP 412), so a competing successor is refused, never appended after. An explicit
+  `supersedes` is refused as `supersession-refused` when it would return the version itself or an ancestor, and a
+  trashed node or one outside the vault root is `unknown-document`. A retry of a receipt the node already holds (found by the bound artifact, else the receipt lookup) returns
   that version even after newer versions exist; a receipt that would hold other bytes is `receipt-conflict`.
   Unchanged bytes under a new receipt are a new version of the node, so each receipt keeps its own version. Checks the digest, then (with `artifact_id`) the catalog pin before any byte is sent. First version:
   `POST /api/v1/uploads` with `X-Docbank-Blob-Hash`/`Size`. A new upstream version (or `supersedes`):
@@ -48,17 +52,20 @@ source-neutrally and the daemon treats `source_kind` as an opaque string.
 - **versions / get_version.** `GET /nodes/{id}/versions` (oldest first); a version's `superseded_by` is the next
   version of its node, or for the newest one the head of the node that replaced it.
 - **mark_superseded.** Same node: confirms the next version. Different nodes:
-  `PUT /nodes/{id}/superseded-by/{successor}` for the newest version of the old node, naming the newest version
-  of the successor node (docbank links nodes, not versions, so naming an older version is `supersession-refused`);
-  idempotent; a cycle, a self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
-- **verify_integrity / audit_integrity.** `POST /nodes/{id}/verify`; the audit lists every document under the vault
-  root and, with an instance root, every bound blob against the catalog pin.
-- **changes.** `GET /api/v1/changes`; directory and derivative events are skipped; a node that gained a version
+  `PUT /nodes/{id}/superseded-by/{successor}` for the newest version of the old node, naming the exact successor
+  version, which is stored in the link's note (`docbank-version:<uuid>`), so the link keeps pointing at that version
+  when the successor document gains later ones; the retry reports it, and another version of that document is
+  `supersession-refused`; idempotent; a cycle, a self-link or a second successor is `supersession-refused`. `identity_map.propagate_supersession` uses it.
+- **verify_integrity / audit_integrity.** `POST /nodes/{id}/verify` for a node's head; the audit lists every live
+  document under the vault root, verifies each node's head, reads and hashes every older version, and with an
+  instance root checks every bound blob against the catalog pin. Each version is counted once and a damaged bound
+  version is reported once, with its catalog record.
+- **changes.** `GET /api/v1/changes`; directory, trashed and out-of-root nodes are skipped; a node that gained a version
   reports its whole chain; a rejected cursor is `cursor-expired`. **Known gap:** docbank writes no change event
   for a node-level supersession (checked on a scratch daemon), so linking two existing documents is not in the
   feed. The catalog stays the source of truth: `identity_map.propagate_supersession` is idempotent and re-runs on
   bind and rebind, and a consumer resyncs supersession from `versions()`. A feed event needs a docbank change.
-- **Rebind.** `rebind_candidates()` finds what a wiped or re-seeded bank holds for each docbank binding by
+- **Rebind.** `rebind_candidates()` (live, in-root nodes only) finds what a wiped or re-seeded bank holds for each docbank binding by
   `GET /api/v1/provenance/versions` (receipt lookup), and `identity_map.rebind` updates the handles only. Each
   candidate carries its `artifact_id`, so two receipts of one unchanged item (same bytes and origin key) rebind
   without ambiguity.
@@ -74,4 +81,6 @@ the cohort path use it. Every factory is now `registry.<port>(name, *, root=...)
 `python -m tests.docbank_backend_eval` (gate: `tests/test_docbank_backend_eval.py`) ingests a synthetic Collector
 drop (several origins, re-collected versions, identical bytes from two origins) and reports, per backend, versions
 bound with a hash equal to the catalog pin, mismatches, receipts recoverable from the bank alone, and throughput.
-Before/after numbers are in the pull request.
+`tests/docbank_review_eval.py` measures the review-finding scenarios (exact successor, rendition collision, explicit
+`supersedes`, audit of history, trashed and out-of-root nodes, malformed configuration). Before/after numbers are in
+the pull request.

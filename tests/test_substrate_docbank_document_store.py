@@ -131,18 +131,68 @@ class DocbankSpecifics(DaemonCase):
         self.assertEqual(self.put("receipt:D1", TWO, supersedes=first.version_id), second)
         self.assertEqual(len(self.store.versions(first.document_id)), 2)
 
-    def test_a_replacement_names_the_head_of_the_other_document_and_a_retry_reports_it(self):
+    def test_a_replacement_names_the_exact_version_and_keeps_it_when_the_other_document_grows(self):
         old = self.put("receipt:D1", ONE)
         first = self.put("receipt:D2", TWO)
-        head = self.put("receipt:D2", b"synthetic doc three\n")
-        with self.assertRaises(DocumentStoreFailure) as raised:  # B1 is not B's head: docbank links nodes, not versions
-            self.store.mark_superseded(old.version_id, first.version_id)
+        self.assertEqual(self.store.mark_superseded(old.version_id, first.version_id).superseded_by, first.version_id)
+        head = self.put("receipt:D2", b"synthetic doc three\n")  # the successor document gains a version
+        self.assertEqual(self.store.get_version(old.version_id).superseded_by, first.version_id)
+        self.assertEqual(self.store.mark_superseded(old.version_id, first.version_id).superseded_by, first.version_id)
+        with self.assertRaises(DocumentStoreFailure) as raised:  # another version of that document is another link
+            self.store.mark_superseded(old.version_id, head.version_id)
         self.assertEqual(raised.exception.code, "supersession-refused")
-        self.assertIsNone(self.store.get_version(old.version_id).superseded_by)
-        self.assertEqual(self.store.mark_superseded(old.version_id, head.version_id).superseded_by, head.version_id)
-        self.assertEqual(self.store.mark_superseded(old.version_id, head.version_id).superseded_by, head.version_id)
-        with self.assertRaises(DocumentStoreFailure):  # the retry naming the older version is refused too
-            self.store.mark_superseded(old.version_id, first.version_id)
+        self.assertEqual(self.store.get_version(old.version_id).superseded_by, first.version_id)
+
+    def test_an_explicit_supersedes_cannot_return_itself_or_an_ancestor(self):
+        first = self.put("receipt:D1", ONE)
+        with self.assertRaises(DocumentStoreFailure) as raised:  # the same receipt and bytes as the version itself
+            self.put("receipt:D1", ONE, supersedes=first.version_id)
+        self.assertEqual(raised.exception.code, "supersession-refused")
+        second = self.put("receipt:D1", TWO, supersedes=first.version_id)
+        with self.assertRaises(DocumentStoreFailure):  # nor an ancestor as the successor of the newer version
+            self.put("receipt:D1", ONE, supersedes=second.version_id)
+        self.assertEqual(len(self.store.versions(first.document_id)), 2)
+
+    def test_a_competing_successor_written_during_a_put_is_rechecked_not_appended(self):
+        first = self.put("receipt:D1", ONE)
+        rival = self.connect(self.daemon_)
+        real, state = self.store.client.send, {"done": False}
+
+        def racing(method, path, **options):
+            if method == "PUT" and path.endswith("/content") and not state["done"]:
+                state["done"] = True  # another writer adds the successor after this put read the node
+                rival.put(b"synthetic rival\n", expected_sha256=sha(b"synthetic rival\n"),
+                          provenance={"origin_key": "receipt:D1", "supersedes": first.version_id})
+            return real(method, path, **options)
+        self.store.client.send = racing
+        with self.assertRaises(DocumentStoreFailure) as raised:
+            self.put("receipt:D1", TWO, supersedes=first.version_id)
+        self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertEqual([v.sha256 for v in self.store.versions(first.document_id)], [sha(ONE), sha(b"synthetic rival\n")])
+
+    def test_the_audit_checks_older_versions_and_counts_a_bound_head_once(self):
+        first = self.put("receipt:D1", ONE)
+        self.put("receipt:D1", TWO)
+        self.assertEqual(self.store.audit_integrity()["checked"], 2)
+        self.daemon_.blob(first.sha256).write_bytes(b"synthetic damaged bytes\n")
+        report = self.store.audit_integrity()
+        self.assertEqual((report["clean"], report["mismatches"], report["checked"]), (False, 1, 2))
+        self.assertIs(self.store.verify_integrity(first.version_id), False)
+
+    def test_trashed_and_out_of_root_nodes_are_not_in_the_feed_or_the_candidates(self):
+        kept = self.put("receipt:D1", ONE)
+        gone = self.put("receipt:D2", TWO)
+        elsewhere = self.connect(self.daemon_, vault_root="/other-root")
+        outside = elsewhere.put(b"synthetic elsewhere\n", expected_sha256=sha(b"synthetic elsewhere\n"),
+                                provenance={"origin_key": "receipt:D3"})
+        node = self.store._node(int(gone.document_id))
+        self.store.client.call("POST", f"/api/v1/nodes/{node['id']}/trash", headers={"If-Match": str(node["revision"])})
+        self.assertEqual(self.store.changes(None).changes, (kept.version_id,))
+        self.assertEqual(elsewhere.changes(None).changes, (outside.version_id,))
+        with self.assertRaises(DocumentStoreFailure) as raised:  # a trashed node is not a place to append
+            self.store.put(b"synthetic late\n", expected_sha256=sha(b"synthetic late\n"),
+                           provenance={"origin_key": "receipt:D2", "supersedes": gone.version_id})
+        self.assertEqual(raised.exception.code, "unknown-document")
 
     def test_retrying_an_older_receipt_after_a_newer_one_returns_its_version_and_changes_nothing(self):
         a = self.put("collector:" + UPSTREAM, ONE, collector_receipt_id=COLLECTOR_RECEIPT)
@@ -229,6 +279,20 @@ class DocbankSpecifics(DaemonCase):
         with self.assertRaises(DocumentStoreFailure) as raised:
             other.changes(cursor)
         self.assertEqual(raised.exception.code, "cursor-expired")
+
+    def test_a_malformed_url_port_key_or_vault_root_is_a_typed_configuration_failure(self):
+        for url in ("http://127.0.0.1:abc", "http://127.0.0.1:99999", "http://[::1", "http://127.0.0.1/path", "", None):
+            with self.subTest(url=url), self.assertRaises(DocumentStoreFailure) as raised:
+                docbank_client.Client(url, "key")
+            self.assertEqual(raised.exception.code, "backend-config")
+        for key in ("", "two words", None, "bad\nkey"):
+            with self.subTest(key=key), self.assertRaises(DocumentStoreFailure) as raised:
+                docbank_client.Client("http://127.0.0.1:1", key)
+            self.assertEqual(raised.exception.code, "backend-config")
+        for root in ("librarian", "/", "/a/../b", "/a//b", "/a/", "/a\nb", ""):
+            with self.subTest(vault_root=root), self.assertRaises(DocumentStoreFailure) as raised:
+                self.connect(self.daemon_, vault_root=root)
+            self.assertEqual(raised.exception.code, "backend-config")
 
     def test_the_client_refuses_a_remote_plain_http_url_and_an_open_key_file(self):
         with self.assertRaises(DocumentStoreFailure) as raised:
@@ -332,6 +396,28 @@ class IdentityMapTests(InstanceCase):
         self.assertEqual(len(set(handles.values())), 2)
         for handle in handles.values():
             self.assertEqual(identity_map.read_verified(self.root, fresh, handle), ONE)
+
+    def test_a_rendition_is_never_put_and_cannot_collide_with_its_original(self):
+        from tools.extraction import extract
+        ids = self.submit("sub-1", ONE)
+        prepared = extract.run(self.root, "prepare", ids["receipt_id"], "text")
+        extract.run(self.root, "verify", ids["receipt_id"], "text")
+        state = catalog.status(self.root)["state_token"]
+        extract.run(self.root, "register", ids["receipt_id"], "text", "test-runner", state)
+        rendition = next(r for r in catalog.read_records(self.root, receipt=ids["receipt_id"])["records"]
+                         if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+        raw = (self.root / prepared["rendition"]).read_bytes()
+        for order in ("rendition-first", "original-first"):
+            with self.subTest(order=order):
+                if order == "original-first":
+                    original = self.put(ids, ONE)
+                with self.assertRaises(DocumentStoreFailure) as raised:
+                    self.store.put(raw, expected_sha256=sha(raw), provenance={"artifact_id": rendition["id"]})
+                self.assertEqual(raised.exception.code, "invalid-provenance")
+        self.assertEqual([r["artifact_id"] for r in identity_map.bindings(self.root, backend_kind="docbank")],
+                         [ids["artifact_id"]])
+        self.assertEqual(self.store.read(original.version_id), ONE)
+        self.assertEqual(len(self.store.versions(original.document_id)), 1)
 
     def test_catalog_supersession_reaches_the_bank_when_both_originals_are_bound(self):
         old = self.submit("sub-1", ONE)

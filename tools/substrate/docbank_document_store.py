@@ -28,6 +28,7 @@ from tools.substrate.errors import (
     UNKNOWN_DOCUMENT, UNKNOWN_VERSION)
 from tools.substrate.values import ChangePage, Version
 
+NOTE_PREFIX = "docbank-version:"  # the supersession note names the exact successor version
 COLLECTOR_KIND = "collector.receipt/v1"
 LIBRARIAN_KIND = "librarian.receipt/v1"
 EXTENSION = re.compile(r"\.[a-z0-9]{1,10}")
@@ -55,11 +56,16 @@ def _multipart(name, content):
     return {"Content-Type": "multipart/form-data; boundary=" + boundary}, head + content + f"\r\n--{boundary}--\r\n".encode()
 
 
+class _Stale(Exception):
+    """A write lost a race (HTTP 412); nothing was written."""
+
+
 class DocbankDocumentStore:
     name = "docbank"
 
     def __init__(self, client, *, root=None, vault_root=docbank_client.DEFAULT_VAULT_ROOT):
-        self.client, self.root, self.vault_root = client, root, vault_root
+        self.client, self.root = client, root
+        self.vault_root = docbank_client.check_vault_root(vault_root)
         response = client.send("GET", "/api/v1/restrictions")
         if response.status == 404:  # a daemon from before docbank PR 26 only has GET /api/v1/substrate
             raise DocumentStoreFailure(DAEMON_UPGRADE_REQUIRED, "The docbank daemon has no /api/v1/restrictions; "
@@ -81,39 +87,23 @@ class DocbankDocumentStore:
             if self.root is None:
                 raise DocumentStoreFailure(INVALID_PROVENANCE, "Binding an artifact needs the instance root")
             pin = identity_map.pin_of(self.root, artifact)
+            if pin["role"] != "original":  # a rendition shares its original's receipt: it would collide with it
+                raise DocumentStoreFailure(INVALID_PROVENANCE, "Only an original can be put; renditions stay local")
             if pin["blob_sha256"] != sha:
                 raise identity_map._mismatch(pin, sha)
             provenance = {"receipt_id": pin["receipt_id"], **provenance}
         origin_key, fact, ext = self._origin(provenance)
         supersedes = provenance.get("supersedes")
-        node = self._node_of(supersedes) if supersedes is not None else self._find(origin_key)
         header = {"X-Docbank-Blob-Hash": sha, "X-Docbank-Blob-Size": str(len(content)),
                   "X-Docbank-Provenance": json.dumps(fact, sort_keys=True)}
-        version = None
-        if node is not None and supersedes is not None:
-            chain = self._versions(node)
-            later = chain[[v.version_id for v in chain].index(supersedes) + 1:]
-            if later:  # the version already has a successor: only an exact retry of it is allowed
-                if later[0].sha256 != sha or not self._holds(later[0], fact):
-                    raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The version already has a successor")
-                version = later[0]
-        if version is None and node is None:
-            headers, body = _multipart("document" + ext, content)
-            reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
-                                     query={"parent_path": node_dir(self.vault_root, origin_key),
-                                            "name": "document" + ext}, body=body).json()
-            version = self._version(reply["node"]["id"], reply["node"]["current_version_id"])
-        elif version is None:
-            current = self._node(node)
-            head = self._version(node, current["current_version_id"])
-            version = self._retry_of(node, artifact, fact, sha, strict=bool(provenance.get("collector_receipt_id") or artifact))
-            if version is not None:
-                pass  # a retry of a receipt this node already holds converges, even after newer versions were added
-            elif head.sha256 == sha and self._holds(head, fact):
-                version = head
-            else:  # a new upstream version, or the same bytes under another receipt: its own version
-                reply = self._replace(current, header, content)
-                version = self._version(reply["node"]["id"], reply["version"]["id"])
+        strict = bool(provenance.get("collector_receipt_id") or artifact)
+        for attempt in range(3):  # a concurrent write re-runs the whole decision against the new state
+            try:
+                version = self._place(content, sha, header, fact, ext, origin_key, supersedes, artifact, strict)
+                break
+            except _Stale:
+                if attempt == 2:
+                    raise DocumentStoreFailure(STALE_REVISION, "The node kept changing; retry the put") from None
         if version.sha256 != sha:
             raise DocumentStoreFailure(INTEGRITY_MISMATCH, "docbank holds other bytes than were sent")
         if artifact is not None:
@@ -121,11 +111,48 @@ class DocbankDocumentStore:
                               collector_receipt_id=provenance.get("collector_receipt_id"))
         return version
 
-    def _retry_of(self, node, artifact, fact, sha, *, strict):
+    def _place(self, content, sha, header, fact, ext, origin_key, supersedes, artifact, strict):
+        """One decision and write: the version that holds ``content`` for this receipt, from current state."""
+        node = self._node_of(supersedes) if supersedes is not None else self._find(origin_key)
+        if node is None:
+            headers, body = _multipart("document" + ext, content)
+            reply = self.client.call("POST", "/api/v1/uploads", expect=(200, 201), headers={**header, **headers},
+                                     query={"parent_path": node_dir(self.vault_root, origin_key),
+                                            "name": "document" + ext}, body=body).json()
+            return self._version(reply["node"]["id"], reply["node"]["current_version_id"])
+        current = self._node(node)
+        if current.get("trashed_at") or not self._under_root(current):
+            raise DocumentStoreFailure(UNKNOWN_DOCUMENT, "The node is not a live document of this vault root")
+        chain = self._versions(node)
+        ids = [v.version_id for v in chain]
+        after = chain  # the versions this put may return: after ``supersedes`` when it names one
+        if supersedes is not None:
+            after = chain[ids.index(supersedes) + 1:]
+            if after:  # the version already has a successor: only an exact retry of it is allowed
+                if after[0].sha256 != sha or not self._holds(after[0], fact):
+                    raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The version already has a successor")
+                return after[0]
+        held = self._retry_of(after, artifact, fact, sha, strict=strict)
+        if held is not None:
+            return held  # a retry of a receipt this node already holds converges, even after newer versions
+        if supersedes is not None:
+            for ancestor in self._held(chain[:ids.index(supersedes) + 1], fact):
+                if ancestor.sha256 == sha:  # these bytes under this receipt are already the version or its ancestor
+                    raise DocumentStoreFailure(SUPERSESSION_REFUSED, "A version cannot supersede itself or an ancestor")
+                if strict:
+                    raise DocumentStoreFailure(RECEIPT_CONFLICT, "The receipt already holds other bytes on this node")
+        head = chain[-1]
+        if supersedes is None and head.sha256 == sha and self._holds(head, fact):
+            return head
+        # a new upstream version, or the same bytes under another receipt: its own version
+        reply = self._replace(current, header, content)
+        return self._version(reply["node"]["id"], reply["version"]["id"])
+
+    def _retry_of(self, chain, artifact, fact, sha, *, strict):
         """The version of ``node`` this receipt (or its already bound artifact) holds, when the put is a retry; a
         receipt that holds other bytes is refused (``receipt-conflict``) when ``strict`` (a real receipt's bytes
         never change). None when the receipt has no version on this node."""
-        chain = {v.version_id: v for v in self._versions(node)}
+        chain = {v.version_id: v for v in chain}
         if artifact is not None and self.root is not None:
             for row in identity_map.bindings(self.root, backend_kind=self.name):
                 if row["artifact_id"] == artifact and row["backend_version_id"] in chain:
@@ -139,6 +166,12 @@ class DocbankDocumentStore:
         if held and strict:
             raise DocumentStoreFailure(RECEIPT_CONFLICT, "The receipt already holds other bytes on this node")
         return None
+
+    def _held(self, versions, fact):
+        """The ``versions`` docbank recorded ``fact``'s receipt against."""
+        ids = {item["content_version_id"] for item in
+               self.receipt_versions(fact["source_kind"], fact["source_description"]) if item["active"]}
+        return [v for v in versions if v.version_id in ids]
 
     def _holds(self, version, fact):
         """True when docbank recorded ``fact``'s receipt against exactly ``version``."""
@@ -183,19 +216,15 @@ class DocbankDocumentStore:
         if self._versions(node)[-1].version_id != old.version_id:
             raise DocumentStoreFailure(SUPERSESSION_REFUSED)  # an older version already has its successor
         successors = self._successors(node)
-        if successors == [int(new.document_id)]:
-            if old.superseded_by == new.version_id:  # the retry of a link made to this version
-                return old
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The node's replacement is another version")
         if successors:
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED)
-        if self._versions(int(new.document_id))[-1].version_id != new.version_id:
-            # docbank records a replacement between nodes, not between versions: only a head can be named
-            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "Only the newest version of a document can replace another")
+            if list(successors) == [int(new.document_id)] and old.superseded_by == new.version_id:
+                return old  # the retry of the exact link already recorded
+            raise DocumentStoreFailure(SUPERSESSION_REFUSED, "The document already has another replacement")
+        note = json.dumps({"note": NOTE_PREFIX + new.version_id}).encode()
         for attempt in range(2):
             response = self.client.send("PUT", f"/api/v1/nodes/{node}/superseded-by/{new.document_id}",
                                         headers={"If-Match": str(self._node(node)["revision"]),
-                                                 "Content-Type": "application/json"}, body=b"{}")
+                                                 "Content-Type": "application/json"}, body=note)
             if response.status == 200:
                 return self.get_version(version_id)
             failure = docbank_client.refusal(response)
@@ -250,27 +279,53 @@ class DocbankDocumentStore:
                 return ChangePage(tuple(found), result or position or "")
 
     def audit_integrity(self, *, workers=4, limit=1000):
-        """Re-verify every document under the vault root (``POST /nodes/{id}/verify``) and, when an instance root
-        is known, every bound blob against the catalog pin; read-only."""
-        nodes, offset = [], None
+        """Re-verify every live document under the vault root and report each mismatch: the head of every node by
+        ``POST /nodes/{id}/verify``, every older version by reading and hashing it, and (with an instance root)
+        every bound blob against the catalog pin. A version is counted once however many ways it was checked, and
+        a bound version that is also damaged is reported once, with its catalog record. Read-only."""
+        nodes, cursor = [], None
         while True:
             page = self.client.call("GET", "/api/v1/documents", query={
-                "path_prefix": self.vault_root, "page_size": "250", **({"cursor": offset} if offset else {})}).json()
+                "path_prefix": self.vault_root + "/", "page_size": "250", **({"cursor": cursor} if cursor else {})}).json()
             nodes += [(item["node_id"], item["path"]) for item in page["items"]]
-            offset = page.get("next_cursor")
-            if not offset:
+            cursor = page.get("next_cursor")
+            if not cursor:
                 break
+
+        def check(item):
+            node_id, path = item
+            chain = self._versions(node_id)
+            problems, report = [], self._verify(node_id)
+            head = chain[-1]
+            if report["verified"] is not True:
+                problems.append((head.version_id, {"path": path, "kind": "original",
+                                                   "problem": report.get("problem") or "hash-differs",
+                                                   "expected": report["blob_hash"], "found": report.get("computed_hash"),
+                                                   "backend": self.name}))
+            for version in chain[:-1]:  # the history the head's verify does not reach
+                try:
+                    self.read(version.version_id)
+                except DocumentStoreFailure as error:
+                    if error.code != INTEGRITY_MISMATCH:
+                        raise
+                    problems.append((version.version_id, {"path": path, "kind": "original", "problem": "hash-differs",
+                                                          "expected": version.sha256, "found": None,
+                                                          "backend": self.name}))
+            return [v.version_id for v in chain], problems
         with ThreadPoolExecutor(max(1, workers)) as pool:
-            reports = list(pool.map(lambda item: (item, self._verify(item[0])), nodes))
-        items = [{"path": path, "kind": "original", "problem": report.get("problem") or "hash-differs",
-                  "expected": report["blob_hash"], "found": report.get("computed_hash"), "backend": self.name}
-                 for (_, path), report in reports if report["verified"] is not True]
-        checked = len(nodes)
+            results = list(pool.map(check, nodes))
+        seen = {version for versions, _ in results for version in versions}
+        damaged = {version: entry for _, problems in results for version, entry in problems}
+        items = []
         if self.root is not None:
-            listed, _, count = identity_map.audit(self.root, self, limit=2 ** 31)
-            items += listed
-            checked += count
-        return {"contract": "integrity-audit-v1", "backend": self.name, "checked": checked, "mismatches": len(items),
+            rows = {r["artifact_id"]: r for r in identity_map.bindings(self.root, backend_kind=self.name)}
+            listed, _, _ = identity_map.audit(self.root, self, limit=2 ** 31)
+            for entry in listed:  # the catalog's entry replaces the bank-level one for the same version
+                damaged.pop(rows[entry["record"]]["backend_version_id"], None)
+                items.append(entry)
+            seen |= {row["backend_version_id"] for row in rows.values()}
+        items = list(damaged.values()) + items
+        return {"contract": "integrity-audit-v1", "backend": self.name, "checked": len(seen), "mismatches": len(items),
                 "listed": min(len(items), limit), "clean": not items, "items": items[:limit]}
 
     # -- receipt lookup (docbank#c9n0) --------------------------------------------------------------------
@@ -297,7 +352,8 @@ class DocbankDocumentStore:
             kind, description = ((COLLECTOR_KIND, row["collector_receipt_id"]) if row["collector_receipt_id"]
                                  else (LIBRARIAN_KIND, row["receipt_id"]))
             held = {(item["node_id"], item["content_version_id"]) for item in self.receipt_versions(kind, description)
-                    if item["blob_hash"] == row["backend_blob_sha256"] and item["active"]}
+                    if item["blob_hash"] == row["backend_blob_sha256"] and item["active"]
+                    and self._live(item["node_id"])}
             if len(held) == 1:
                 node, version = held.pop()
                 found.append({"artifact_id": row["artifact_id"], "backend_document_id": str(node),
@@ -324,6 +380,21 @@ class DocbankDocumentStore:
             raise DocumentStoreFailure(INVALID_PROVENANCE, "Provenance fields must be non-empty strings")
         suffix = "." + str(provenance.get("name", "")).rpartition(".")[2].lower() if "." in str(provenance.get("name", "")) else ""
         return key, fact, suffix if EXTENSION.fullmatch(suffix) else ""
+
+    def _live(self, node_id):
+        """True when ``node_id`` is a live file below this store's vault root (not trashed, not elsewhere)."""
+        response = self.client.send("GET", f"/api/v1/nodes/{node_id}")
+        if response.status in (404, 410):
+            return False
+        if response.status != 200:
+            raise docbank_client.refusal(response)
+        return self._under_root(response.json())
+
+    def _under_root(self, node):
+        """True for a live file node whose path is below this store's vault root (a trashed node has no path)."""
+        path = node.get("path")
+        return node.get("kind") == "file" and not node.get("trashed_at") and isinstance(path, str) \
+            and path.startswith(self.vault_root + "/")
 
     def _known(self, version_id):
         if not _uuid(version_id):
@@ -360,38 +431,46 @@ class DocbankDocumentStore:
         return files[0] if files else None
 
     def _replace(self, node, header, content):
-        for attempt in range(2):
-            response = self.client.send("PUT", f"/api/v1/nodes/{node['id']}/content", body=content, headers={
-                **header, "If-Match": str(node["revision"]), "Content-Type": "application/octet-stream"})
-            if response.status == 200:
-                return response.json()
-            failure = docbank_client.refusal(response)
-            if failure.code == STALE_REVISION and attempt == 0:
-                node = self._node(node["id"])
-                if node["blob_hash"] == hashlib.sha256(content).hexdigest():
-                    raise DocumentStoreFailure(STALE_REVISION, "The node changed to these bytes meanwhile; retry the put")
-                continue
-            raise failure
+        response = self.client.send("PUT", f"/api/v1/nodes/{node['id']}/content", body=content, headers={
+            **header, "If-Match": str(node["revision"]), "Content-Type": "application/octet-stream"})
+        if response.status == 200:
+            return response.json()
+        failure = docbank_client.refusal(response)
+        if failure.code == STALE_REVISION:
+            raise _Stale()  # the caller re-reads the node and decides again; nothing was written
+        raise failure
 
     def _successors(self, node_id):
+        """``{successor node id: note}`` for the node's recorded replacements."""
         validity = self._get(f"/api/v1/nodes/{node_id}/validity", UNKNOWN_DOCUMENT)
-        return sorted({item["successor_id"] for item in validity.get("successors") or []})
+        found = {}
+        for item in validity.get("successors") or []:
+            found[item["successor_id"]] = item.get("note") or ""
+        return found
 
-    def _versions(self, node_id, missing=UNKNOWN_VERSION):
+    def _all_versions(self, node_id, missing=UNKNOWN_VERSION):
         items, offset = [], 0
         while True:
             page = self._get(f"/api/v1/nodes/{node_id}/versions", missing, query={"limit": "1000", "offset": str(offset)})
             items += page["items"]
             offset += len(page["items"])
             if not page["items"] or offset >= page["total"]:
-                break
+                return items
+
+    def _versions(self, node_id, missing=UNKNOWN_VERSION):
+        items = self._all_versions(node_id, missing)
         items.reverse()  # oldest first
         successor = None
         successors = self._successors(node_id)
         if len(successors) > 1:
             raise DocumentStoreFailure(AMBIGUOUS_CHAIN)
         if successors:
-            successor = self._node(successors[0])["current_version_id"]
+            [(target, note)] = successors.items()
+            successor = self._node(target)["current_version_id"]
+            if note.startswith(NOTE_PREFIX):  # the exact version this link was made to, kept across later versions
+                named = note[len(NOTE_PREFIX):]
+                if _uuid(named) and any(v["id"] == named for v in self._all_versions(target)):
+                    successor = named
         return [Version(item["id"], str(node_id), item["blob_hash"], item["size"],
                         items[index + 1]["id"] if index + 1 < len(items) else successor)
                 for index, item in enumerate(items)]
@@ -422,7 +501,7 @@ class DocbankDocumentStore:
         if response.status != 200:
             raise docbank_client.refusal(response)
         node = response.json()
-        if node["kind"] != "file":
+        if not self._under_root(node):  # a directory, a trashed node or one outside this store's root
             return []
         chain = self._versions(node["id"])
         if event["kind"] == "created":
