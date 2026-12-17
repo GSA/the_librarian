@@ -396,12 +396,13 @@ def parse_document(path, text):
             if anchor in aliases and aliases[anchor] != index:
                 fail(f"Ambiguous duplicate anchor in {path}: #{anchor}")
             aliases[anchor] = index
-    # Derived aliases never replace an anchor or an explicit alias, and the leaf alias outranks the old flat slug.
-    for position in (0, 1):
+    # Derived aliases never replace an anchor or an explicit alias. The flat slug earlier indexes gave a heading
+    # comes before the leaf alias: a saved locator keeps naming the section it always named, and a leaf alias
+    # that a flat slug already names elsewhere is not offered (the section stays citable by its full anchor).
+    for position in (1, 0):
         for index, names in derived.items():
             name = names[position]
-            if name and name not in aliases:
-                aliases[name] = index
+            if name and aliases.setdefault(name, index) == index and name not in nodes[index]["aliases"]:
                 nodes[index]["aliases"].append(name)
     for index, node in enumerate(nodes):
         node["text"] = "".join(lines[node["start"]:node["end"]])

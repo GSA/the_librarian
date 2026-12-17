@@ -171,6 +171,42 @@ class Corrections(WorkspaceCase):
         piece = self.get("documents/policy.md#exceptions")["pieces"][0]
         self.assertEqual(piece["corrections"][0]["drift"], "locator-and-claim-missing")
 
+    def test_a_quote_only_in_the_preamble_is_not_a_section_and_the_citation_stays_missing(self):
+        """Roborev 1749: the document node must not answer a specific missing anchor. Preamble citations stay
+        unresolved until they are indexed (Kata a2kx)."""
+        from tools.context_index import resolution
+        self.record("req-1")
+        locator = "documents/policy.md#retention-policy"
+        for text in ("Backups are kept for 30 days before deletion.\n\n# Other\n\nNothing here.\n",
+                     "Backups are kept for 30 days before deletion.\n"):
+            with self.subTest(text=text[-12:]):
+                self.write(text)
+                self.build()
+                with closing(index.readonly(self.db)) as connection:
+                    found = resolution.resolve(connection, locator, claim=CLAIM, root=self.root)
+                    placement = reading.place(connection, corrections.read(self.root))[0]
+                self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
+                                 ("missing", None, None))
+                self.assertIsNone(placement["section"])
+                self.assertNotIn("relocated_to", placement["entry"])
+                self.assertEqual(placement["drift"], "locator-missing")
+
+    def test_a_correction_on_an_old_flat_locator_keeps_its_section_when_a_leaf_alias_would_collide(self):
+        text = ("# Guide\n\n## Notes\n\nFirst note text.\n\n## Notes\n\nBackups are kept for 30 days.\n\n"
+                "# Appendix\n\n## Notes\n\nAppendix note text.\n")
+        self.write(text)
+        self.build()
+        old_flat = "documents/policy.md#notes-2"  # earlier indexes named Appendix's Notes this
+        drafts = [{"kind": "dispute", "locator": old_flat, "claim": "Appendix note text.",
+                   "summary": "Disputed.", "source": DOCUMENT}]
+        corrections.append(self.root, drafts, "test-runner", "req-flat", self.state())
+        with closing(index.readonly(self.db)) as connection:
+            placement = reading.place(connection, corrections.read(self.root))[0]
+            appendix = connection.execute("SELECT id FROM sections WHERE locator=?",
+                                          ("documents/policy.md#appendix/notes",)).fetchone()[0]
+        self.assertIsNone(placement["drift"])
+        self.assertEqual(placement["section"]["id"], appendix)
+
     def test_a_correction_recorded_under_a_flat_locator_still_finds_its_section(self):
         nested = "# Policies\n\n## Retention policy\n\nBackups are kept for 30 days before deletion.\n"
         self.write(nested)

@@ -4,8 +4,9 @@ docbank owns the section anchor grammar (``docbank-section-anchor/v1``) and comm
 renditions with their expected anchors under ``document/testdata/anchors/golden-v1/`` (docbank#sdts). This
 repository mirrors those files, never edits them: ``python -m tests.docbank_anchor_fixture sync <docbank
 checkout>`` writes every file from ``PINNED_COMMIT`` with ``git show`` and records each file's SHA-256 in
-``MANIFEST.json``. ``verify_mirror`` fails on a hand edit; ``verify_against_checkout`` compares the mirror with
-the pinned commit of a docbank checkout when one is available. To move the pin, change ``PINNED_COMMIT`` and
+``MANIFEST.json``. ``verify_mirror`` fails on a hand edit; ``verify_against_checkout`` (``python -m tests.docbank_anchor_fixture verify <checkout>``) compares the
+mirror with the pinned commit of a docbank checkout; CI has none, so its logic is tested on a synthetic
+repository. To move the pin, change ``PINNED_COMMIT`` and
 run ``sync``.
 """
 import hashlib
@@ -76,6 +77,11 @@ def cases():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "sync":
-        raise SystemExit("usage: python -m tests.docbank_anchor_fixture sync <docbank checkout>")
-    sync(sys.argv[2])
+    if len(sys.argv) != 3 or sys.argv[1] not in ("sync", "verify"):
+        raise SystemExit("usage: python -m tests.docbank_anchor_fixture sync|verify <docbank checkout>")
+    if sys.argv[1] == "sync":
+        sync(sys.argv[2])
+    else:
+        found = verify_mirror() + verify_against_checkout(sys.argv[2])
+        print("\n".join(found) or "mirror equals docbank at the pinned commit")
+        raise SystemExit(1 if found else 0)

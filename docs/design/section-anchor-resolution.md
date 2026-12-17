@@ -15,22 +15,27 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   renditions whose envelope names the page) or `line-<n>`. `content_sha256`, line spans and the heading path
   are verification metadata, not identity. `context_index.parse_document` builds its sections from this module.
 - **No migration.** The flat slugs earlier indexes gave headings (`notes`, `notes-1`, `setup-1`, numbered over the
-  whole document) stay citable as aliases whenever they name nothing else, so every stored locator, pin and
+  whole document) stay citable as aliases and keep their old meaning: a flat slug wins over a leaf alias of the
+  same spelling (the leaf is then not offered; the section is still cited by its full anchor), so a saved
+  `notes-2` never moves to another section, so every stored locator, pin and
   correction still resolves. Locators that the index returns are the grammar's anchors.
 - **Shared fixture.** `tests/docbank_anchor_golden/` mirrors the synthetic golden fixture docbank commits at
   `document/testdata/anchors/golden-v1/` (docbank#sdts). It is imported by pinned docbank commit
   (`PINNED_COMMIT` in `tests/docbank_anchor_fixture.py`), never edited: `python -m tests.docbank_anchor_fixture
   sync <docbank checkout>` rewrites it from the pin and records each file's SHA-256 in `MANIFEST.json`;
-  `tests/test_anchor_contract.py` fails on a hand edit, compares the mirror with a docbank checkout when
-  `DOCBANK_CHECKOUT` is set, and checks that the local grammar gives every anchor, alias, heading path, content
-  hash, line span and `page-<n>` / `line-<n>` fallback the fixture lists. The docbank-backend case is skipped
-  until that backend exists (Kata ezpw); docbank pins the same fixture with its own
+  `tests/test_anchor_contract.py` fails on a hand edit; `python -m tests.docbank_anchor_fixture verify <docbank
+  checkout>` compares the mirror with the pinned commit of a real clone, and the test suite runs the same
+  comparison against a synthetic git repository (CI has no docbank clone). The shared `AnchorContract` checks
+  that the local grammar gives every anchor, alias, heading path, content
+  hash, line span and `page-<n>` / `line-<n>` fallback the fixture lists. The docbank-backend case is the one
+  skip, listed in `.github/expected-skips.txt` until that backend exists (Kata ezpw); docbank pins the same fixture with its own
   `TestSectionAnchorGoldenV1`.
 - **Fallback anchors.** `page-<n>` and `line-<n>` for text before the first heading are quotation-placement
   anchors in docbank: they have no section or content hash. `anchors.describe` produces them and the fixture
   pins them, but the local Markdown index does not build sections for them, so `resolve` of such a locator on a
   Markdown preamble is `missing` (fail closed). Rendition line records already carry `line-<n>` sections.
-  Indexing preamble spans is a separate change because it adds sections to search.
+  Indexing preamble spans is the separate Kata a2kx, because it adds sections to search. A quote that only the
+  preamble holds is not a section either, so the claim-quote fallback never resolves to the document node.
 - **Resolve port call.** `Retriever.resolve(locator, expected_content_sha256=None, claim=None)` returns a
   body-free result: `status` (`resolved`, `stale`, `missing`, `superseded`), `tier`, `resolved_locator`,
   `resolved_anchor`, and `content_sha256` (or `current_content_sha256` when stale), hashed as the grammar hashes a section (a docbank

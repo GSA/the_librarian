@@ -8,8 +8,9 @@ anchor into a section, so ``get``, ``get_many``, ``10ee`` source-hash pins and c
 
 - ``resolved``: one section. ``tier`` says how: ``anchor`` (the section's own anchor), ``alias`` (an
   unambiguous alias of it: a leaf slug, an explicit ``<a id>`` anchor or a flat slug earlier indexes used), or
-  ``claim-quote`` (the anchor is gone but the caller's quoted claim is in the own text of exactly one section of
-  the same document).
+  ``claim-quote`` (the anchor is gone but the caller's quoted claim is in the own text of exactly one heading
+  or entry section of the same document; text before the first heading belongs to no section, so a quote that
+  only it holds stays ``missing``).
 - ``stale``: the section is found (``tier`` says how) but its text no longer hashes as ``expected_content_sha256``;
   the result names ``current_content_sha256`` and never carries text.
 - ``missing``: no section matches, or the quote is in several sections or none. Nothing is guessed: a specific
@@ -25,7 +26,9 @@ from tools.context_index import anchors
 from tools.context_index.context_index import canonical_locator, fail
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
-QUOTE_KINDS = ("rendition-heading",)  # heading spans overlap the line records they group
+# Heading spans overlap the line records they group, and the document is every section at once: a specific
+# citation never falls back to either.
+QUOTE_KINDS = ("rendition-heading", "document")
 
 
 def _normalize(text):
