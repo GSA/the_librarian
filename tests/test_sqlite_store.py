@@ -9,7 +9,9 @@ import tempfile
 import unittest
 
 from tools.catalog import catalog_store as catalog
-from tools.review_events import contradictions, corrections, event_store as events, learnings, sqlite_store
+from tools.review_events import (
+    cards, contradictions, corrections, event_store as events, learnings, sqlite_store, validity,
+)
 from tools.review_events.review_events import ReviewError
 
 # SHA-256 of ``schema_sql()`` as written before the stores shared one base (Kata kth2).
@@ -17,10 +19,13 @@ SCHEMA_HASHES = {
     "corrections": "884795aee1be86c2f43adaaafaafe6747f2663558cb0e87b2fcd35dd4da7037c",
     "learnings": "b6fe1b2388721756c1dcd09a54cb6152ea62a8aa49c9b871d19a141cc097d6d9",
     "contradictions": "63f7c678b00ee0cc092af9d2ad6f582d36f9314984889e70cee09c3ee832a03f",
+    "cards": "f94a9b7df94865c68c06075224a7d8a1108789d9dd72e0ca46ae27866dc50f26",
+    "validity": "d8a2323fa414acf7523ed4b79c4910015c132df6f60a710073d640b5e52b5152",
 }
 NAMES = ("locations", "schema_sql", "initialize", "snapshot", "verified_snapshot", "backup",
-         "backup_inventory", "prune", "restore", "_registered", "_exact")
-MODULES = {"corrections": corrections, "learnings": learnings, "contradictions": contradictions}
+         "backup_inventory", "prune", "restore", "read", "status", "_registered", "_exact")
+MODULES = {"corrections": corrections, "learnings": learnings, "contradictions": contradictions,
+           "cards": cards, "validity": validity}
 
 
 class SharedBaseTest(unittest.TestCase):
@@ -73,7 +78,8 @@ class SharedBaseTest(unittest.TestCase):
 
     def test_missing_store_refusal_names_the_store(self):
         for module, label in ((corrections, "Claim-correction"), (learnings, "Agent-learning"),
-                              (contradictions, "Agent-contradiction")):
+                              (contradictions, "Agent-contradiction"), (cards, "Answer-card"),
+                              (validity, "Document-validity")):
             with self.assertRaisesRegex(ReviewError, label + " store is missing"):
                 module.prune(self.root)
 

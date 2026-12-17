@@ -1,5 +1,5 @@
 """Fixed native stage adapters; no executable request-defined callbacks."""
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import timedelta
 import errno
 import json
@@ -60,9 +60,26 @@ def native_failure(error):
     return StageFailure("blocked", "native-input")
 
 
+NATIVE_ERRORS = (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling.bridge.BridgeError,
+                 index.IndexError_, extract.ExtractionError, BadZipFile, ET.ParseError)
 # Exceptions the catch-all must leave alone: the runner classifies them (contention, the ledger's own
 # refusals), and an unreadable catalog deliberately stops the run rather than failing one file.
 PASS_THROUGH = (StageFailure, standing.Refusal, standing.CatalogUnavailable, OSError, sqlite3.Error, IntakeError)
+
+
+@contextmanager
+def _stage_boundary():
+    try:
+        yield
+    except NATIVE_ERRORS as error:
+        raise native_failure(error) from error
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        # Undecodable native inputs block durably rather than escaping as a crash.
+        raise StageFailure("blocked", "native-input") from error
+    except PASS_THROUGH:
+        raise  # the runner classifies these itself, or (an unreadable catalog) they stop the run by design
+    except Exception as error:  # noqa: BLE001 - one file's unexpected failure must not end the run
+        raise unexpected_failure(error) from error
 
 
 def unexpected_failure(error):
@@ -156,23 +173,38 @@ def prepare(root, stage):
         raise StageFailure(error.category, error.code) from error
 
 
+def _prepare_standing(root, stage):
+    snapshot = OneRead(root)
+    intent = standing_intent(root, stage, snapshot)
+    if stage["operation"] == "standing-review" and intent["outcome"] == "qualified":
+        # Fixed once in the saved intent so a crash-after-commit retry
+        # resubmits the identical event under the same request ID. A
+        # correction must be recorded strictly after what it supersedes.
+        recorded = standing_events.datetime.now(standing_events.timezone.utc).replace(microsecond=0)
+        for predecessor in intent.get("supersedes", ()):
+            prior = standing_events.datetime.fromisoformat(snapshot().event(predecessor)["recorded_at"])
+            recorded = max(recorded, prior.replace(microsecond=0) + timedelta(seconds=1))
+        intent["recorded_at"] = recorded.isoformat()
+    return intent
+
+
+def _prepare_index_build(root, args, operation):
+    manifest = index.no_symlinks(root / args["manifest"])
+    config, manifest_hash = index.load_manifest(manifest, root)
+    index.validate_db_path(root, root / args["db"])
+    return {"operation": operation, "manifest_sha256": manifest_hash,
+            "manifest_bytes_sha256": index.digest(manifest.read_bytes()),
+            "sources": index.snapshot_hashes(root, config),
+            "metadata": index.metadata_expected(root, manifest_hash, config),
+            "selection_validated": True}
+
+
 def _prepare(root, stage):
-    try:
+    with _stage_boundary():
         args = stage["arguments"]
         operation = stage["operation"]
         if operation in {"standing-review", "standing-select"}:
-            snapshot = OneRead(root)
-            intent = standing_intent(root, stage, snapshot)
-            if operation == "standing-review" and intent["outcome"] == "qualified":
-                # Fixed once in the saved intent so a crash-after-commit retry
-                # resubmits the identical event under the same request ID. A
-                # correction must be recorded strictly after what it supersedes.
-                recorded = standing_events.datetime.now(standing_events.timezone.utc).replace(microsecond=0)
-                for predecessor in intent.get("supersedes", ()):
-                    prior = standing_events.datetime.fromisoformat(snapshot().event(predecessor)["recorded_at"])
-                    recorded = max(recorded, prior.replace(microsecond=0) + timedelta(seconds=1))
-                intent["recorded_at"] = recorded.isoformat()
-            return intent
+            return _prepare_standing(root, stage)
         if operation == "standing-publish":
             pinned = standing_publish_guard(root, args)
             return {**_prepare(root, {**stage, "operation": "index-build"}),
@@ -181,40 +213,25 @@ def _prepare(root, stage):
             path = catalog.safe_path(root / args["disposition_path"])
             raw = docling.bridge._read_source(path)
             require(len(raw) <= 1024 * 1024 and docling.digest(raw) == args["disposition_sha256"], "changed_disposition")
-            return {"operation": operation, "delivery_correlation": args["delivery_correlation"], "disposition_sha256": args["disposition_sha256"]}
+            return {"operation": operation, "delivery_correlation": args["delivery_correlation"],
+                    "disposition_sha256": args["disposition_sha256"]}
         if operation == "index-build":
-            manifest = index.no_symlinks(root / args["manifest"])
-            config, manifest_hash = index.load_manifest(manifest, root)
-            index.validate_db_path(root, root / args["db"])
-            return {"operation": operation, "manifest_sha256": manifest_hash,
-                    "manifest_bytes_sha256": index.digest(manifest.read_bytes()),
-                    "sources": index.snapshot_hashes(root, config),
-                    "metadata": index.metadata_expected(root, manifest_hash, config),
-                    "selection_validated": True}
-        if operation in {"catalog-submit", "review-append"}:
-            if operation == "catalog-submit":
-                catalog.validate_records(args["records"])
-            else:
-                events.prepare_submission(args["value"], root)
+            return _prepare_index_build(root, args, operation)
+        if operation == "catalog-submit":
+            catalog.validate_records(args["records"])
+            return {"operation": operation}
+        if operation == "review-append":
+            events.prepare_submission(args["value"], root)
             return {"operation": operation}
         if operation.startswith("extract-"):
             module = extractor_for(args["format_name"])
             return extract_intent(operation, root, module.bundle(root, args["receipt"], args["format_name"]))
         if operation.startswith("docling-"):
-            _, _, path, value, _ = docling._bundle(root, args["receipt"], args["format_name"], Path(args["artifacts_path"]), Path(args["python"]))
+            _, _, path, value, _ = docling._bundle(
+                root, args["receipt"], args["format_name"], Path(args["artifacts_path"]), Path(args["python"]))
             return {"operation": operation, "run_id": value["run_id"], "source": value["source"],
                     "rendition": path.relative_to(root).as_posix(), "extractor": value["extractor"]}
         raise StageFailure("blocked", "unsupported-stage")
-    except (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling.bridge.BridgeError,
-            index.IndexError_, extract.ExtractionError, BadZipFile, ET.ParseError) as error:
-        raise native_failure(error) from error
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        # Undecodable native inputs block durably rather than escaping as a crash.
-        raise StageFailure("blocked", "native-input") from error
-    except PASS_THROUGH:
-        raise  # the runner classifies these itself, or (an unreadable catalog) they stop the run by design
-    except Exception as error:  # noqa: BLE001 - one file's unexpected failure must not end the run
-        raise unexpected_failure(error) from error
 
 
 def execute(root, stage, intent, previous=None):
@@ -238,143 +255,179 @@ def _standing_result(root, stage, intent, snapshot=None):
     return args, result
 
 
-def _execute(root, stage, intent, previous=None, extra_guard=None):
-    try:
-        args = stage["arguments"]
-        operation = stage["operation"]
-        if operation == "standing-review":
-            # One read serves the evaluation and the expected state; the commit and the binding check
-            # after it each read what they must see (Kata m0tg).
-            snapshot = OneRead(root)
-            review_args, result = _standing_result(root, stage, intent, snapshot)
-            event = standing_events.review_event(
-                result, review_args, standing_events.datetime.fromisoformat(intent["recorded_at"]))
-            state = snapshot().state
-            committed = events.append(root, event_history.bundle([event]), result["reviewer"], args["request_id"],
-                                      state["revision"], state["state_token"])
-            if standing_events.bound_event(root, result, review_args) is None:
-                raise StageFailure("blocked", "review-event-mismatch")
-            return {"boundary": "review-committed", "outcome": "qualified",
-                    "event_ids": [args["event_id"]], "request_id": args["request_id"],
-                    "policy": result["policy"], "idempotent": committed["idempotent"]}
-        if operation == "standing-select":
-            snapshot = OneRead(root)
-            review_args, result = _standing_result(root, stage, intent, snapshot)
-            if standing_events.bound_event(root, result, review_args, snapshot()) is None:
-                raise StageFailure("blocked", "review-event-missing")
-            child = standing_publication.selected_child(result, review_args)
-            submitted = catalog.submit(
-                root, [child], actor=result["reviewer"], request_id=args["request_id"],
-                expected_state=catalog.status(root)["state_token"],
-                reason=child["data"]["reason"])
-            entry = standing_publication.selection_entry(result, review_args)
-            manifest_sha = standing_publication.write_manifest(root, args["manifest"], entry,
-                                                   result.get("supersedes", ()))
-            return {"boundary": "selection-committed", "outcome": "qualified",
-                    "catalog_revision": submitted["committed_revision"],
-                    "request_id": args["request_id"], "selection": entry,
-                    "manifest_bytes_sha256": manifest_sha, "policy": result["policy"]}
-        if operation == "standing-publish":
-            publish = {**stage, "operation": "index-build"}
-            index_intent = {**{k: v for k, v in intent.items() if k != "standing_policy"},
-                            "operation": "index-build"}
+def _execute_standing_review(root, stage, intent, _previous, _extra_guard):
+    # One read serves the evaluation and the expected state; the commit and the binding check
+    # after it each read what they must see (Kata m0tg).
+    args = stage["arguments"]
+    snapshot = OneRead(root)
+    review_args, result = _standing_result(root, stage, intent, snapshot)
+    event = standing_events.review_event(
+        result, review_args, standing_events.datetime.fromisoformat(intent["recorded_at"]))
+    state = snapshot().state
+    committed = events.append(root, event_history.bundle([event]), result["reviewer"], args["request_id"],
+                              state["revision"], state["state_token"])
+    if standing_events.bound_event(root, result, review_args) is None:
+        raise StageFailure("blocked", "review-event-mismatch")
+    return {"boundary": "review-committed", "outcome": "qualified",
+            "event_ids": [args["event_id"]], "request_id": args["request_id"],
+            "policy": result["policy"], "idempotent": committed["idempotent"]}
 
-            def guard():
-                require(standing_publish_guard(root, args) == intent["standing_policy"],
-                        "changed_publication_inputs")
-            guard()
-            evidence = _execute(root, publish, index_intent, previous, guard)
-            guard()
-            return {**evidence, "standing_policy": intent["standing_policy"]}
-        if operation == "await-ack":
-            require(prepare(root, stage) == intent, "changed_disposition")
-            return {"boundary": "return-pending", **intent}
-        if operation == "index-build":
+
+def _execute_standing_select(root, stage, intent, _previous, _extra_guard):
+    args = stage["arguments"]
+    snapshot = OneRead(root)
+    review_args, result = _standing_result(root, stage, intent, snapshot)
+    if standing_events.bound_event(root, result, review_args, snapshot()) is None:
+        raise StageFailure("blocked", "review-event-missing")
+    child = standing_publication.selected_child(result, review_args)
+    submitted = catalog.submit(
+        root, [child], actor=result["reviewer"], request_id=args["request_id"],
+        expected_state=catalog.status(root)["state_token"],
+        reason=child["data"]["reason"])
+    entry = standing_publication.selection_entry(result, review_args)
+    manifest_sha = standing_publication.write_manifest(
+        root, args["manifest"], entry, result.get("supersedes", ()))
+    return {"boundary": "selection-committed", "outcome": "qualified",
+            "catalog_revision": submitted["committed_revision"],
+            "request_id": args["request_id"], "selection": entry,
+            "manifest_bytes_sha256": manifest_sha, "policy": result["policy"]}
+
+
+def _execute_standing_publish(root, stage, intent, previous, _extra_guard):
+    args = stage["arguments"]
+    publish = {**stage, "operation": "index-build"}
+    index_intent = {**{k: v for k, v in intent.items() if k != "standing_policy"},
+                    "operation": "index-build"}
+
+    def guard():
+        require(standing_publish_guard(root, args) == intent["standing_policy"],
+                "changed_publication_inputs")
+
+    guard()
+    evidence = _execute(root, publish, index_intent, previous, guard)
+    guard()
+    return {**evidence, "standing_policy": intent["standing_policy"]}
+
+
+def _execute_await_ack(root, stage, intent, _previous, _extra_guard):
+    require(prepare(root, stage) == intent, "changed_disposition")
+    return {"boundary": "return-pending", **intent}
+
+
+def _execute_index_build(root, stage, intent, _previous, extra_guard):
+    args = stage["arguments"]
+    require(prepare(root, stage) == intent, "changed_publication_inputs")
+    manifest = root / args["manifest"]
+    db = index.validate_db_path(root, root / args["db"])
+    config, checksum = index.load_manifest(manifest, root)
+    expected = pinned_metadata(intent, checksum)
+    with index.publication_lock(db):
+        fresh = False
+        if db.exists():
+            with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                fresh = not stale()
+
+        def guard():
             require(prepare(root, stage) == intent, "changed_publication_inputs")
-            manifest = root / args["manifest"]
-            db = index.validate_db_path(root, root / args["db"])
-            config, checksum = index.load_manifest(manifest, root)
-            expected = pinned_metadata(intent, checksum)
-            with index.publication_lock(db):
-                fresh = False
-                if db.exists():
-                    with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-                        fresh = not stale()
+            if extra_guard is not None:
+                extra_guard()
 
-                def guard():
-                    require(prepare(root, stage) == intent, "changed_publication_inputs")
-                    if extra_guard is not None:
-                        extra_guard()
-                if not fresh:
-                    index.build(root, manifest, db, config, checksum, publication_guard=guard)
-                require(prepare(root, stage) == intent, "changed_publication_inputs")
-                with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-                    require(not stale(), "stale_publication")
-            return {"boundary": "publication-confirmed", "selection_validated": True,
-                    "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"]}
-        if operation == "catalog-submit":
-            # The pinned state may be outdated by another writer; the commit still
-            # refuses when a later revision wrote one of these records.
-            result = catalog.submit(root, **args, rebase=True, marker=receipt_marker(args))
-            return {"boundary": "receipt-committed", "committed_revision": result["committed_revision"],
-                    "request_id": args["request_id"], "record_ids": [r["id"] for r in args["records"]],
-                    "receipt_ids": [r["id"] for r in args["records"] if r["kind"] == "receipt"],
-                    "committed_state": result["committed_state"], "backup": result["backup"]}
-        if operation == "review-append":
-            result = events.append(root, **args)
-            # The current store revision is not the original request revision.
-            with events.writer_lock(events.locations(root)[0]), closing(events.connect(events.locations(root)[1])) as c:
-                event_history.inspect(c, root, reuse=True)
-                batch = c.execute("SELECT revision FROM batches WHERE request_id=?", (args["request_id"],)).fetchone()
-                revision = batch[0]
-            return {"boundary": "review-committed", "committed_revision": revision,
-                    "event_ids": [e["event_id"] for e in args["value"]["events"]],
-                    "request_id": args["request_id"], "backup": result["backup"]}
+        if not fresh:
+            index.build(root, manifest, db, config, checksum, publication_guard=guard)
+        require(prepare(root, stage) == intent, "changed_publication_inputs")
+        with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+            require(not stale(), "stale_publication")
+    return {"boundary": "publication-confirmed", "selection_validated": True,
+            "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"]}
+
+
+def _execute_catalog_submit(root, stage, _intent, _previous, _extra_guard):
+    # The pinned state may be outdated by another writer; the commit still
+    # refuses when a later revision wrote one of these records.
+    args = stage["arguments"]
+    result = catalog.submit(root, **args, rebase=True, marker=receipt_marker(args))
+    return {"boundary": "receipt-committed", "committed_revision": result["committed_revision"],
+            "request_id": args["request_id"], "record_ids": [r["id"] for r in args["records"]],
+            "receipt_ids": [r["id"] for r in args["records"] if r["kind"] == "receipt"],
+            "committed_state": result["committed_state"], "backup": result["backup"]}
+
+
+def _execute_review_append(root, stage, _intent, _previous, _extra_guard):
+    args = stage["arguments"]
+    result = events.append(root, **args)
+    # The current store revision is not the original request revision.
+    with events.writer_lock(events.locations(root)[0]), closing(events.connect(events.locations(root)[1])) as c:
+        event_history.inspect(c, root, reuse=True)
+        batch = c.execute("SELECT revision FROM batches WHERE request_id=?", (args["request_id"],)).fetchone()
+        revision = batch[0]
+    return {"boundary": "review-committed", "committed_revision": revision,
+            "event_ids": [e["event_id"] for e in args["value"]["events"]],
+            "request_id": args["request_id"], "backup": result["backup"]}
+
+
+def _execute_extract(root, operation, args, intent):
+    # Refuse a changed source/extractor before any publication or registration. The bundle
+    # read for this check is the one ``run`` uses; ``run`` still re-reads and re-hashes the
+    # source and recomputes the extractor identity under the catalog writer lock.
+    module = extractor_for(args["format_name"])
+    prepared = module.bundle(root, args["receipt"], args["format_name"])
+    require(extract_intent(operation, root, prepared) == intent, "changed_extraction_identity")
+    command = operation.removeprefix("extract-")
+    result = module.run(root, command, args["receipt"], args["format_name"],
+                        args.get("actor"), args.get("expected_state"), rebase=True,
+                        prepared=prepared)
+    require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
+            "changed_extraction_identity")
+    evidence = {"boundary": "extraction-" + command, "run_id": result["run_id"],
+                "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
+                "source_sha256": result["source_sha256"]}
+    if command == "register":
+        evidence["request_id"] = result["request_id"]
+    return evidence
+
+
+def _execute_docling(root, operation, args, intent):
+    # The native lifecycle validates the pinned identity against its own
+    # snapshot, so one conversion per attempt decides the effect.
+    identity = {key: intent[key] for key in ("run_id", "source", "extractor")}
+    command = operation.removeprefix("docling-")
+    result = docling.run(root, command, args["receipt"], args["format_name"],
+                         Path(args["artifacts_path"]), Path(args["python"]),
+                         actor=args.get("actor"), expected_state=args.get("expected_state"),
+                         expected_identity=identity, rebase=True)
+    require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
+            "changed_extraction_identity")
+    evidence = {"boundary": "extraction-" + command,
+                "run_id": result["run_id"], "rendition": result["rendition"],
+                "rendition_sha256": result["rendition_sha256"], "source_sha256": result["source_sha256"]}
+    if "catalog" in result:
+        evidence.update(committed_revision=result["catalog"]["committed_revision"],
+                        backup=result["catalog"]["backup"])
+    return evidence
+
+
+_STAGE_EXECUTORS = {
+    "standing-review": _execute_standing_review,
+    "standing-select": _execute_standing_select,
+    "standing-publish": _execute_standing_publish,
+    "await-ack": _execute_await_ack,
+    "index-build": _execute_index_build,
+    "catalog-submit": _execute_catalog_submit,
+    "review-append": _execute_review_append,
+}
+
+
+def _execute(root, stage, intent, previous=None, extra_guard=None):
+    with _stage_boundary():
+        operation = stage["operation"]
+        executor = _STAGE_EXECUTORS.get(operation)
+        if executor is not None:
+            return executor(root, stage, intent, previous, extra_guard)
         if operation.startswith("extract-"):
-            # Refuse a changed source/extractor before any publication or registration. The bundle
-            # read for this check is the one ``run`` uses; ``run`` still re-reads and re-hashes the
-            # source and recomputes the extractor identity under the catalog writer lock.
-            module = extractor_for(args["format_name"])
-            prepared = module.bundle(root, args["receipt"], args["format_name"])
-            require(extract_intent(operation, root, prepared) == intent, "changed_extraction_identity")
-            command = operation.removeprefix("extract-")
-            result = module.run(root, command, args["receipt"], args["format_name"],
-                                 args.get("actor"), args.get("expected_state"), rebase=True,
-                                 prepared=prepared)
-            require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
-                    "changed_extraction_identity")
-            evidence = {"boundary": "extraction-" + command, "run_id": result["run_id"],
-                        "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
-                        "source_sha256": result["source_sha256"]}
-            if command == "register":
-                evidence["request_id"] = result["request_id"]
-            return evidence
+            return _execute_extract(root, operation, stage["arguments"], intent)
         if operation.startswith("docling-"):
-            # The native lifecycle validates the pinned identity against its own
-            # snapshot, so one conversion per attempt decides the effect.
-            identity = {key: intent[key] for key in ("run_id", "source", "extractor")}
-            result = docling.run(root, operation.removeprefix("docling-"), args["receipt"], args["format_name"],
-                                 Path(args["artifacts_path"]), Path(args["python"]),
-                                 actor=args.get("actor"), expected_state=args.get("expected_state"),
-                                 expected_identity=identity, rebase=True)
-            require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"], "changed_extraction_identity")
-            evidence = {"boundary": "extraction-" + operation.removeprefix("docling-"),
-                        "run_id": result["run_id"], "rendition": result["rendition"],
-                        "rendition_sha256": result["rendition_sha256"], "source_sha256": result["source_sha256"]}
-            if "catalog" in result:
-                evidence.update(committed_revision=result["catalog"]["committed_revision"], backup=result["catalog"]["backup"])
-            return evidence
+            return _execute_docling(root, operation, stage["arguments"], intent)
         raise StageFailure("blocked", "unsupported-stage")
-    except (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling.bridge.BridgeError,
-            index.IndexError_, extract.ExtractionError, BadZipFile, ET.ParseError) as error:
-        raise native_failure(error) from error
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        # Undecodable native inputs block durably rather than escaping as a crash.
-        raise StageFailure("blocked", "native-input") from error
-    except PASS_THROUGH:
-        raise  # the runner classifies these itself, or (an unreadable catalog) they stop the run by design
-    except Exception as error:  # noqa: BLE001 - one file's unexpected failure must not end the run
-        raise unexpected_failure(error) from error
 
 
 def receipt_marker(args):
@@ -397,8 +450,6 @@ def receipt_marker(args):
 
 
 BATCH_OPERATIONS = ("catalog-submit", "extract-register", "extract-prepare")
-NATIVE_ERRORS = (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling.bridge.BridgeError,
-                 index.IndexError_, extract.ExtractionError, BadZipFile, ET.ParseError)
 
 
 def batch_scope(operation, count):
@@ -428,6 +479,111 @@ def _failure_of(error):
     return failure
 
 
+def _batch_extract_prepare(entries, outcomes, single):
+    # Publishes each rendition under its own run directory; nothing is shared, so each stage runs alone
+    # (the parse memo of ``batch_scope`` serves the guards and the registration that follow).
+    # Their directory entries are synced once, before the ledger records the stages as prepared.
+    with durable.batched_directory_syncs() as syncs:
+        for index in range(len(entries)):
+            single(index)
+        try:
+            syncs.flush()
+        except OSError as error:
+            # Files whose entries cannot be made durable are not prepared: each stage that would have
+            # succeeded fails (retryably, as the same error from its own sync always did) and the rest stand.
+            for index, outcome in enumerate(outcomes):
+                if not isinstance(outcome, Exception):
+                    outcomes[index] = error
+    return outcomes
+
+
+def _batch_catalog_submit(root, entries, outcomes, single):
+    groups = {}
+    for i, (stage, _intent, _previous) in enumerate(entries):
+        args = stage["arguments"]
+        if receipt_marker(args) is None:
+            single(i)
+        else:
+            groups.setdefault((args["actor"], args["reason"]), []).append(i)
+    for (actor, reason), indexes in groups.items():
+        members = [{"marker": receipt_marker(entries[i][0]["arguments"]),
+                    "records": entries[i][0]["arguments"]["records"],
+                    "expected_state": entries[i][0]["arguments"]["expected_state"]} for i in indexes]
+        try:
+            submitted = catalog.submit_batch(root, members, actor=actor, reason=reason, rebase=True)
+        except (OSError, sqlite3.Error) as error:
+            for i in indexes:
+                outcomes[i] = error
+            continue
+        except NATIVE_ERRORS as error:
+            for i in indexes:
+                outcomes[i] = _failure_of(error)
+            continue
+        first = True
+        for i, member in zip(indexes, submitted["members"]):
+            args = entries[i][0]["arguments"]
+            if member["status"] == "refused":
+                outcomes[i] = _failure_of(member["error"])
+                continue
+            outcomes[i] = {"boundary": "receipt-committed", "committed_revision": member["committed_revision"],
+                           "request_id": args["request_id"], "record_ids": [r["id"] for r in args["records"]],
+                           "receipt_ids": [r["id"] for r in args["records"] if r["kind"] == "receipt"],
+                           "committed_state": member["committed_state"],
+                           "backup": submitted["backup"] if first and member["status"] == "committed" else None}
+            first = first and member["status"] != "committed"
+    return outcomes
+
+
+def _batch_extract_register(root, operation, entries, outcomes):
+    items, owners = [], []
+    for i, (stage, intent, _previous) in enumerate(entries):
+        args = stage["arguments"]
+        try:
+            # The same guard ``_execute`` makes before it registers: the source, extractor and catalog
+            # are read afresh and must still be the pinned identity.
+            prepared = extractor_for(args["format_name"]).bundle(root, args["receipt"], args["format_name"])
+            require(extract_intent(operation, root, prepared) == intent, "changed_extraction_identity")
+        except Exception as error:  # noqa: BLE001 - this stage's failure, recorded on it alone
+            outcomes[i] = _failure_of(error)
+            continue
+        items.append({"receipt": args["receipt"], "format_name": args["format_name"], "actor": args.get("actor"),
+                      "expected_state": args.get("expected_state"), "prepared": prepared})
+        owners.append(i)
+    registered = {}
+    # Text-family, PDF, image and converted renditions register through their own lifecycle, one batch each.
+    for module in (extract, pdf_image, pdf_pages, convert):
+        chosen = [(owner, item) for owner, item in zip(owners, items)
+                  if extractor_for(item["format_name"]) is module]
+        if not chosen:
+            continue
+        try:
+            results = module.register_batch(root, [item for _, item in chosen])
+        except Exception as error:  # noqa: BLE001 - unexpected faults are each stage's failure too
+            # A failure of the whole batch (the extraction lock held too long, say) is each stage's failure,
+            # classified like the single path's, so its attempt is recorded and contention is retried.
+            results = [error] * len(chosen)
+        registered.update(zip((owner for owner, _ in chosen), results))
+    for i, result in registered.items():
+        _, intent, _ = entries[i]
+        if isinstance(result, (OSError, sqlite3.Error)):
+            outcomes[i] = result
+            continue
+        if isinstance(result, Exception):
+            outcomes[i] = _failure_of(result)
+            continue
+        try:
+            require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
+                    "changed_extraction_identity")
+        except IntakeError as error:
+            outcomes[i] = error
+            continue
+        outcomes[i] = {"boundary": "extraction-register", "run_id": result["run_id"],
+                       "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
+                       "source_sha256": result["source_sha256"], "request_id": result["request_id"],
+                       "committed_revision": result["committed_revision"]}
+    return outcomes
+
+
 def execute_batch(root, entries):
     """``execute`` for many stages of one operation; one entry per stage, evidence or its failure.
 
@@ -449,112 +605,10 @@ def execute_batch(root, entries):
             outcomes[index] = error
 
     if operation == "extract-prepare":
-        # Publishes each rendition under its own run directory; nothing is shared, so each stage runs alone
-        # (the parse memo of ``batch_scope`` serves the guards and the registration that follow).
-        # Their directory entries are synced once, before the ledger records the stages as prepared.
-        with durable.batched_directory_syncs() as syncs:
-            for index in range(len(entries)):
-                single(index)
-            try:
-                syncs.flush()
-            except OSError as error:
-                # Files whose entries cannot be made durable are not prepared: each stage that would have
-                # succeeded fails (retryably, as the same error from its own sync always did) and the rest stand.
-                for index, outcome in enumerate(outcomes):
-                    if not isinstance(outcome, Exception):
-                        outcomes[index] = error
-        return outcomes
+        return _batch_extract_prepare(entries, outcomes, single)
     if operation == "catalog-submit":
-        groups = {}
-        for index, (stage, intent, previous) in enumerate(entries):
-            args = stage["arguments"]
-            if receipt_marker(args) is None:
-                single(index)
-            else:
-                groups.setdefault((args["actor"], args["reason"]), []).append(index)
-        for (actor, reason), indexes in groups.items():
-            members = [{"marker": receipt_marker(entries[i][0]["arguments"]),
-                        "records": entries[i][0]["arguments"]["records"],
-                        "expected_state": entries[i][0]["arguments"]["expected_state"]} for i in indexes]
-            try:
-                submitted = catalog.submit_batch(root, members, actor=actor, reason=reason, rebase=True)
-            except (OSError, sqlite3.Error) as error:
-                for i in indexes:
-                    outcomes[i] = error
-                continue
-            except NATIVE_ERRORS as error:
-                for i in indexes:
-                    outcomes[i] = _failure_of(error)
-                continue
-            first = True
-            for i, member in zip(indexes, submitted["members"]):
-                args = entries[i][0]["arguments"]
-                if member["status"] == "refused":
-                    outcomes[i] = _failure_of(member["error"])
-                    continue
-                outcomes[i] = {"boundary": "receipt-committed", "committed_revision": member["committed_revision"],
-                               "request_id": args["request_id"], "record_ids": [r["id"] for r in args["records"]],
-                               "receipt_ids": [r["id"] for r in args["records"] if r["kind"] == "receipt"],
-                               "committed_state": member["committed_state"],
-                               "backup": submitted["backup"] if first and member["status"] == "committed" else None}
-                first = first and member["status"] != "committed"
-        return outcomes
-    items, owners = [], []
-    for index, (stage, intent, previous) in enumerate(entries):
-        args = stage["arguments"]
-        try:
-            # The same guard ``_execute`` makes before it registers: the source, extractor and catalog
-            # are read afresh and must still be the pinned identity.
-            prepared = extractor_for(args["format_name"]).bundle(root, args["receipt"], args["format_name"])
-            require(extract_intent(operation, root, prepared) == intent, "changed_extraction_identity")
-        except NATIVE_ERRORS as error:
-            outcomes[index] = _failure_of(error)
-            continue
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
-            outcomes[index] = _failure_of(error)
-            continue
-        except PASS_THROUGH as error:
-            outcomes[index] = error
-            continue
-        except Exception as error:  # noqa: BLE001 - this stage's unexpected failure, recorded on it alone
-            outcomes[index] = unexpected_failure(error)
-            continue
-        items.append({"receipt": args["receipt"], "format_name": args["format_name"], "actor": args.get("actor"),
-                      "expected_state": args.get("expected_state"), "prepared": prepared})
-        owners.append(index)
-    registered = {}
-    # Text-family, PDF, image and converted renditions register through their own lifecycle, one batch each.
-    for module in (extract, pdf_image, pdf_pages, convert):
-        chosen = [(owner, item) for owner, item in zip(owners, items)
-                  if extractor_for(item["format_name"]) is module]
-        if not chosen:
-            continue
-        try:
-            results = module.register_batch(root, [item for _, item in chosen])
-        except Exception as error:  # noqa: BLE001 - unexpected faults are each stage's failure too
-            # A failure of the whole batch (the extraction lock held too long, say) is each stage's failure,
-            # classified like the single path's, so its attempt is recorded and contention is retried.
-            results = [error] * len(chosen)
-        registered.update(zip((owner for owner, _ in chosen), results))
-    for index, result in registered.items():
-        _, intent, _ = entries[index]
-        if isinstance(result, (OSError, sqlite3.Error)):
-            outcomes[index] = result
-            continue
-        if isinstance(result, Exception):
-            outcomes[index] = _failure_of(result)
-            continue
-        try:
-            require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
-                    "changed_extraction_identity")
-        except IntakeError as error:
-            outcomes[index] = error
-            continue
-        outcomes[index] = {"boundary": "extraction-register", "run_id": result["run_id"],
-                           "rendition": result["rendition"], "rendition_sha256": result["rendition_sha256"],
-                           "source_sha256": result["source_sha256"], "request_id": result["request_id"],
-                           "committed_revision": result["committed_revision"]}
-    return outcomes
+        return _batch_catalog_submit(root, entries, outcomes, single)
+    return _batch_extract_register(root, operation, entries, outcomes)
 
 
 def availability(root, stage, evidence):

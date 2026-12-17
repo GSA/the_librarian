@@ -43,6 +43,27 @@ def _header_name(name: str) -> str:
     return name.lower()
 
 
+def _encode_tokens(found: list[str], empty_message: str, source: str) -> list[bytes]:
+    if not found:
+        raise ValueError(empty_message)
+    if any(len(token) < MIN_TOKEN_CHARS for token in found):
+        raise ValueError(f"Bearer tokens must be at least {MIN_TOKEN_CHARS} characters: {source}")
+    return [token.encode("utf-8") for token in found]
+
+
+def _load_bearer_tokens(bearer_token_files, bearer_token_envs, environ) -> tuple[bytes, ...]:
+    tokens = []
+    for path in bearer_token_files:
+        found = _lines(Path(path), "Bearer token", private=True)
+        tokens.extend(_encode_tokens(found, f"Bearer token file holds no tokens: {path}", str(path)))
+    environ = os.environ if environ is None else environ
+    for name in bearer_token_envs:
+        # An orchestrator secret injected as an environment variable (ECS ``secrets``, a Kubernetes ``secretKeyRef``).
+        found = [part for part in re.split(r"[\s,]+", environ.get(name, "")) if part]
+        tokens.extend(_encode_tokens(found, f"Environment variable {name} holds no bearer tokens", f"${name}"))
+    return tuple(tokens)
+
+
 class Authenticator:
     """Bearer tokens read from private files, or a subject header set by a trusted reverse proxy."""
 
@@ -50,27 +71,9 @@ class Authenticator:
                  bearer_token_envs=(), environ=None):
         if (bearer_token_files or bearer_token_envs) and proxy_header is not None:
             raise ValueError("Choose either bearer tokens or a proxy authentication header, not both")
-        self.tokens: tuple[bytes, ...] = ()
         self.proxy_header = None if proxy_header is None else _header_name(proxy_header)
         self.allowed: frozenset[str] | None = None
-        tokens = []
-        for path in bearer_token_files:
-            found = _lines(Path(path), "Bearer token", private=True)
-            if not found:
-                raise ValueError(f"Bearer token file holds no tokens: {path}")
-            if any(len(token) < MIN_TOKEN_CHARS for token in found):
-                raise ValueError(f"Bearer tokens must be at least {MIN_TOKEN_CHARS} characters: {path}")
-            tokens.extend(token.encode("utf-8") for token in found)
-        environ = os.environ if environ is None else environ
-        for name in bearer_token_envs:
-            # An orchestrator secret injected as an environment variable (ECS ``secrets``, a Kubernetes ``secretKeyRef``).
-            found = [part for part in re.split(r"[\s,]+", environ.get(name, "")) if part]
-            if not found:
-                raise ValueError(f"Environment variable {name} holds no bearer tokens")
-            if any(len(token) < MIN_TOKEN_CHARS for token in found):
-                raise ValueError(f"Bearer tokens must be at least {MIN_TOKEN_CHARS} characters: ${name}")
-            tokens.extend(token.encode("utf-8") for token in found)
-        self.tokens = tuple(tokens)
+        self.tokens = _load_bearer_tokens(bearer_token_files, bearer_token_envs, environ)
         if proxy_allowed_file is not None:
             if self.proxy_header is None:
                 raise ValueError("--proxy-allowed-subjects-file requires --proxy-auth-header")
