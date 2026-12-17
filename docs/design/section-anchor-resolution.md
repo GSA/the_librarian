@@ -14,11 +14,14 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   and no section has it as its full anchor. Text before the first heading is cited `page-<n>` (paged
   renditions whose envelope names the page) or `line-<n>`. `content_sha256`, line spans and the heading path
   are verification metadata, not identity. `context_index.parse_document` builds its sections from this module.
-- **No migration.** The flat slugs earlier indexes gave headings (`notes`, `notes-1`, `setup-1`, numbered over the
-  whole document) stay citable as aliases and keep their old meaning: a flat slug wins over a leaf alias of the
-  same spelling (the leaf is then not offered; the section is still cited by its full anchor), so a saved
-  `notes-2` never moves to another section, so every stored locator, pin and
-  correction still resolves. Locators that the index returns are the grammar's anchors.
+- **No migration, and no silent redirect.** The flat slugs earlier indexes gave headings (`notes`, `notes-1`,
+  `setup-1`, numbered over the whole document) stay citable as aliases, but never take a name from a section's
+  grammar anchor: the anchor an index returns is always exact. Where a saved flat name is also another section's
+  anchor (three equal top-level `Notes`: the old `notes-2` was the third, the anchor `notes-2` is the second),
+  the name is ambiguous. `resolve` returns `missing` with `reason: ambiguous-anchor` and each candidate's
+  locator and content hash; a pinned `expected_content_sha256` or a `claim` that selects exactly one resolves it.
+  `get`, `get_many` and `10ee` pins refuse it (even with an unchanged source hash), and a stored correction on
+  it follows its quote. Nested leaf aliases that a flat slug already names are not offered.
 - **Shared fixture.** `tests/docbank_anchor_golden/` mirrors the synthetic golden fixture docbank commits at
   `document/testdata/anchors/golden-v1/` (docbank#sdts). It is imported by pinned docbank commit
   (`PINNED_COMMIT` in `tests/docbank_anchor_fixture.py`), never edited: `python -m tests.docbank_anchor_fixture
@@ -64,3 +67,15 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   heading stays active; a claim in several sections is not guessed; a changed claim still drifts).
   `tests/retriever_eval_golden.json` and `tests/identity_map_eval_golden.json` were regenerated: the only
   differences are nested sections now listed under their full anchor.
+- **Block rules and content hashes.** `anchors.scan_lines` follows the pinned Goldmark parser for GFM tables (a
+  `---` after a table is a thematic break, a table body row starting with `#` is not a heading), leading link
+  reference definitions (never Setext text), pipe-less tables, and headings after a list item with a blank line
+  (below the item's content indent they leave the list). `tests/docbank_anchor_cases/` holds 36 synthetic inputs and
+  the sections docbank's grammar finds at the pinned commit (`anchorprobe.go.txt` is the derivation; it is
+  the same steps as docbank's golden test); `tests/test_anchor_resolution.py` compares anchors, hashes and line
+  spans for each. A heading section's content hash is the grammar's, so a standalone `<a id>` line before a
+  heading, which the index files with the previous section, does not change it.
+- **Quote fallback.** A section's own text excludes its subsections wherever they sit, so a quote in an anchored
+  table row or a child is the child's, and own text after an anchored row still belongs to its section. A
+  rendition's one-line records and its heading spans overlap: a one-line claim resolves to its record, a claim
+  across lines to the one span, and two records or spans are never chosen between.

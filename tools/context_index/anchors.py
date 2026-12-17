@@ -95,64 +95,133 @@ def assign(headings):
     return found
 
 
+_LINKDEF = re.compile(r"""^ {0,3}\[[^\]]+\]:[ \t]*\S+(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$""")
+_DELIMITER_CELL = re.compile(r"^:?-+:?$")
+_BULLET = re.compile(r"^( {0,3})([-+*]|\d{1,9}[.)])( *)(.*)$")
+
+
+def _cells(line):
+    """The cells of a GFM table row, or None when it has no pipe."""
+    if "|" not in line:
+        return None
+    row = line.strip()
+    row = row[1:] if row.startswith("|") else row
+    row = row[:-1] if row.endswith("|") and not row.endswith("\\|") else row
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", row)]
+
+
+def _is_delimiter_row(line):
+    cells = _cells(line)
+    return cells is not None and all(_DELIMITER_CELL.match(cell) for cell in cells)
+
+
+def _content_indent(match):
+    """Columns a list item's content is indented by: its marker, and one to four spaces after it."""
+    width = len(match[1]) + len(match[2])
+    spaces = len(match[3])
+    return width + (1 if spaces == 0 or spaces > 4 or not match[4] else spaces)
+
+
 def scan_lines(lines):
-    """The top-level headings of ``lines`` (text lines without their terminators), in order.
+    """The top-level headings of ``lines`` (text lines with or without their terminators), in order.
 
     Each is ``{first, last, level, title, source, plain, kind}``: the 0-based first and last line (a Setext heading
     spans its text and its underline), the heading level, the display title (the Markdown source, cut at 160
-    characters), the whole source title and the plain title, and ``kind`` (``atx`` or ``setext``)."""
+    characters), the whole source title and the plain title, and ``kind`` (``atx`` or ``setext``).
+
+    The block rules follow docbank's Goldmark section parser, pinned by the golden fixture and by
+    ``tests/test_anchor_goldmark_cases.py``: a GFM table (a header row, then a delimiter row of the same cell
+    count, then body rows to the next blank line or block start) is not Setext text, so a ``---`` after it is a
+    thematic break; leading link reference definitions are not Setext text either; and a list item's content
+    is indented by its marker and spaces, so a heading below that indent after a blank line leaves the list."""
     headings, fence, paragraph = [], None, []
-    in_list = container = False
-    previous_blank = True
+    items, container, table, previous_blank = [], False, False, True
+
+    def setext_text():
+        text = list(paragraph)
+        while text and _LINKDEF.match(lines[text[0]].rstrip("\r\n")):
+            text.pop(0)
+        return text
+
     for number, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
+        expanded = line.expandtabs(4)
         if fence is not None:
-            match = _FENCE.match(line)
+            relative = expanded[min(fence[2], len(expanded) - len(expanded.lstrip(" "))):]
+            match = _FENCE.match(relative)
             if match and match[1][0] == fence[0] and len(match[1]) >= fence[1] and not match[2].strip():
                 fence = None
             previous_blank = False
             continue
-        if not line.strip():
-            paragraph, container, previous_blank = [], False, True
+        if not expanded.strip():
+            paragraph, container, table, previous_blank = [], False, False, True
             continue
-        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(" "))
-        opens = _FENCE.match(line)
-        atx = _ATX.match(line)
-        interrupts = bool(atx or (opens and not (opens[1][0] == "`" and "`" in opens[2])) or _THEMATIC.match(line)
-                          or _LIST.match(line) or _QUOTE.match(line))
-        if in_list:
-            if indent > 0 or (not previous_blank and not interrupts):
-                previous_blank = False
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        interrupts = bool(_ATX.match(expanded) or (_FENCE.match(expanded)
+                                                   and not (_FENCE.match(expanded)[1][0] == "`"
+                                                            and "`" in _FENCE.match(expanded)[2]))
+                          or _THEMATIC.match(expanded) or _LIST.match(expanded) or _QUOTE.match(expanded))
+        inside = False
+        while items:
+            if indent >= items[-1]:
+                inside = True
+                break
+            if not previous_blank and not interrupts:
+                inside = True  # a lazy continuation of the item's paragraph
+                break
+            items.pop()
+        if inside:
+            previous_blank = False
+            if indent < items[-1]:
                 continue
-            in_list = False
+            relative = expanded[items[-1]:]
+            opens = _FENCE.match(relative)
+            if opens and not (opens[1][0] == "`" and "`" in opens[2]):
+                fence = (opens[1][0], len(opens[1]), items[-1])
+            elif not _THEMATIC.match(relative) and _BULLET.match(relative) and _LIST.match(relative):
+                items.append(items[-1] + _content_indent(_BULLET.match(relative)))
+            continue
         previous_blank = False
+        atx = _ATX.match(expanded)
         if atx:
             title = _CLOSING.sub("", atx[2] or "").strip()
             headings.append({"first": number, "last": number, "level": len(atx[1]), "title": title[:MAX_TITLE_CHARS],
                              "source": title, "plain": plain_title(title), "kind": "atx"})
-            paragraph, container = [], False
+            paragraph, container, table = [], False, False
             continue
+        opens = _FENCE.match(expanded)
         if opens and not (opens[1][0] == "`" and "`" in opens[2]):
-            fence, paragraph = (opens[1][0], len(opens[1])), []
+            fence, paragraph, table = (opens[1][0], len(opens[1]), 0), [], False
             continue
-        underline = _UNDERLINE.match(line)
-        if underline and paragraph and not container:
-            title = " ".join(lines[index].strip() for index in paragraph)
-            headings.append({"first": paragraph[0], "last": number, "level": 1 if underline[1][0] == "=" else 2,
+        underline = _UNDERLINE.match(expanded)
+        text = setext_text() if not container else []
+        if underline and text:
+            title = " ".join(lines[index].strip() for index in text)
+            headings.append({"first": text[0], "last": number, "level": 1 if underline[1][0] == "=" else 2,
                              "title": title[:MAX_TITLE_CHARS], "source": title, "plain": plain_title(title),
                              "kind": "setext"})
-            paragraph = []
+            paragraph, table = [], False
             continue
-        if _THEMATIC.match(line):
-            paragraph = []
-        elif _LIST.match(line):
-            in_list, paragraph = True, []
-        elif _QUOTE.match(line):
-            container, paragraph = True, []
+        if table and not _THEMATIC.match(expanded) and not _LIST.match(expanded) and not _QUOTE.match(expanded):
+            continue  # a body row of the table, whatever it looks like
+        if _THEMATIC.match(expanded):
+            paragraph, table = [], False
+        elif _LIST.match(expanded) and _BULLET.match(expanded):
+            items.append(_content_indent(_BULLET.match(expanded)))
+            paragraph, table = [], False
+        elif _QUOTE.match(expanded):
+            container, paragraph, table = True, [], False
+        elif container:
+            continue
+        elif (not table and paragraph and _is_delimiter_row(expanded)
+              and _cells(lines[paragraph[-1]].rstrip("\r\n")) is not None
+              and len(_cells(lines[paragraph[-1]].rstrip("\r\n"))) == len(_cells(expanded))):
+            paragraph.pop()  # the header row belongs to the table, not to a Setext title
+            table = True
         elif indent >= 4:
             if paragraph:
                 paragraph.append(number)
-        elif not container:
+        else:
             paragraph.append(number)
     return headings
 

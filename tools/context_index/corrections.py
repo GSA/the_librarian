@@ -99,7 +99,8 @@ def drift(connection, target_):
     one section of the document still holds the quote, the correction follows it there and stays active
     (``section`` is that section; ``relocated`` names it)."""
     store = _store()
-    section = connection.execute(SECTION, (target_["locator"],)).fetchone()
+    section = None if resolution.candidates(connection, target_["locator"]) else \
+        connection.execute(SECTION, (target_["locator"],)).fetchone()
     claim = store.normalize(target_["claim"])
     if section is None:
         section = relocated(connection, target_)

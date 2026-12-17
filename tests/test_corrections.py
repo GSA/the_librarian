@@ -28,6 +28,11 @@ QUESTION = {"type": "question", "question": "How long are backups kept?", "answe
             "answered_by": "records-officer", "answered_on": "2024-05-01"}
 
 
+def connection_id(case, locator):
+    with closing(index.readonly(case.db)) as connection:
+        return connection.execute("SELECT id FROM sections WHERE locator=?", (locator,)).fetchone()[0]
+
+
 class Corrections(WorkspaceCase):
     def setUp(self):
         super().setUp()
@@ -206,6 +211,25 @@ class Corrections(WorkspaceCase):
                                           ("documents/policy.md#appendix/notes",)).fetchone()[0]
         self.assertIsNone(placement["drift"])
         self.assertEqual(placement["section"]["id"], appendix)
+
+    def test_a_stored_contested_flat_locator_follows_its_quote_and_never_the_other_section(self):
+        """Carbon 1: of three equal top-level headings the old ``notes-2`` was the third and is the second's
+        anchor now. A correction stored under that name (recorded before anchors followed the shared grammar)
+        must not land on the second's text, whatever the source hash."""
+        self.write("# Notes\n\nfirst text\n\n# Notes\n\nsecond text\n\n# Notes\n\nthird text\n")
+        self.build()
+        with closing(index.readonly(self.db)) as connection:
+            source_hash = connection.execute("SELECT hash FROM documents").fetchone()[0]
+            target = {"locator": "documents/policy.md#notes-2", "path": "documents/policy.md",
+                      "claim": "third text", "source_hash": source_hash}
+            section, drift = reading.drift(connection, target)
+            third = connection.execute("SELECT id FROM sections WHERE locator=?",
+                                       ("documents/policy.md#notes-3",)).fetchone()[0]
+            wrong = {**target, "claim": "second text"}
+            other = reading.drift(connection, wrong)
+        self.assertEqual((section["id"], drift), (third, None))
+        self.assertEqual((other[1], "second text" in other[0]["text"], "third text" in other[0]["text"]),
+                         (None, True, False))  # each claim finds its own section, by its quote
 
     def test_a_correction_recorded_under_a_flat_locator_still_finds_its_section(self):
         nested = "# Policies\n\n## Retention policy\n\nBackups are kept for 30 days before deletion.\n"
