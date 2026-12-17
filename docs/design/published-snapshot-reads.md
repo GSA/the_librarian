@@ -29,6 +29,9 @@ any other hop ends that branch. A rendition the snapshot marks stale is also lef
 that `catalog --selected`, `review-events` and `omission` scope to. Interim publications during
 `cohort qualify` and `evidence qualify` retire replaced revisions first, so an interrupted run never
 publishes a revision beside the one that replaced it.
+A retired revision's batch entry is marked `superseded` at retirement, so reconciliation never restores
+it or lets it take a slot, a replay retires nothing twice, and `retired_revisions` counts the distinct
+receipts the whole run deselected.
 
 Publication (`build`, `standing-publish`) and `tools/evals` keep the strict check
 (`context_index.freshness`): a pending or changed document is still a refusal there, so a published index
