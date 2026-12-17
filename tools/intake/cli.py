@@ -141,7 +141,7 @@ def main(argv=None):
                 origin_kind=args.origin_kind,
                 agent_generated=_agent_generated(args),
                 expected_sha256=args.expected_sha256)
-            result = registry.document_store(args.root).submit_file(args.file, value)
+            result = registry.file_intake(args.root).submit_file(args.file, value)
         elif args.command == "drop-scan":
             result = upload.drop_scan(args.drop)
         elif args.command == "drop-submit":

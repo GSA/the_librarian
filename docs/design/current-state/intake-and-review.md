@@ -484,8 +484,9 @@
   (at least 4000 output characters); the actor is `agent:<label>` and the tool takes none
   (`tests/test_contradictions_mcp.py`). `tools.initialize`, `tools.backups` (`--store agent-contradictions`),
   `tools.store_audit` and `tools.instance_backup` cover the store (`Backups`, `Audit`). Not implemented:
-  targets named by a Silver ontology or entity ID (`#a420`; the projection is `#fqr3`) and surfacing in Silver structured queries
-  (`#dj9f`), which neither exist yet; retrieval-gap reports remain `record_learning` entries.
+  targets named by a Silver ontology or entity ID (`#a420`; the projection is `#fqr3`) and surfacing agent contradictions in
+  the Silver queries (`#dj9f`, `docs/design/silver-queries.md`, which show claim corrections only), which do not exist yet;
+  retrieval-gap reports remain `record_learning` entries.
 - **Document validity windows and successors, evaluated at read time** (Kata 252m). Standing
   policies, SOPs and contracts change; receipt-level `correction_of` supersession only says a receipt
   was replaced by an upload. `python -m tools.review_events.validity` keeps an append-only store at

@@ -24,8 +24,10 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
+- [Docbank DocumentStore backend](docbank-document-store.md)
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages, and the pre-upgrade ledger check (Kata y686).
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
+- [Silver bounded queries](silver-queries.md): `context`, `work-items` and `graph` over the projection, CLI and MCP (Kata dj9f).
 - [Snapshot reads](published-snapshot-reads.md)
 - [Substrate identity map](substrate-identity-map.md)
 

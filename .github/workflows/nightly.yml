@@ -38,7 +38,8 @@ jobs:
       - name: Tests with the debug allocator
         run: |
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py \
-            --expected-skips .github/expected-skips.txt
+            --expected-skips .github/expected-skips.txt \
+            --allow-skip-reason "no docbank binary"
 
   next-python:
     # Early warning for the next Python release (3.15 is released); informational, never a required check.
@@ -67,4 +68,5 @@ jobs:
           PYTHONMALLOC: pymalloc
         run: |
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py \
-            --expected-skips .github/expected-skips.txt
+            --expected-skips .github/expected-skips.txt \
+            --allow-skip-reason "no docbank binary"

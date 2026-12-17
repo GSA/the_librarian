@@ -31,7 +31,7 @@ CREATE TABLE evidence (
     owner_id TEXT NOT NULL, locator TEXT NOT NULL, receipt_id TEXT NOT NULL, path TEXT NOT NULL,
     source_hash TEXT NOT NULL, confidence TEXT NOT NULL, correction_status TEXT NOT NULL,
     attribution TEXT, whole INTEGER NOT NULL DEFAULT 0, open_corrections TEXT NOT NULL DEFAULT '[]',
-    learnings TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
+    learnings TEXT NOT NULL DEFAULT '[]', attributions TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (owner_id, locator));
 CREATE TABLE projected_documents (
     path TEXT PRIMARY KEY, receipt_id TEXT NOT NULL, source_hash TEXT NOT NULL);
 CREATE INDEX ontology_edges_from ON ontology_edges(from_id);

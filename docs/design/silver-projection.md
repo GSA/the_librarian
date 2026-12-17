@@ -64,5 +64,5 @@ not a graph server and never an authority: delete it and `silver build` recomput
   questions; search alone answers three, the projection all six, each with locators the index holds; three new tickets added after the build leave every
   old question answered, are reported pending, and are projected by the next build; and a rejected learning and a deselected ticket are withheld before a rebuild while the
   other questions still answer).
-- **Not built.** The MCP tool and bounded Silver query surface are Kata dj9f; agent corrections that name a Silver node ID
-  are Kata a420. Process extraction from unlabelled prose needs a measured, model-free or reviewed approach first.
+- **Not built.** Agent corrections that name a Silver node ID are Kata a420 (the bounded query surface is
+  [silver-queries.md](silver-queries.md)). Process extraction from unlabelled prose needs a measured, model-free or reviewed approach first.

@@ -499,7 +499,7 @@ def _identify(root, entry, system, known):
 def _documents(root):
     """The ``DocumentStore`` that retains and registers the cohort's originals (``local``: ``upload``)."""
     from tools.substrate import registry  # lazy: the local backend imports this package
-    return registry.document_store(root)
+    return registry.file_intake(root)
 
 
 def _descriptor(entry, system, actor, superseded):
