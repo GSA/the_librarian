@@ -343,3 +343,53 @@ class ContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class InterimRetirementTests(EvidenceCase):
+    """An interim publication retires what a newer revision replaced, atomically with its own selection."""
+
+    REVISION = "Resolved: retries no longer duplicate the invoice line."
+
+    def setUp(self):
+        super().setUp()
+        self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z"),
+                    fx.jira_event(3, 2, "EX-102", "Open", "2027-01-05T10:00:00Z")])
+        self.qualify()
+        self.old = {s["receipt_id"]: s for s in self.selected()}
+        self.stage([fx.jira_event(2, 5, "EX-101", "Done", "2027-01-08T09:00:00Z", correction_of=1,
+                                  description=self.REVISION)])
+
+    def served(self):
+        """Paths of the published index's documents."""
+        with contextlib.closing(index.readonly(self.root / INDEX)) as db:
+            return {row[0] for row in db.execute("SELECT path FROM documents")}
+
+    def interrupted(self, **extra):
+        from tools.intake import cohort
+        real = cohort._publish
+
+        def publish(*args):
+            result = real(*args)
+            raise KeyboardInterrupt
+        with unittest.mock.patch.object(cohort, "_publish", publish):
+            with self.assertRaises(KeyboardInterrupt):
+                self.qualify(publish_every=1, **extra)
+
+    def test_an_interim_publication_never_serves_a_revision_beside_its_replacement(self):
+        self.interrupted()  # replaced, interim-published, then aborted before the final publication
+        paths = self.served()
+        self.assertNotIn(self.old["D1"]["path"], paths)
+        self.assertEqual({s["receipt_id"] for s in self.selected()}, {"D2", "D3"})
+        self.assertIn(next(s for s in self.selected() if s["receipt_id"] == "D3")["path"], paths)
+
+    def test_the_unaffected_document_stays_served_through_the_replacement(self):
+        self.interrupted()
+        self.assertIn(self.old["D2"]["path"], self.served())
+
+    def test_a_completed_run_reports_the_retirement_once_and_serves_only_the_replacement(self):
+        report, _ = self.qualify(publish_every=1)
+        self.assertEqual(report["counts"]["retired_revisions"], 1)
+        replacement = {s["path"] for s in self.selected() if s["receipt_id"] == "D3"}
+        self.assertEqual({h["path"] for h in self.search("Resolved")}, replacement)
+        self.assertNotIn(self.old["D1"]["path"], {h["path"] for h in self.search("duplicate invoice")})

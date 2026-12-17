@@ -402,7 +402,8 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
             if entry.get("outcome") == "extracted" and served_newer(entry, selected):
                 supersede(entry)
 
-    def retire(_):
+    def retire_selections():
+        """Deselect the revisions the batch's qualified (or selected newer) revisions replaced; the ones retired."""
         entries = report["entries"]
         qualified = [e for e in entries if e.get("qualification") == "qualified"]
         selected = selected_receipts()
@@ -414,7 +415,17 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
         if older:
             result = deselect.deselect(root, manifest_name, actor=actor, receipts=older, apply=True,
                                        reason="Superseded by a newer Collector revision")
-            report["counts"]["retired_revisions"] = result["counts"]["deselect"]
+            report["counts"]["retired_revisions"] = max(
+                report["counts"].get("retired_revisions", 0), result["counts"]["deselect"])
+        return older
+
+    def retire_interim(_):
+        if (root / manifest_name).is_file():
+            retire_selections()
+
+    def retire(_):
+        entries = report["entries"]
+        older = retire_selections()
         # A revision of this batch that a qualified newer one replaced is ``superseded``, never counted as
         # qualified or left as a pending-review omission, whether it was retired now or on a replay.
         for entry in entries:
@@ -427,7 +438,8 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
             if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
                     and selected & set(entry.get("supersedes", ()))):
                 entry["ancestor_selected"] = True
-    done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire, **options)
+    done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire,
+                                   retire_interim=retire_interim, **options)
     counts = done["counts"]
     counts.setdefault("retired_revisions", 0)
     # A manifest at capacity holds a replacement pending (``selection-capacity``) and keeps the older

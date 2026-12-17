@@ -313,9 +313,9 @@ class _Interim:
     """Publish after every ``every`` newly qualified selections of a run; a refused or failed interim
     publication never stops the run (the final publication reports it)."""
 
-    def __init__(self, root, policy_path, policy_sha, manifest, index_path, every):
+    def __init__(self, root, policy_path, policy_sha, manifest, index_path, every, retire=None):
         self.args = (root, policy_path, policy_sha, manifest, index_path)
-        self.every, self.count, self.since = every, 0, 0
+        self.every, self.count, self.since, self.retire = every, 0, 0, retire
 
     def settled(self, entry):
         if not self.every or entry.get("qualification") != "qualified":
@@ -325,6 +325,10 @@ class _Interim:
             return
         self.since = 0
         try:
+            # Retire what the selections so far replaced first: an interim publication never holds an
+            # older revision beside the newer one, and a refused retirement publishes nothing.
+            if self.retire is not None:
+                self.retire(self.args[0])
             stage, _ = _publish(*self.args)
         except IntakeError:
             return
@@ -500,12 +504,15 @@ def qualify(root, inbox, *, system, actor, policy_path, manifest, model, transpo
 def qualify_ingested(root, report, *, system, policy_path, manifest, model, transport, context,
                      index_path=DEFAULT_INDEX, concurrency=1, adaptive=True, initial_concurrency=None,
                      inspected_form="list", deferred="hold", exclusions=None, receipts=None,
-                     max_parts=None, before_publish=None, publish=True, publish_every=PUBLISH_EVERY):
+                     max_parts=None, before_publish=None, publish=True, publish_every=PUBLISH_EVERY,
+                     retire_interim=None):
     """Review, select and publish the extracted entries of an ``ingest`` ``report`` (see ``qualify``).
 
     An entry the caller marked ``qualification: "superseded"`` is never reviewed or selected (a newer
     revision replaces it). ``before_publish(root)``, when given, runs after selection and before the
     index is published, so a caller can retire selections a newer revision replaced in the same publication.
+    ``retire_interim(root)`` does the selection retirement of ``before_publish`` alone, before each interim
+    publication, so an interrupted run never leaves a replaced revision published beside its replacement.
     ``publish=False`` leaves the selections unpublished (run ``publish`` later); ``publish_every`` publishes
     after every that many newly qualified selections during the run (0: only at the end), the same
     ``standing-publish`` stage, so an interrupted run has served what it finished.
@@ -541,7 +548,7 @@ def qualify_ingested(root, report, *, system, policy_path, manifest, model, tran
     limiter = throttle.Limiter(concurrency, initial=initial_concurrency, adaptive=adaptive,
                                halt=cohort_review.CREDENTIAL_CODES)
     interim = _Interim(root, policy_path, policy_sha, manifest, index_path,
-                       publish_every if publish else 0)
+                       publish_every if publish else 0, retire_interim)
     with limiter.gating(transport) as gated:
         guarded = cohort_review.credential_stop(gated)
         cohort_review.review_all(root, extracted, {"settled": interim.settled, **{
