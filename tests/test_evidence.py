@@ -185,9 +185,19 @@ class DocumentEvidence(EvidenceCase):
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn(message, err)
 
-    def test_a_stale_index_is_refused(self):
+    def test_a_document_changed_since_publication_checks_as_stale_not_as_a_refusal(self):
         block = self.render(LOCATOR)
         self.write(POLICY + "\nUnindexed edit.\n")
+        code, out, err = self.run_cli("evidence-check", stdin=block)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["states"], {"stale": 1})
+        code, out, err = self.run_cli("evidence-render", LOCATOR)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("changed since publication", err)
+
+    def test_a_whole_index_change_is_refused(self):
+        block = self.render(LOCATOR)
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         code, out, err = self.run_cli("evidence-check", stdin=block)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("Index is stale", err)

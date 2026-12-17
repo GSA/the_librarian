@@ -8,7 +8,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from tests import test_silver_projection as base
-from tests.support import ROOT, READ_TOOLS, clone_release
+from tests.support import READ_TOOLS, clone_release
 from tests.test_silver_queries import events
 from the_librarian_mcp.server import mark_untrusted_silver
 

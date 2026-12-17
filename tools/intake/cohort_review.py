@@ -407,9 +407,15 @@ def review_all(root, extracted, run, concurrency):
     """
     # One correction-chain index and one live-event set serve every entry of the run.
     run = {**run, "heads": store.Heads(), "live": _live_events(run["snapshot"])}
+    settled = run.get("settled")
+
+    def settle(entry, prefetched=None):
+        _settle(root, entry, run, prefetched)
+        if settled is not None:
+            settled(entry)
     if concurrency == 1:
         for entry in extracted:
-            _settle(root, entry, run)
+            settle(entry)
         return
     # Requests saved before this run need no model call; one read covers the run.
     # A request another writer stages later is still found by the fresh per-entry
@@ -425,7 +431,7 @@ def review_all(root, extracted, run, concurrency):
         return (not _outside(entry, run) and not existing.intersection(corrs)
                 and _free_room(root, run["manifest"]) > waiting)
     pipeline(extracted, concurrency, ahead, lambda entry: _review(root, entry, run),
-             lambda entry, prefetched: _settle(root, entry, run, prefetched))
+             settle)
 
 
 def pipeline(entries, concurrency, ahead, review, settle):

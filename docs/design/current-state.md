@@ -26,6 +26,7 @@ Each capability added after this file was split out has its own file in
 
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
 - [Silver bounded queries](silver-queries.md): `context`, `work-items` and `graph` over the projection, CLI and MCP (Kata dj9f).
+- [Snapshot reads](published-snapshot-reads.md)
 - [Substrate identity map](substrate-identity-map.md)
 
 ## Topic files

@@ -1,12 +1,11 @@
 """Bounded Silver queries over the CLI (Kata dj9f): process context, work items and CMDB traversal. All data is synthetic."""
-import contextlib
 import io
 import json
 import unittest
 from unittest import mock
 
 from tests import evidence_fixtures as fx
-from tests.silver_eval import Corpus  # noqa: a fixture, not a test case
+from tests.silver_eval import Corpus
 from tests.test_intake_evidence import MANIFEST
 from tests import test_silver_projection as base
 from tools.context_index import context_index as index, silver, silver_queries as queries

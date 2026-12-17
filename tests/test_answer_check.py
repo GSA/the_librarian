@@ -269,7 +269,11 @@ class Cli(AnswerCase):
         code, out, _ = self.run_cli("check-answer", "--answer", "A $5 fee.", "--citation", LOCATOR,
                                     "--max-output-chars=50")
         self.assertEqual((code, out), (1, ""))
-        self.write("fees.md", "# Fees\n\nChanged.\n")
+        self.write("fees.md", "# Fees\n\nChanged.\n")  # a changed document: stale alone, not a refusal
+        code, out, err = self.run_cli("check-answer", "--answer", "A $5 fee.", "--citation", LOCATOR)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["claims"][0]["status"], "stale")
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         code, out, err = self.run_cli("check-answer", "--answer", "A $5 fee.", "--citation", LOCATOR)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("stale", err)

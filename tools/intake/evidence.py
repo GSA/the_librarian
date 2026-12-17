@@ -402,7 +402,12 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
             if entry.get("outcome") == "extracted" and served_newer(entry, selected):
                 supersede(entry)
 
-    def retire(_):
+    retired = set()  # receipts this run actually deselected, across every interim window and the final pass
+
+    def retire_selections():
+        """Deselect the revisions the batch's qualified (or selected newer) revisions replaced and mark their
+        entries ``superseded``, so reconciliation never restores them and no later pass retires them twice.
+        Returns every replaced receipt, retired now or earlier."""
         entries = report["entries"]
         qualified = [e for e in entries if e.get("qualification") == "qualified"]
         selected = selected_receipts()
@@ -411,15 +416,27 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
         older |= {e["receipt_id"] for e in entries if e.get("outcome") == "extracted" and e["receipt_id"] in selected
                   and served_newer(e, selected)}
         older = sorted(older, key=lambda r: int(r[1:]))
-        if older:
-            result = deselect.deselect(root, manifest_name, actor=actor, receipts=older, apply=True,
-                                       reason="Superseded by a newer Collector revision")
-            report["counts"]["retired_revisions"] = result["counts"]["deselect"]
+        # Only a receipt still selected is deselected (a replay or a later window finds it already gone).
+        live = [receipt for receipt in older if receipt in selected]
+        if live:
+            deselect.deselect(root, manifest_name, actor=actor, receipts=live, apply=True,
+                              reason="Superseded by a newer Collector revision")
+            retired.update(set(live) - selected_receipts())
+        report["counts"]["retired_revisions"] = len(retired)
         # A revision of this batch that a qualified newer one replaced is ``superseded``, never counted as
         # qualified or left as a pending-review omission, whether it was retired now or on a replay.
         for entry in entries:
             if entry.get("outcome") == "extracted" and entry.get("receipt_id") in older:
                 supersede(entry)
+        return set(older)
+
+    def retire_interim(_):
+        if (root / manifest_name).is_file():
+            retire_selections()
+
+    def retire(_):
+        entries = report["entries"]
+        retire_selections()
         selected = selected_receipts()
         # A revision that did not qualify while an older one is still selected leaves the record served by
         # that older one: it must not write an omission row over the record's path.
@@ -427,7 +444,8 @@ def qualify(root, directory, *, profile, audience, actor, allow_cui=False, **opt
             if (entry.get("outcome") == "extracted" and entry.get("qualification") not in ("qualified", "superseded")
                     and selected & set(entry.get("supersedes", ()))):
                 entry["ancestor_selected"] = True
-    done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire, **options)
+    done = cohort.qualify_ingested(root, report, system=profile, before_publish=retire,
+                                   retire_interim=retire_interim, **options)
     counts = done["counts"]
     counts.setdefault("retired_revisions", 0)
     # A manifest at capacity holds a replacement pending (``selection-capacity``) and keeps the older

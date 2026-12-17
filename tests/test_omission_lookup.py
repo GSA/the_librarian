@@ -331,11 +331,21 @@ class McpOmissionTools(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(match["path"], {"untrusted_text": "rejected.md"})
 
     async def test_a_stale_index_refuses_the_lookup(self):
-        manifest = self.root / "config/selection.local.json"
-        manifest.write_text(manifest.read_text() + "\n")
+        (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
         async with self.session() as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             self.assertIn("Index is stale", await self.call(session, {"path": "empty.md"}, error=True))
+
+    async def test_a_pending_addition_does_not_refuse_the_lookup(self):
+        manifest = self.root / "config/selection.local.json"
+        selection = json.loads(manifest.read_text())
+        (self.root / "documents/added.md").write_text("# Added\n\nPending synthetic text.\n")
+        selection["documents"].append({"path": "documents/added.md", "role": "doc", "context": []})
+        manifest.write_text(json.dumps(selection))
+        async with self.session() as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            answer = await self.call(session, {"path": "empty.md"})
+            self.assertEqual((answer["pending_documents"], answer["pending_paths"]), (1, ["documents/added.md"]))
 
 
 if __name__ == "__main__":

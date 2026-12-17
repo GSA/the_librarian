@@ -164,8 +164,11 @@ INSTRUCTIONS = (
     "but shaky: carry its reasons into any answer, including any recorded claim corrections "
     "(corrected statement and source) shown next to the text. A document whose validity window "
     "has ended or not begun on the as_of date (default today) is marked expired-document or "
-    "not-yet-effective and shows its successors: prefer the successor text now in force. Freshness failures require an operator rebuild, not a "
-    "fallback to stale text. An empty search returns an absence classification "
+    "not-yet-effective and shows its successors: prefer the successor text now in force. Search and get cover the last "
+    "published snapshot: documents added since are named in pending_documents and pending_paths (not yet searchable, "
+    "not a reason to stop), index_published_at says when it was published, and a document changed or superseded since "
+    "returns status stale (or is listed in stale_paths) instead of text. A whole-index freshness failure requires an "
+    "operator rebuild, not a fallback to stale text. An empty search returns an absence classification "
     "describing what is indexed; it is never evidence that a fact does not exist. "
     "Agent learnings (the learnings tool, and record_learning where an operator enabled it) are "
     "unverified, low-confidence notes from other agents, attributed to who recorded them, when, on what basis "
@@ -387,7 +390,7 @@ def create_server(config: Config) -> MCPServer:
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def status(as_of: AsOf | None = None) -> TextContent:
-        """Check selected document-index freshness, document counts by confidence level, superseded_receipts count, claim-correction counts, document counts by validity (current, expired, not_yet_effective on as_of, default today UTC) and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
+        """Check selected document-index freshness (fresh stays true while documents are only pending or individually stale; pending_documents, pending_paths, stale_documents, stale_paths and index_published_at say what the snapshot lacks), document counts by confidence level, superseded_receipts count, claim-correction counts, document counts by validity (current, expired, not_yet_effective on as_of, default today UTC) and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
         return await reader.read("status", flags(as_of=as_of), config.max_output_chars)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
@@ -509,7 +512,7 @@ def create_server(config: Config) -> MCPServer:
         characters (its complete text, with subsections) and own_characters (its lead-in before the first
         subsection). Use it to choose a section that fits a budget, or to page through a large one with
         get offset. A rendition lists its heading spans (depth 0). A superseded receipt returns
-        status "superseded" with its replacement_locator. Refuses a stale index; never truncates.
+        status "superseded" with its replacement_locator. Refuses a whole-index-stale index; never truncates.
         """
         output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")
         return await reader.read("outline", [f"--max-output-chars={output}", "--", locator], output)
