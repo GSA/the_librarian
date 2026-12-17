@@ -129,6 +129,42 @@ class ContextTests(SharedProjection):
                 self.read(queries.context, text="e", limit=bad)
 
 
+class PagingPinsNestedRows(base.SilverCase, QueryCase):
+    """A continued page refuses when a node or edge shown inside an earlier page's rows changed (roborev 1746)."""
+
+    def deselect(self, name):
+        path = self.node("cmdb_items", name)["path"]
+        manifest = self.root / MANIFEST
+        value = json.loads(manifest.read_text())
+        value["renditions"] = [r for r in value["renditions"] if r["path"] != path]
+        manifest.write_text(json.dumps(value))
+
+    def test_context_refuses_after_a_referenced_ci_is_deselected(self):
+        self.project(events())
+        first = self.read(queries.context, text="e", limit=1)
+        self.read(queries.context, text="e", limit=1, after=first["next_after"], expected_state=first["state_token"])
+        self.deselect("invoice-service")
+        with self.assertRaisesRegex(IndexError_, "changed since that page"):
+            self.read(queries.context, text="e", limit=1, after=first["next_after"], expected_state=first["state_token"])
+
+    def test_graph_refuses_after_one_of_several_reaching_edges_is_withheld(self):
+        self.project(events())
+        service = self.node("cmdb_items", "payment-gateway")["id"]
+        first = self.read(queries.graph, node_id=service, hops=2, limit=1)
+        self.assertIsNotNone(first["next_after"])
+        self.deselect("invoice-service")
+        with self.assertRaisesRegex(IndexError_, "changed since that page"):
+            self.read(queries.graph, node_id=service, hops=2, limit=1, after=first["next_after"],
+                      expected_state=first["state_token"])
+
+    def test_work_items_refuse_after_a_referenced_ci_is_deselected(self):
+        self.project(events())
+        first = self.read(queries.work_items, limit=1)
+        self.deselect("payment-gateway")
+        with self.assertRaisesRegex(IndexError_, "changed since that page"):
+            self.read(queries.work_items, limit=1, after=first["next_after"], expected_state=first["state_token"])
+
+
 class WorkItemTests(SharedProjection):
     def refs(self, **filters):
         return [r["ref"] for r in self.read(queries.work_items, **filters)["rows"]]
@@ -334,7 +370,7 @@ class Revocation(base.SilverCase, QueryCase):
         self.assertIn("index.policy_hash", err)
 
     def test_an_unselected_receipt_is_invisible_to_every_surface(self):
-        self.stage(work_events())
+        self.stage(base.work_events())
         self.ingest()  # registered and extracted, never reviewed or selected
         self.stage([fx.jira_event(1, 1, "EX-101", "Open", "2027-01-05T09:00:00Z")])
         self.qualify()

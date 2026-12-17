@@ -36,11 +36,12 @@ Code: `tools/context_index/silver_queries.py`; the MCP tools run the CLI, so bot
 - **Bounds.** `--limit` 1..100 (default 25), `--hops` 1..3, `--max-output-chars` (CLI default 60000; MCP `max_output_chars`
   up to the server ceiling): a result that does not fit is refused with its size, never truncated. Paging is
   `next_after` plus `state_token`: pass both back as `--after` and `--expected-state`. The token digests the
-  projection's metadata, the ordered IDs of the result and their `behind` reasons, so a rebuild, a withheld row or a
-  newer review refuses the next page instead of mixing two states; `--after` without it is refused.
+  projection's metadata, the ordered IDs of the result, their `behind` reasons and the live edges, other-end nodes and
+  reasons shown inside each row (for a traversal also its start and the edges that reached each node), so a rebuild,
+  a withheld row or relation or a newer review refuses the next page instead of mixing two states; `--after` without it is refused.
 - **Evidence.** `tests/test_silver_queries.py` (process context assembly, work-item filters and windows, component and
   process filters, bounded traversal with direction and edge-type filters, ambiguous and missing names, paging and
-  state pinning, budget refusal, the CLI; `Revocation`: a rejected learning vanishing from every surface before a
+  state pinning including nested relations, budget refusal, the CLI; `Revocation`: a rejected learning vanishing from every surface before a
   rebuild, one and all of two learnings revoked, new documents pending, a deselected ticket withheld everywhere, a
   missing projection or changed policy refused, an unselected receipt invisible), `tests/test_silver_mcp.py` (tools
   listed read-only, qualified and wrapped rows, paging, budget and argument refusals, pending served, untrusted

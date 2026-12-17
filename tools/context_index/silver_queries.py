@@ -207,8 +207,12 @@ class Silver:
     def result(self, command, payload):
         return {"command": command, **payload, "projection": self.currency.summary()}
 
-    def reasons_of(self, node_ids):
-        return {node_id: self.currency.reasons(node_id) for node_id in node_ids}
+    def shape(self, node_ids, direction="both", types=None):
+        """What each node shows beyond itself: its live edges, the node at their other end and both's ``behind``
+        reasons. Pinned in the page token, so a relation that appears, vanishes or goes behind refuses a later page."""
+        return {node_id: [[edge["id"], other, self.currency.reasons(edge["id"]), self.currency.reasons(other)]
+                          for edge, _, other, _ in self.edges(node_id, direction, types)] + [self.currency.reasons(node_id)]
+                for node_id in node_ids}
 
     # ------------------------------------------------------------------------------------ resolving
     def resolve(self, *, node_id=None, name=None):
@@ -260,7 +264,7 @@ def context(target, currency, *, text=None, node_id=None, kind=None, limit=None,
             else:
                 ids.append(row["id"])
     shown, next_after, token = silver.page(ids, after=after, expected_state=expected_state, limit=count,
-                                           extra=silver.reasons_of(ids))
+                                           extra=silver.shape(ids))
     entries = []
     for found in shown:
         relations = [{"direction": way, "edge": silver.describe_edge(edge, edge_type), "other": silver.describe(other)}
@@ -330,7 +334,7 @@ def work_items(target, currency, *, system=None, status=None, component=None, pr
     found.sort(key=lambda item: (item[1] is None, -(item[1].timestamp() if item[1] else 0), item[0]))
     ids = [item[0] for item in found]
     shown, next_after, token = silver.page(ids, after=after, expected_state=expected_state, limit=count,
-                                           extra=silver.reasons_of(ids))
+                                           extra=silver.shape(ids, "out", ("references_ci",)))
     rows = []
     for found_id in shown:
         value = silver.describe(found_id)
@@ -376,7 +380,12 @@ def graph(target, currency, *, node_id=None, name=None, hops=1, direction="both"
     shown, next_after, token = silver.page(ids, after=after, expected_state=expected_state, limit=count,
                                            extra={"start": start, "hops": hops, "direction": direction,
                                                   "types": list(types), "distance": distance,
-                                                  "reasons": silver.reasons_of(ids)})
+                                                  "start_reasons": currency.reasons(start),
+                                                  "reached": {found: [[key, origin, edge_type, currency.reasons(key),
+                                                                       currency.reasons(origin)]
+                                                                      for key, (origin, edge, edge_type)
+                                                                      in sorted(reached[found].items())]
+                                                              for found in ids}})
     rows = [{"distance": distance[found], "node": silver.describe(found),
              "reached_by": [{"from_id": origin, "edge": silver.describe_edge(edge, edge_type)}
                             for origin, edge, edge_type in (reached[found][key] for key in sorted(reached[found]))]}
