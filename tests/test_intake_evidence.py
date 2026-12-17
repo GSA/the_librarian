@@ -370,7 +370,7 @@ class InterimRetirementTests(EvidenceCase):
         real = cohort._publish
 
         def publish(*args):
-            result = real(*args)
+            real(*args)
             raise KeyboardInterrupt
         with unittest.mock.patch.object(cohort, "_publish", publish):
             with self.assertRaises(KeyboardInterrupt):

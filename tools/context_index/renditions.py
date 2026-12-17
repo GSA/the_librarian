@@ -276,17 +276,26 @@ def selected_successors(root, published, live, engine, paths):
             if not ids:
                 break
             artifacts = {aid: json.loads(text) for aid, text in snapshot.texts(ids).items()}
+            owners = {aid: art.get("data", {}).get("receipt_id") for aid, art in artifacts.items()
+                      if art.get("kind") == "artifact" and isinstance(art.get("data", {}).get("receipt_id"), str)}
+            receipts = {rid: json.loads(text) for rid, text in snapshot.texts(set(owners.values())).items()}
             next_frontier = {}
             for path, current in frontier.items():
                 for aid in current:
                     for child in children.get(aid, ()):
                         data = artifacts.get(child, {}).get("data", {})
-                        if data.get("role") != "original" or child in visited[path]:
+                        owner = receipts.get(owners.get(child), {})
+                        # The same boundary as ``_superseded`` at every hop, not only the last: a hop that
+                        # is not the canonical original of its receipt, is excluded, is another audience's
+                        # or whose path the policy refuses ends the walk there.
+                        if (artifacts.get(child, {}).get("kind") != "artifact" or data.get("role") != "original"
+                                or owner.get("kind") != "receipt" or owner.get("data", {}).get("artifact_id") != child
+                                or data.get("coverage") == "excluded" or data.get("audience") != audience.get(path)
+                                or not engine.original_allowed(data.get("path")) or child in visited[path]):
                             continue
                         visited[path].add(child)
                         next_frontier.setdefault(path, []).append(child)
-                        if (data.get("receipt_id") in pending and data.get("audience") == audience.get(path)
-                                and data.get("coverage") != "excluded" and engine.original_allowed(data.get("path"))):
+                        if data.get("receipt_id") in pending:
                             found.add(path)
             frontier = {path: ids for path, ids in next_frontier.items() if path not in found}
             if not frontier:

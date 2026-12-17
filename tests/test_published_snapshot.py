@@ -285,7 +285,7 @@ class RenditionSnapshot(WorkspaceCase):
     def build_published(self):
         SnapshotCase.build(self)
 
-    def chain_version(self, artifact, receipt, parent):
+    def chain_version(self, artifact, receipt, parent, *, canonical=True, **overrides):
         original = next(r for r in catalog.read_records(self.root, receipt="D1")["records"]
                         if r["data"].get("role") == "original")
         raw = f"edition {artifact}\n".encode()
@@ -293,14 +293,19 @@ class RenditionSnapshot(WorkspaceCase):
         sid = "S" + receipt[1:]
         records = [
             {"id": sid, "kind": "source", "data": {"category": "artifact", "provenance": []}},
-            {"id": receipt, "kind": "receipt", "data": {"source_ids": [sid], "artifact_id": artifact,
-                                                        "provenance": []}},
+            {"id": receipt, "kind": "receipt", "data": {
+                "source_ids": [sid], "artifact_id": artifact if canonical else "A-canon-" + receipt,
+                "provenance": []}},
             {"id": artifact, "kind": "artifact", "data": {
                 **original["data"], "path": f"sources/{artifact}.txt", "receipt_id": receipt,
-                "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}},
+                "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw), **overrides}},
             {"id": "R-" + artifact, "kind": "relationship", "data": {
                 "from_id": artifact, "to_id": parent, "relation": "version-of",
                 "scope": "Synthetic.", "basis": "reported", "provenance": []}}]
+        if not canonical:  # the receipt's canonical original is another artifact: this one is a stray claim
+            records.append({"id": "A-canon-" + receipt, "kind": "artifact", "data": {
+                **records[2]["data"], "path": f"sources/canon-{receipt}.txt"}})
+            (self.root / f"sources/canon-{receipt}.txt").write_bytes(raw)
         catalog.submit(self.root, records, actor="test-runner", request_id="chain-" + artifact,
                        expected_state=catalog.status(self.root)["state_token"], reason="Chain")
 
@@ -328,6 +333,33 @@ class RenditionSnapshot(WorkspaceCase):
         self.assertNotEqual(json.loads(self.cli("omission", "--receipt", "D1")[1])["status"], "indexed")
         self.assertEqual(json.loads(self.cli("review-events")[1])["pending_documents"], 1)
         self.assertEqual(json.loads(self.cli("get", "documents/AGENTS.md")[1]).get("status"), None)
+
+    def chain_status(self, *hops):
+        """Status of the published D1 after a pending D4 tops a chain of ``hops`` built from D1."""
+        original = next(r["id"] for r in catalog.read_records(self.root, receipt="D1")["records"]
+                        if r["data"].get("role") == "original")
+        parent = original
+        for number, (options, overrides) in enumerate(hops, start=2):
+            artifact = f"A-hop{number}"
+            self.chain_version(artifact, f"D{number}", parent, **options, **overrides)
+            parent = artifact
+        self.select_edition(f"D{len(hops) + 1}")
+        return json.loads(self.cli("get", self.path)[1]).get("status")
+
+    def test_a_valid_chain_to_a_pending_selected_edition_supersedes(self):
+        self.assertEqual(self.chain_status(({}, {}), ({}, {}), ({}, {})), "stale")
+
+    def test_a_disallowed_intermediate_hop_ends_the_walk(self):
+        self.assertIsNone(self.chain_status(({}, {"path": "forbidden/hop.txt"}), ({}, {}), ({}, {})))
+
+    def test_an_excluded_intermediate_hop_ends_the_walk(self):
+        self.assertIsNone(self.chain_status(({}, {"coverage": "excluded"}), ({}, {}), ({}, {})))
+
+    def test_an_other_audience_intermediate_hop_ends_the_walk(self):
+        self.assertIsNone(self.chain_status(({}, {"audience": "human"}), ({}, {}), ({}, {})))
+
+    def test_a_noncanonical_terminal_edition_does_not_supersede(self):
+        self.assertIsNone(self.chain_status(({}, {}), ({"canonical": False}, {})))
 
     def test_selection_scoped_reads_refuse_a_whole_index_change(self):
         (self.root / "config/policy.local.json").write_text(json.dumps({"excluded_name_patterns": ["zzz"]}))
