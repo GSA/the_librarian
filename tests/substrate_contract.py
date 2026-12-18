@@ -420,7 +420,9 @@ class RetrieverContract(SubstrateContract):
     - ``low_path``: a selected document whose only ``low_query`` matches are low confidence;
     - ``path``: a selected document that ``common_query`` matches;
     - ``locator`` and ``other_locator``: locators in different documents that ``get`` serves;
-    - ``superseded``: ``(requested_locator, replacement_document)`` for a receipt a selected one replaced.
+    - ``superseded``: ``(requested_locator, replacement_document)`` for a receipt a selected one replaced;
+    - ``missing_locator``: a locator in a selected document whose anchor no section has;
+    - ``claim``: ``(locator whose anchor is gone, quote, locator of the one section that holds the quote)``.
     """
 
     def score_direction(self, lane):
@@ -582,3 +584,48 @@ class RetrieverContract(SubstrateContract):
         with self.assertRaises(RetrieverFailure) as raised:
             self.backend.get("documents/not-selected.md#nothing")
         self.assertTrue(raised.exception.code)
+
+    def test_resolve_an_exact_anchor_returns_its_anchor_tier_and_content_hash(self):
+        found = self.backend.resolve(self.case["locator"])
+        self.assertEqual((found["status"], found["tier"]), ("resolved", "anchor"))
+        self.assertEqual(found["resolved_locator"], self.case["locator"])
+        self.assertEqual(found["resolved_anchor"], self.case["locator"].partition("#")[2])
+        self.assertRegex(found["content_sha256"], "^[0-9a-f]{64}$")
+        self.assertNotIn("pieces", found)
+        pinned = self.backend.resolve(self.case["locator"], expected_content_sha256=found["content_sha256"])
+        self.assertEqual(pinned, found)
+
+    def test_resolve_a_missing_anchor_is_typed_missing_and_returns_no_neighbour(self):
+        found = self.backend.resolve(self.case["missing_locator"])
+        self.assertEqual((found["status"], found["tier"]), ("missing", None))
+        self.assertIsNone(found["resolved_locator"])
+        self.assertNotIn("content_sha256", found)
+
+    def test_resolve_a_changed_content_hash_is_typed_stale_with_the_current_hash_and_no_text(self):
+        current = self.backend.resolve(self.case["locator"])["content_sha256"]
+        found = self.backend.resolve(self.case["locator"], expected_content_sha256="0" * 64)
+        self.assertEqual((found["status"], found["current_content_sha256"]), ("stale", current))
+        self.assertEqual(found["tier"], "anchor")  # how it was found; the text is what changed
+        self.assertNotIn("pieces", found)
+        self.assertNotIn("content_sha256", found)
+
+    def test_resolve_refuses_a_malformed_hash_and_an_unselected_document(self):
+        with self.assertRaises(RetrieverFailure):
+            self.backend.resolve(self.case["locator"], expected_content_sha256="nope")
+        with self.assertRaises(RetrieverFailure):
+            self.backend.resolve("documents/not-selected.md#nothing")
+
+    def test_resolve_follows_a_quote_to_the_one_section_that_holds_it_when_the_anchor_is_gone(self):
+        locator, quote, expected = self.case["claim"]
+        self.assertEqual(self.backend.resolve(locator)["status"], "missing")
+        found = self.backend.resolve(locator, claim=quote)
+        self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
+                         ("resolved", "claim-quote", expected))
+        self.assertEqual(self.backend.resolve(locator, claim="a sentence no section holds")["status"], "missing")
+
+    def test_a_returned_locator_resolves_to_itself_and_never_names_a_backend_chunk(self):
+        for hit in self.backend.search(self.case["common_query"], limit=20).hits:
+            with self.subTest(locator=hit.locator):
+                found = self.backend.resolve(hit.locator)
+                self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
+                                 ("resolved", "anchor", hit.locator))

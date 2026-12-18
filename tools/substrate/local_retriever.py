@@ -26,6 +26,11 @@ def _packets():
     return packets
 
 
+def _resolution():
+    from tools.context_index import resolution
+    return resolution
+
+
 class LocalRetriever:
     name = "local"
     lanes = frozenset({LEXICAL})
@@ -64,6 +69,13 @@ class LocalRetriever:
                                     as_of=self.as_of)
             return packets.compact_packet(packet) if format == "compact" else packet
         return self._refusable(read)
+
+    def resolve(self, locator, *, expected_content_sha256=None, claim=None):
+        """Which section ``locator`` names now (exact anchor or alias; with ``claim``, the one section that
+        holds the quote when the anchor is gone), as ``tools.context_index.resolution`` states. Body-free."""
+        return self._refusable(lambda: _resolution().resolve(
+            self.connection, locator, expected_content_sha256=expected_content_sha256, claim=claim,
+            root=self.root))
 
     def outline(self, locator):
         """The headings under a document or section with their locators and sizes (Kata rv07)."""

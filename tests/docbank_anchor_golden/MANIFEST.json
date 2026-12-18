@@ -1,0 +1,24 @@
+{
+  "docbank_commit": "59513c0894a52b8a3342dc98a3ee18beb668ea2e",
+  "files": {
+    "frontmatter-separators.expected.json": "08f131396f2c7dddc5ee6c7cba7a55c0ce6981f5b0a6e4da09145cc424c6fab4",
+    "frontmatter-separators.md": "db6b279fa04f3d9d723c0a254d11e95f83a85dcf87680ab3babe85802d3af9bd",
+    "headingless.expected.json": "9d1220d8956acfdd31454ac6fd8fec68ba0ff6789c5bd39118c36532c6029822",
+    "headingless.md": "787ced47e60ce8ca26da4a8ab63766aa279b5266fb25882c51c6793abd9a37d3",
+    "levels-and-code.expected.json": "d8e14d9bf61d14b25e1d291c8a73e1e7eb763dd9a2b2f170b69ad4ffe5f31d8a",
+    "levels-and-code.md": "f16c18560947a587153f55c1537a5f576e3f02b3c2b324ce192c62413d86e109",
+    "nested-collisions.expected.json": "aa66e20bbeda40388ab1b9b08e77eda0bf71eaebc95a6cff40fccc50d1c70fbd",
+    "nested-collisions.md": "4cd6bda8b0e9c721d396ca962a17fe1f3b92608e2047e82202776dc01ec88b4c",
+    "paged-headingless.expected.json": "0041d6dfa8c8969b9656988e17aa6cfee944a2a3b5658a315d0b9aac8c5e6924",
+    "paged-headingless.md": "3f6ff8452c2bb80b57f3a7f3bd5e042d4d25424982fbf2f83c3f7605f07fbcd3",
+    "paged-preamble.expected.json": "337d4f76d12a7d772e8c4b4541452c855dcfb2cb8820d82049b07d36d9d65d96",
+    "paged-preamble.md": "b357909b0355c75f59af59d96a30ad17a571efb76c3fec3ddb0122764c7e309c",
+    "preamble.expected.json": "a8f997f05859452d2f5fbb21318192a242c1298af572e05147b9edb5fd5200e1",
+    "preamble.md": "68d84b27103cd523b142bfb91b0eee945b2bb3add235395a99c88922862bc745",
+    "setext-underline.expected.json": "9e88332f14692e3a634493f7760de063aac712e2d9ffc807b614d765bc66507d",
+    "setext-underline.md": "6e0d70dc0cdb7cb47548cadc9de850b4c1dff1f60412a5f6ee80058f159dc3ea",
+    "unicode-punctuation.expected.json": "57ce9e9e5f79b75e183f0a5c67fee46ac3b71a80e7cbba88e110c37a15fd79ca",
+    "unicode-punctuation.md": "5a4693e8e8e1b02dec2b95e21a1349a86775382c6381447948008aa0dcb9a90b"
+  },
+  "source": "document/testdata/anchors/golden-v1"
+}
