@@ -9,7 +9,6 @@ append changes the review state Docling selections bind, forcing an index rebuil
 Retrieval applies corrections at read time instead (``tools/context_index/corrections.py``).
 """
 
-from contextlib import closing
 from datetime import date
 import hashlib
 from pathlib import Path
@@ -192,8 +191,7 @@ class Snapshot:
         return "resolved" if record["correction_id"] in self.resolved_by else "open"
 
     def query(self, *, locator=None, path=None, status="all", limit=25, after=0):
-        require(type(limit) is int and 1 <= limit <= 100, "limit must be an integer from 1 to 100")
-        require(type(after) is int and after >= 0, "after must be a nonnegative sequence")
+        sqlite_store.check_page(limit, after)
         require(status in ("open", "resolved", "all"), "status must be open, resolved or all")
         matches = []
         for sequence, record in enumerate(self.records, 1):
@@ -300,26 +298,17 @@ def _records(root, drafts, actor, ids, known):
 
 def append(root, drafts, actor, request_id, expected_state):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none."""
-    drafts, input_hash, home, db, backups = STORE.prepare_append(
-        root, drafts, actor, request_id, expected_state,
-        max_records=MAX_RECORDS, item_noun="corrections", normalize_draft=draft, state_required=True)
-    with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
-        state, existing, resolved_by = inspect(connection)
-        prior = STORE.idempotent_append(
-            connection, state, actor=actor, request_id=request_id, input_hash=input_hash,
-            table="corrections", id_column="correction_id", ids_key="correction_ids")
-        if prior is not None:
-            return prior
-        require(state["state_token"] == expected_state, "Stale state token; re-read status before writing")
-        ids = ["cor-" + hashlib.sha256(f"{state['store_id']}:{request_id}:{n}".encode()).hexdigest()[:20]
-               for n in range(len(drafts))]
+    def plan(inspected, drafts, stems):
+        _, existing, resolved_by = inspected
         known = {record["correction_id"]: record for record in existing}
-        incoming = _records(root, drafts, actor, ids, known)
+        incoming = _records(root, drafts, actor, ["cor-" + stem for stem in stems], known)
         replay(incoming, resolved_by, known)
-        return STORE.commit_batch(
-            root, connection, db, backups, state, incoming, actor=actor, request_id=request_id,
-            input_hash=input_hash, start_sequence=state["records"], id_of=lambda r: r["correction_id"],
-            table="corrections", id_column="correction_id", ids_key="correction_ids")
+        return incoming, None, None
+
+    return STORE.append(root, drafts, actor, request_id, expected_state, plan=plan,
+                        id_of=lambda r: r["correction_id"], max_records=MAX_RECORDS, item_noun="corrections",
+                        normalize_draft=draft, state_required=True, count_key="records",
+                        table="corrections", id_column="correction_id", ids_key="correction_ids")
 
 
 # ---------------------------------------------------------------------------------------------- command line
@@ -352,8 +341,7 @@ def main(argv=None):
     listing.add_argument("--locator")
     listing.add_argument("--path")
     listing.add_argument("--status", choices=("open", "resolved", "all"), default="all")
-    listing.add_argument("--limit", type=int, default=25)
-    listing.add_argument("--after", type=int, default=0)
+    sqlite_store.add_paging(listing, 25)
     writes = []
     record = sub.add_parser("record", allow_abbrev=False, help="Correct or dispute a quoted claim at a locator")
     record.add_argument("--kind", choices=OPENING, required=True)
@@ -378,10 +366,7 @@ def main(argv=None):
                             help=f"Record a {FILE_SCHEMA} JSON file in one transaction")
     intake.add_argument("input", type=Path)
     writes.append(intake)
-    for command in writes:
-        command.add_argument("--actor", required=True)
-        command.add_argument("--request-id", required=True)
-        command.add_argument("--expected-state", required=True)
+    sqlite_store.add_write_options(writes, expected_state="required")
     sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
     return sqlite_store.run_cli(

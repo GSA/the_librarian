@@ -14,9 +14,7 @@ they have their own: a new review-event kind would change the review-event contr
 pins, and a review-event append changes the review state Docling selections bind.
 """
 
-from contextlib import closing
 from datetime import date
-import hashlib
 from pathlib import Path
 import re
 import sys
@@ -161,8 +159,7 @@ class Snapshot:
         self.active = replay(records)
 
     def query(self, *, receipt=None, status="active", limit=25, after=0):
-        require(type(limit) is int and 1 <= limit <= 100, "limit must be an integer from 1 to 100")
-        require(type(after) is int and after >= 0, "after must be a nonnegative sequence")
+        sqlite_store.check_page(limit, after)
         require(status in ("active", "all"), "status must be active or all")
         require(receipt is None or isinstance(receipt, str) and RECEIPT.fullmatch(receipt) is not None,
                 "receipt must be an exact receipt ID")
@@ -249,34 +246,23 @@ def _records(root, drafts, actor, ids):
 
 def append(root, drafts, actor, request_id, expected_state):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none."""
-    drafts, input_hash, home, db, backups = STORE.prepare_append(
-        root, drafts, actor, request_id, expected_state,
-        max_records=MAX_RECORDS, item_noun="declarations", normalize_draft=draft, state_required=True)
-    with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
-        state, existing = inspect(connection)
-        prior = STORE.idempotent_append(
-            connection, state, actor=actor, request_id=request_id, input_hash=input_hash,
-            table="declarations", id_column="validity_id", ids_key="validity_ids")
-        if prior is not None:
-            return prior
-        require(state["state_token"] == expected_state, "Stale state token; re-read status before writing")
-        ids = ["val-" + hashlib.sha256(f"{state['store_id']}:{request_id}:{n}".encode()).hexdigest()[:20]
-               for n in range(len(drafts))]
-        incoming = _records(root, drafts, actor, ids)
+    def plan(inspected, drafts, stems):
+        existing = inspected[1]
+        incoming = _records(root, drafts, actor, ["val-" + stem for stem in stems])
         replay(incoming, replay(existing), {record["validity_id"] for record in existing})
-        return STORE.commit_batch(
-            root, connection, db, backups, state, incoming, actor=actor, request_id=request_id,
-            input_hash=input_hash, start_sequence=state["records"], id_of=lambda r: r["validity_id"],
-            table="declarations", id_column="validity_id", ids_key="validity_ids")
+        return incoming, None, None
+
+    return STORE.append(root, drafts, actor, request_id, expected_state, plan=plan,
+                        id_of=lambda r: r["validity_id"], max_records=MAX_RECORDS, item_noun="declarations",
+                        normalize_draft=draft, state_required=True, count_key="records",
+                        table="declarations", id_column="validity_id", ids_key="validity_ids")
 
 
 # ---------------------------------------------------------------------------------------------- command line
 
 def _write_receipt(result):
     """The bounded write receipt: identifiers and state, never the submitted text or backup paths."""
-    keep = ("command", "idempotent", "store_id", "revision", "records", "declared_receipts", "state_token",
-            "validity_ids", "committed_revision")
-    value = {name: result[name] for name in keep if name in result}
+    value = sqlite_store.write_receipt(result, "records", "declared_receipts", "validity_ids")
     if result.get("backup"):
         value["backup_revision"] = result["backup"]["revision"]
     return value
@@ -300,8 +286,7 @@ def main(argv=None):
     listing.add_argument("--receipt", help="Only this receipt (D...)")
     listing.add_argument("--status", choices=("active", "all"), default="active",
                          help="active (the declaration in force per receipt, default) or all (full history)")
-    listing.add_argument("--limit", type=int, default=25)
-    listing.add_argument("--after", type=int, default=0)
+    sqlite_store.add_paging(listing, 25)
     writes = []
     declare = sub.add_parser("declare", allow_abbrev=False,
                              help="Declare a receipt's effective window and successors (replaces its earlier declaration)")
@@ -321,10 +306,7 @@ def main(argv=None):
                             help=f"Record a {FILE_SCHEMA} JSON file in one transaction")
     intake.add_argument("input", type=Path)
     writes.append(intake)
-    for command in writes:
-        command.add_argument("--actor", required=True)
-        command.add_argument("--request-id", required=True)
-        command.add_argument("--expected-state", required=True)
+    sqlite_store.add_write_options(writes, expected_state="required")
     sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
     return sqlite_store.run_cli(
