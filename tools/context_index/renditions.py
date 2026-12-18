@@ -283,16 +283,11 @@ def selected_successors(root, published, live, engine, paths):
             for path, current in frontier.items():
                 for aid in current:
                     for child in children.get(aid, ()):
-                        data = artifacts.get(child, {}).get("data", {})
-                        owner = receipts.get(owners.get(child), {})
-                        # The same boundary as ``_superseded`` at every hop, not only the last: a hop that
-                        # is not the canonical original of its receipt, is excluded, is another audience's
-                        # or whose path the policy refuses ends the walk there.
-                        if (artifacts.get(child, {}).get("kind") != "artifact" or data.get("role") != "original"
-                                or owner.get("kind") != "receipt" or owner.get("data", {}).get("artifact_id") != child
-                                or data.get("coverage") == "excluded" or data.get("audience") != audience.get(path)
-                                or not engine.original_allowed(data.get("path")) or child in visited[path]):
+                        # The same boundary as ``_superseded`` at every hop, not only the last.
+                        if (not _in_boundary(child, artifacts.get(child, {}), receipts.get(owners.get(child), {}),
+                                             audience.get(path), engine) or child in visited[path]):
                             continue
+                        data = artifacts[child]["data"]
                         visited[path].add(child)
                         next_frontier.setdefault(path, []).append(child)
                         if data.get("receipt_id") in pending:
@@ -333,6 +328,19 @@ def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=F
                     pieces.append(error)
         superseded_rows = _superseded(snapshot, selections, engine) if supersession else []
     return pieces, review_state, superseded_rows
+
+
+def _in_boundary(artifact_id, artifact, receipt, audience, engine):
+    """Whether the ``version-of`` hop ``artifact_id`` may supersede or be superseded within ``audience``.
+
+    The one boundary ``_superseded`` and ``selected_successors`` apply at every hop (Kata ne30, #azg7): the
+    record is an original artifact and the canonical original of its ``receipt``, is not excluded, belongs to
+    ``audience`` and has a path the policy allows."""
+    data = artifact.get("data", {})
+    return (artifact.get("kind") == "artifact" and data.get("role") == "original"
+            and receipt.get("kind") == "receipt" and receipt.get("data", {}).get("artifact_id") == artifact_id
+            and data.get("coverage") != "excluded" and data.get("audience") == audience
+            and bool(engine.original_allowed(data.get("path"))))
 
 
 def _superseded(snapshot, selections, engine):
@@ -391,18 +399,9 @@ def _superseded(snapshot, selections, engine):
         next_frontier = []
         for from_id, head_receipt, head_path, head_audience, published_at in frontier:
             for to_id in parents_by_from.get(from_id, ()):
-                parent_orig = parent_origs.get(to_id)
-                if parent_orig is None or parent_orig.get("kind") != "artifact":
-                    continue
-                pdata = parent_orig.get("data", {})
-                old_rid = pdata.get("receipt_id")
-                parent_rec = parent_recs.get(old_rid)
-                if (parent_rec is None or parent_rec.get("kind") != "receipt"
-                        or parent_rec.get("data", {}).get("artifact_id") != to_id):
-                    continue
-                if (pdata.get("role") != "original" or pdata.get("coverage") == "excluded"
-                        or pdata.get("audience") != head_audience
-                        or not engine.original_allowed(pdata.get("path"))):
+                parent_orig = parent_origs.get(to_id, {})
+                old_rid = parent_orig.get("data", {}).get("receipt_id")
+                if not _in_boundary(to_id, parent_orig, parent_recs.get(old_rid, {}), head_audience, engine):
                     continue
                 if old_rid not in selected_heads:
                     rank = (distance, -int(head_receipt[1:]), head_path, head_receipt, published_at)

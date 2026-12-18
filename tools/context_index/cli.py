@@ -2,16 +2,15 @@
 """Command-line adapter for the derived context index."""
 
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 import sys
 
-from tools import policy
 from tools.context_index.context_index import (
     IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail,
-    load_catalog, load_compaction, load_event_reader, load_manifest, no_symlinks, open_index, publication_lock,
-    search, validate_db_path,
+    load_catalog, load_compaction, load_event_reader, no_symlinks, publication_lock, readonly, search,
 )
 from tools.context_index import snapshot as published
 from tools.context_index import (
@@ -142,16 +141,13 @@ def arguments(argv=None):
 
 
 def _resolve_index_paths(root, args):
-    manifest = policy.selection_path(root, args.manifest)
-    config, manifest_hash = load_manifest(manifest, root)
-    default_db = root / policy.validate_instance_roots(root)["context_index_db"]
-    db = validate_db_path(root, args.db or default_db)
+    manifest, config, manifest_hash, db = published.resolve(root, args.manifest, args.db)
     if db == no_symlinks(manifest):
         fail("Database output cannot overwrite the manifest")
     return manifest, config, manifest_hash, db
 
 
-class Selection:
+class Selection(published.Reader):
     """The receipts the published selection names (not the live manifest's), read from the snapshot.
 
     Pending additions do not refuse; a whole-index change does. ``recheck`` refuses the result if the
@@ -159,34 +155,16 @@ class Selection:
     """
 
     def __init__(self, root, args):
-        self.root, self.args = root, args
-        self.manifest, self.live, self.manifest_hash, self.db = _resolve_index_paths(root, args)
-        self.state = self._assess("Index is stale; run build. ")
+        manifest, live, manifest_hash, db = _resolve_index_paths(root, args)
+        super().__init__(root, manifest, db, live, manifest_hash)
+        self.args = args
+        self.begin()
         self.config = self.state.config
         # A rendition the snapshot marks stale (changed, deselected, superseded) is not served as current:
         # its receipt stays out of selected reads and the omission lookup never counts it as indexed.
         self.renditions = [item for item in self.config.get("renditions", [])
                            if item["path"] not in self.state.stale]
         self.receipts = sorted({item["receipt_id"] for item in self.renditions})
-
-    def _assess(self, prefix):
-        with open_index(self.root, self.manifest, self.db, self.live, self.manifest_hash,
-                        reuse=True) as (connection, _):
-            state = published.assess(connection, self.root, self.manifest, self.db, self.live,
-                                     self.manifest_hash)
-        if state.reasons:
-            fail(prefix + "; ".join(state.reasons))
-        return state
-
-    def recheck(self):
-        after = self._assess("Index became stale during read; run build. ")
-        if (after.stale, after.pending, after.published_at) != (
-                self.state.stale, self.state.pending, self.state.published_at):
-            fail("Index became stale during read; run build. The published snapshot changed")
-
-    def stamp(self, result):
-        """``result`` with the snapshot's pending and published-at fields."""
-        return published.stamp_stale(self.state.stamp(result), self.state)
 
 
 def scoped_state(result):
@@ -285,15 +263,13 @@ def _run_catalog(root, args):
 
 def _status_packet(connection, root, db, state, as_of):
     superseded_count = connection.execute("SELECT count(*) FROM superseded_receipts").fetchone()[0]
-    stale_paths = [{"path": path, "reason": reason}
-                   for path, reason in sorted(state.stale.items())[:published.LISTED]]
     return envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
                     superseded_receipts=superseded_count,
                     claim_corrections=corrections.summary(connection, corrections.load(root)),
                     validity=document_validity.read(connection, root, as_of).summary(connection),
                     agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
                     integrity=integrity_flags.load(connection).summary(),
-                    stale_documents=len(state.stale), stale_paths=stale_paths)
+                    stale_documents=len(state.stale), stale_paths=state.listed())
 
 
 def _dispatch_query(connection, root, db, state, args, preflight):
@@ -324,26 +300,28 @@ def _dispatch_query(connection, root, db, state, args, preflight):
     return evidence.check(connection, preflight["evidence_text"], root=root)
 
 
+def _report_stale(root, args, db, connection, state):
+    """``status`` prints its stale report before the refusal; every other command only refuses."""
+    if args.command == "status":
+        print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
+                                  database=str(db), **count_index(connection)), ensure_ascii=False))
+
+
 def _run_index_command(root, args, preflight):
     manifest, config, manifest_hash, db = _resolve_index_paths(root, args)
     if args.command == "build":
         with publication_lock(db):
             result = build(root, manifest, db, config, manifest_hash)
     else:
-        with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, _stale):
-            state = published.assess(connection, root, manifest, db, config, manifest_hash)
-            if state.reasons:
-                if args.command == "status":
-                    print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
-                                              database=str(db), **count_index(connection)), ensure_ascii=False))
-                fail("Index is stale; run build. " + "; ".join(state.reasons))
+        reader = published.Reader(root, manifest, db, config, manifest_hash)
+        with closing(readonly(db)) as connection:
+            reader.connection = connection
+            state = reader.begin(before_refusal=lambda refused: _report_stale(
+                root, args, db, connection, refused))
             result = _dispatch_query(connection, root, db, state, args, preflight)
-            # Refuse a result if the inputs changed while assembling it.
-            after = published.assess(connection, root, manifest, db, config, manifest_hash)
-            if after.reasons or after.stale != state.stale or after.pending != state.pending:
-                fail("Index became stale during read; run build. " + "; ".join(after.reasons))
+            reader.recheck()  # refuse a result if the inputs changed while assembling it
             if args.command != "evidence-render":
-                published.stamp_stale(state.stamp(result), state)
+                reader.stamp(result)
     if args.command == "evidence-render":
         sys.stdout.write(result)
         return 0

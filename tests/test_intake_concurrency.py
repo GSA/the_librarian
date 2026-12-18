@@ -331,15 +331,32 @@ class ContentionBudgetTests(Case):
     def test_a_real_lock_held_for_more_waits_than_the_budget_does_not_dead_letter_the_stage(self):
         stage_registration(self.root, "req-held")
         home = catalog.locations(self.root)[0]
+        # The holder keeps the real writer lock until stdin closes, so the number of lost
+        # waits is decided by the test below, not by a sleep racing the wall clock.
         holder = subprocess.Popen(
-            [sys.executable, "-c", "import fcntl,os,sys,time\n"
+            [sys.executable, "-c", "import fcntl,os,sys\n"
              "fd=os.open(sys.argv[1],os.O_RDWR)\nfcntl.flock(fd,fcntl.LOCK_EX)\n"
-             "print('held',flush=True)\ntime.sleep(float(sys.argv[2]))", str(home / "writer.lock"), "1.1"],
-            stdout=subprocess.PIPE, text=True)
+             "print('held',flush=True)\nsys.stdin.read()", str(home / "writer.lock")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.stdout.close)
         self.addCleanup(holder.wait)
+        self.addCleanup(holder.stdin.close)
         self.assertEqual(holder.stdout.readline().strip(), "held")
-        with patch.object(storage, "WRITER_WAIT_SECONDS", 0.2):
+        real = catalog.submit
+        lost = []
+
+        def submit(*args, **kwargs):
+            try:
+                return real(*args, **kwargs)
+            except catalog.WriterBusy:
+                lost.append(1)
+                if len(lost) == runner.CONTENTION_RETRIES - 1:
+                    # More lost waits than the attempt budget; let go so the next attempt wins.
+                    holder.stdin.close()
+                    holder.wait()
+                raise
+        with patch.object(storage, "WRITER_WAIT_SECONDS", 0.05), \
+                patch.object(adapters.catalog, "submit", side_effect=submit):
             result = runner.settle(self.root, "req-held", "receipt")
         self.assertEqual(result["stages"][0]["status"], "succeeded")
         self.assertGreater(self.codes(result).count("catalog-busy"), 3)

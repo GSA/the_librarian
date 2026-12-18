@@ -28,10 +28,10 @@ import uuid
 from contextlib import closing, contextmanager
 
 from tools import policy
-from tools.context_index import confidence, corrections, silver_queries, silver_records as records
+from tools.context_index import confidence, corrections, silver_queries, silver_records as records, snapshot as published
 from tools.context_index.context_index import (
     IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
-    read_overlay, readonly, receipt_number, validate_db_path,
+    read_overlay, readonly, receipt_number,
 )
 
 SCHEMA = 1
@@ -864,9 +864,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         root = no_symlinks(args.root)
-        manifest = policy.selection_path(root, args.manifest)
-        config, manifest_hash = load_manifest(manifest, root)
-        db = validate_db_path(root, args.db or root / policy.validate_instance_roots(root)["context_index_db"])
+        manifest, config, manifest_hash, db = published.resolve(root, args.manifest, args.db)
         if args.command == "build":
             result = build(root, manifest, db, config, manifest_hash)
         else:
