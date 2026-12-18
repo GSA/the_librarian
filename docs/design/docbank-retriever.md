@@ -50,8 +50,11 @@ coverage bound) and refuses `coverage-incomplete` unless every rendition is comp
 `get`, `get_many`, `resolve` and `outline` read the pinned version: docbank's `read_text_section` by `anchor_id`
 with `expected_content_sha256` (exact anchor and hash, 404/409 fail closed), pages checked against their hash. The
 Librarian keeps the claim-quote fallback, the typed `stale` (pinned source hash) and `superseded` packets, and the
-read-time overlays (corrections, integrity and validity labels). Out of scope here: the local backend's configured
-context rules and document introductions are not added to a docbank packet.
+read-time overlays (corrections, integrity and validity labels). A docbank packet is the pinned section's own text only: the local backend's inherited lead-ins and configured
+context are not added (the packet caveat says so), and a preamble `line-N` fallback anchor is not readable
+through `get` (docbank's section route answers 404 for it). An outline over 4,097 sections is refused
+(`outline-capacity`), never returned in part. `absence` reports `sections_matching_any_is_lower_bound` when one
+request (100 sections) could not list every match.
 
 ## Evidence
 

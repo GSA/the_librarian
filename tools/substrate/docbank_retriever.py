@@ -14,7 +14,7 @@ import json
 import re
 
 from tools.context_index import context_index as index, corrections, flags as integrity_flags, snapshot as published
-from tools.context_index import confidence, contradictions, validity as document_validity
+from tools.context_index import confidence, validity as document_validity
 from tools.substrate import docbank_client, docbank_snapshot
 from tools.substrate.docbank_reads import Reads
 from tools.substrate.errors import (
@@ -239,15 +239,18 @@ class DocbankRetriever(Reads):
         if snapshot is not None:
             store = corrections._store()
             found = [record for record in snapshot.records if record["kind"] in store.OPENING
-                     and snapshot.status(record) == "open" and record["target"]["path"] == document["path"]]
-            if found:  # the floor is per version, so an open correction makes every hit of its document low
+                     and record["target"]["path"] == document["path"]]
+            opened = [r for r in found if snapshot.status(r) == "open"]
+            if opened:  # the floor is per version, so an open correction makes every hit of its document low
                 label = confidence.with_reason(label, "open-correction", [
-                    f"{r['correction_id']} {r['kind']}: {r['summary']}" for r in found])
+                    f"{r['correction_id']} {r['kind']}: {r['summary']}" for r in opened])
+            if found:  # a confirmed or retracted correction keeps its statement, source and resolution
                 if detail:
                     extra["corrections"] = [corrections._entry(snapshot, r, None) for r in found]
                 else:
                     extra["corrections"] = {
-                        "open": [r["correction_id"] for r in found], "resolved": [],
+                        "open": [r["correction_id"] for r in opened],
+                        "resolved": [r["correction_id"] for r in found if snapshot.status(r) != "open"],
                         "notice": "Read the locator with get to see each correction's claim, statement and source."}
         return label, extra
 
@@ -266,13 +269,14 @@ class DocbankRetriever(Reads):
             found = self._lexical(term, ids) if ids else []
             counts[term] = len(found)
             sections.update((item["content_version_id"], (item.get("locator") or {}).get("anchor_id")) for item in found)
+        bounded = any(count >= PAGE for count in counts.values())  # one request returns at most PAGE sections
         absent = [term for term, count in counts.items() if not count]
         classification = ("absent-corpus" if len(absent) == len(terms)
                           else "absent-partial" if absent else "present-uncombined")
         if absent:
             self._require_complete(ids)  # an absence over unread renditions would be a guess
         return {"classification": classification, "terms": len(terms), "absent_terms": len(absent),
-                "sections_matching_any": len(sections),
+                "sections_matching_any": len(sections), "sections_matching_any_is_lower_bound": bounded,
                 "scope": "path" if path is not None else "versions" if versions is not None else "selection",
                 "caveat": index.ABSENCE[classification], "lane": LEXICAL, **self.pending()}
 

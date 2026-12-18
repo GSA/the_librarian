@@ -63,6 +63,7 @@ VAULT_MISMATCH = "vault-mismatch"
 FENCE_LEAK = "fence-leak"
 NOT_LEXICAL = "not-lexical"
 COVERAGE_INCOMPLETE = "coverage-incomplete"
+OUTLINE_CAPACITY = "outline-capacity"
 
 
 class RetrieverFailure(SubstrateFailure):

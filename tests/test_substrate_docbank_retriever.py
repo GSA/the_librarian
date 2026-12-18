@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 import unittest
+from unittest import mock
 
 from tests import docbank_daemon
 from tests.docbank_retriever_fixture import Instance
@@ -336,3 +337,37 @@ class PublishCommand(DaemonCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue())["floors"], {"include": 1, "exclude": 1})
         self.assertNotIn("Kepler", out.getvalue())
+
+
+class ReviewedDefects(DaemonCase):
+    """Behavior pinned by the review of the first docbank Retriever commit."""
+
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n\n## Moons\n\nIo rotation.\n"},
+                                     correct=False)
+
+    def test_an_outline_over_the_bound_is_refused_rather_than_returned_in_part(self):
+        reader = self.fixture.retriever()
+        with mock.patch("tools.substrate.docbank_reads.MAX_SECTIONS", 1):
+            with self.assertRaises(RetrieverFailure) as raised:
+                reader.outline(self.path("orbit.md"))
+        self.assertEqual(raised.exception.code, "outline-capacity")
+
+    def test_a_claim_in_a_parent_and_in_its_child_is_ambiguous_not_the_childs(self):
+        fixture = self.instance({"orbit.md": "# Orbit\n\nThe moon rotates slowly.\n\n## Moons\n\nThe moon rotates slowly.\n"},
+                                correct=False)
+        reader = fixture.retriever()
+        found = reader.resolve(self.path("orbit.md") + "#gone", claim="The moon rotates slowly.")
+        self.assertEqual(found["status"], "missing")
+
+    def test_a_claim_only_in_a_child_resolves_to_the_child(self):
+        reader = self.fixture.retriever()
+        found = reader.resolve(self.path("orbit.md") + "#gone", claim="Io rotation.")
+        self.assertEqual((found["status"], found["resolved_anchor"]), ("resolved", "orbit/moons"))
+
+    def test_a_lower_bound_is_reported_when_one_request_could_not_list_every_section(self):
+        reader = self.fixture.retriever()
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 1):
+            found = reader.absence("rotation")
+        self.assertIs(found["sections_matching_any_is_lower_bound"], True)
+        self.assertIs(reader.absence("rotation")["sections_matching_any_is_lower_bound"], False)

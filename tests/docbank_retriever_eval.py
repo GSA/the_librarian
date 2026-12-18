@@ -17,10 +17,7 @@ API-only daemon, fenced to the published snapshot. Per backend it reports:
 
 On the PR base commit ``docbank`` is not a registered Retriever backend, so it reports ``available: false``
 (before). Every document is synthetic text written here; no instance data is read."""
-from contextlib import closing
 import json
-import re
-import statistics
 import sys
 import time
 
@@ -62,7 +59,6 @@ def percentile(values, fraction):
 
 def measure(backend, fixture, reader):
     paths = {name: fixture.paths[name] for name in fixture.versions}
-    by_path = {path: name for name, path in paths.items()}
     ranks, exact, durations = [], 0, []
     for query, name, anchor in queries():
         begin = time.perf_counter()
@@ -70,7 +66,7 @@ def measure(backend, fixture, reader):
         durations.append((time.perf_counter() - begin) * 1000)
         docs = [hit.locator.partition("#")[0] for hit in hits]
         ranks.append(next((place for place, path in enumerate(docs, 1) if path == paths[name]), None))
-        exact += bool(hits) and hits[0].locator.partition("#")[2].startswith(anchor)
+        exact += bool(hits) and hits[0].locator.partition("#")[2] == anchor
     absent = sum(reader.absence(query)["classification"] == "absent-corpus" for query in ABSENT)
     present_ok = sum(reader.absence(query)["classification"] != "absent-corpus" for query, _, _ in queries()[:4])
     leaked = below = 0

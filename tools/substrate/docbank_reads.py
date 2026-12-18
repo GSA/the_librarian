@@ -8,15 +8,17 @@ snapshot readers (``packets``) and its read-time overlays. Text comes from ``rea
 """
 import hashlib
 import json
+import re
 
 from tools.context_index import confidence, packets, resolution
 from tools.context_index.context_index import IndexError_, canonical_locator, envelope, fail
-from tools.substrate.errors import BACKEND_UNAVAILABLE, INTEGRITY_MISMATCH, REFUSED, RetrieverFailure
+from tools.substrate.errors import BACKEND_UNAVAILABLE, OUTLINE_CAPACITY, INTEGRITY_MISMATCH, REFUSED, RetrieverFailure
 
 MAX_RENDITION = 64 << 20
 PAGE_CHARS = 16000
 OUTLINE_PAGE = 50
 MAX_SECTIONS = 4097
+UNESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")  # a Markdown backslash escape of ASCII punctuation
 
 
 class Reads:
@@ -59,7 +61,10 @@ class Reads:
             page = self._call("POST", "/api/v1/text-citations/outline",
                               body={"citation": self._citation(document), "offset": offset}).json()
             entries.extend(page["sections"])
-            if "next_offset" not in page or len(entries) > MAX_SECTIONS:
+            if len(entries) > MAX_SECTIONS:  # never hand back part of an outline as the whole of it
+                raise RetrieverFailure(OUTLINE_CAPACITY, f"The document has more than {MAX_SECTIONS} sections; "
+                                       "docbank's outline is not read in part")
+            if "next_offset" not in page:
                 return entries
             offset = page["next_offset"]
 
@@ -140,15 +145,22 @@ class Reads:
     def _by_quote(self, document, claim):
         """The one deepest section of the document whose text holds ``claim`` (docbank section page), else None:
         a quote in a child belongs to the child, a quote in several unrelated sections is never guessed."""
+        entries = self._outline(document)[1:]
         holders = []
-        for entry in self._outline(document)[1:]:
-            if claim in resolution._normalize(self._text(document, entry)):
+        for entry in entries:
+            text = self._text(document, entry)
+            inside = sorted((o["start"] - entry["start"], o["end"] - entry["start"]) for o in entries
+                            if o is not entry and o["start"] >= entry["start"] and o["end"] <= entry["end"])
+            own, cursor = [], 0
+            for begin, end in inside:  # the section's own text: its descendants' ranges removed
+                own.append(text[cursor:begin])
+                cursor = max(cursor, end)
+            own.append(text[cursor:])
+            if claim in resolution._normalize(UNESCAPE.sub(r"\1", "\n".join(own))):  # docbank escapes punctuation
                 holders.append(entry)
-        deepest = [e for e in holders if not any(o is not e and o["start"] >= e["start"] and o["end"] <= e["end"]
-                                                 for o in holders)]
-        if len(deepest) != 1:
+        if len(holders) != 1:
             return None
-        return self._section(document, anchor=deepest[0]["anchor_id"]).json()
+        return self._section(document, anchor=holders[0]["anchor_id"]).json()
 
     @staticmethod
     def _refusable(call):
@@ -213,8 +225,8 @@ class Reads:
                  "docbank": {"node_id": document["node_id"], "content_version_id": document["version_id"],
                              "content_sha256": entry["content_sha256"]}, **extra}
         result = envelope(root=self.root, command="get", requested_locator=requested, locator=locator,
-                          caveat="Exact source text with inherited/configured context, not a synthesized or verified "
-                                 "answer.", characters=len(shown), confidence=confidence.summary([label]),
+                          caveat="Exact source text of the pinned section only (no inherited or configured context), "
+                                 "not a synthesized or verified answer.", characters=len(shown), confidence=confidence.summary([label]),
                           pieces=[piece], outbound_links=[])
         if offset is not None:
             end = start + len(shown)
