@@ -12,12 +12,12 @@ not the whole document and not the heading that follows.
   rendition's envelope names the page, and all lines of one page form one `page-<n>` section. Blank lines
   have no anchor. A document with no text before its first heading, an empty one and a blank one add nothing.
 - **Precedence.** A name another section already has (a heading titled `Line 1`, an `<a id="line-1">` entry)
-  keeps its meaning; the preamble span of that name is not offered. An anchored entry before the first heading
-  keeps its own text; its lines are not also a `line-<n>` section.
+  keeps its meaning; the preamble span of that name is not offered. An anchored entry or table row before the
+  first heading keeps its own lines, which are not also a `line-<n>` section; the plain lines around it are.
 - **Reads.** `get`, `get_many`, `resolve` and `10ee` pins treat a preamble section like any other: exact
   anchor or `claim-quote` tier, `stale` with a content hash or source-hash pin, `missing` for any other name.
-  A preamble section has no parent, so `get` returns its own span (no document introduction repeated) and
-  `outline` still lists headings only. The content hash is the SHA-256 of the span's text as for an entry;
+  A preamble section has no parent, so `get` returns its own span (no document introduction repeated) plus
+  the context rules attached to its document locator, and `outline` still lists headings only. The content hash is the SHA-256 of the span's text as for an entry;
   docbank defines no content hash for a fallback anchor, so it is not compared with docbank's.
 - **Search.** A preamble section is indexed under its own text, so a hit carries the precise locator and
   `line_start`/`line_end` of the line or page that matched. The document node holds the same lead-in, so it

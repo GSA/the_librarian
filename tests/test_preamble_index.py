@@ -130,6 +130,37 @@ class PreambleCitationsResolve(Indexed):
         self.assertEqual(self.resolve(connection, "entry", "line-4")["status"], "missing")
         self.assertIn("Entry text", self.get(connection, "entry", "first-entry")["pieces"][0]["text"])
 
+    def test_unanchored_text_after_an_anchored_row_before_the_first_heading_is_still_cited(self):
+        """Roborev 1915: only lines an entry or row owns stay with it; the plain line after it is a preamble line."""
+        text = '| a | b |\n| - | - |\n| <a id="row-one"></a> x | y |\n\nPlain line after the table.\n\n# Later\n\nBody.\n'
+        connection = self.indexed(rows=text)
+        found = self.resolve(connection, "rows", "line-5")
+        self.assertEqual((found["status"], found["resolved_locator"]), ("resolved", "documents/rows.md#line-5"))
+        piece, = self.get(connection, "rows", "line-5")["pieces"]
+        self.assertEqual(piece["text"].strip(), "Plain line after the table.")
+        self.assertEqual(self.resolve(connection, "rows", "line-3")["status"], "missing")  # the row's own line
+        self.assertIn("x | y", self.get(connection, "rows", "row-one")["pieces"][0]["text"])
+        quoted = resolution.resolve(connection, "documents/rows.md#gone", claim="Plain line after", root=self.root)
+        self.assertEqual(quoted["resolved_locator"], "documents/rows.md#line-5")
+
+    def test_a_preamble_read_carries_the_context_rules_attached_to_its_document(self):
+        """Roborev 1915: a heading inherits the document locator's context rules through its parent; so does a
+        preamble line, without the document introduction being repeated in it."""
+        (self.root / "documents").mkdir(exist_ok=True)
+        (self.root / "documents/d.md").write_text("Intro line.\n\n# Head\n\nBody.\n")
+        (self.root / "documents/rule.md").write_text("# Companion\n\nRequired companion text.\n")
+        self.config["documents"] = [{"path": f"documents/{name}.md", "role": "toolkit-documentation", "context": []}
+                                    for name in ("d", "rule")]
+        self.config["context_rules"] = {"documents/d.md": ["documents/rule.md"]}
+        self.build()
+        connection = index.readonly(self.db)
+        self.addCleanup(connection.close)
+        for anchor in ("head", "line-1"):
+            with self.subTest(anchor=anchor):
+                pieces = self.get(connection, "d", anchor)["pieces"]
+                self.assertIn("Required companion text", "".join(piece["text"] for piece in pieces))
+        self.assertEqual(sum("Intro line" in p["text"] for p in self.get(connection, "d", "line-1")["pieces"]), 1)
+
 
 class PreambleSearch(Indexed):
     def test_a_hit_in_a_preamble_names_its_line_and_the_document_is_not_listed_twice(self):

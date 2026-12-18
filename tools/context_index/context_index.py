@@ -268,37 +268,38 @@ def visible_lines(lines):
     return result
 
 
-def preamble_nodes(text, lines, skipped, end, taken):
+def preamble_nodes(text, lines, skipped, nodes, taken):
     """One ``preamble`` section per citable span of the text a document has before its first heading (Kata a2kx).
 
     The grammar (``anchors.fallback_anchors``) cites each non-blank line ``page-<n>`` (a paged rendition whose
     envelope names the page) or ``line-<n>``; every line of a page is one ``page-<n>`` section and every other
-    line its own ``line-<n>`` section. Only the document's own lead-in ``lines[skipped:end]`` is covered: text an
-    anchored entry holds stays that entry's. An anchor another section already has (a heading titled ``Line 3``)
-    is not offered: the existing name keeps its meaning and that span is left to the document node's search text.
-    ``line-<n>`` counts ``\\n`` lines of the body after the envelope, as the grammar does, whatever else
-    ``splitlines`` separates."""
-    if not any(line.strip() for line in lines[skipped:end]):
-        return []
+    line its own ``line-<n>`` section. Lines an anchored entry or table row before the first heading owns, and
+    the anchor lines of that heading, stay with their section and are not offered again (a span's text omits
+    them). An anchor another section already has (a heading titled ``Line 3``) is not offered: the existing name
+    keeps its meaning. ``line-<n>`` counts ``\\n`` lines of the body after the envelope, as the grammar does,
+    whatever else ``splitlines`` separates."""
+    stop = next((node["start"] for node in nodes[1:] if node["kind"] == "heading"), len(lines))
+    owned = {number for node in nodes[1:] if node["kind"] != "heading"
+             for number in range(node["start"], min(node["end"], stop))}
     named = {item["line"]: item["anchor_id"] for item in anchors_grammar.fallback_anchors(text)}
     spans, number = {}, 1
-    for position in range(skipped, end):
+    for position in range(skipped, stop):
         anchor = named.get(number)
-        if anchor and lines[position].strip():
-            first, last = spans.get(anchor, (position, position))
-            spans[anchor] = (min(first, position), max(last, position))
+        if anchor and lines[position].strip() and position not in owned:
+            spans.setdefault(anchor, []).append(position)
         number += lines[position].count("\n")
-    nodes = []
-    for anchor, (first, last) in sorted(spans.items(), key=lambda item: item[1]):
+    built = []
+    for anchor, positions in sorted(spans.items(), key=lambda item: item[1][0]):
         if anchor in taken:
             continue
-        body = "".join(lines[first:last + 1])
+        first, last = positions[0], positions[-1]
+        body = "".join(lines[position] for position in range(first, last + 1) if position not in owned)
         # No parent: a preamble span is cited for itself; as a child it would pull the whole lead-in back in as
         # ancestor context and list itself in ``outline``, which lists headings.
-        nodes.append({"anchor": anchor, "aliases": [], "title": anchor.replace("-", " ").capitalize(),
+        built.append({"anchor": anchor, "aliases": [], "title": anchor.replace("-", " ").capitalize(),
                       "start": first, "end": last + 1, "level": 1, "parent": None, "kind": "preamble",
                       "lead_end": last + 1, "text": body, "lead_text": body, "table_header": None})
-    return nodes
+    return built
 
 
 def parse_document(path, text):
@@ -422,7 +423,7 @@ def parse_document(path, text):
                 top -= 1
             if top + 1 < node["start"] and re.match(r"^\s*\|[\s:|\-]+\|\s*$", visible[top + 1]):
                 node["table_header"] = (top, top + 2, "".join(lines[top:top + 2]))
-    for node in preamble_nodes(text, lines, skipped, nodes[0]["lead_end"], aliases):
+    for node in preamble_nodes(text, lines, skipped, nodes, aliases):
         aliases[node["anchor"]] = len(nodes)
         nodes.append(node)
     return nodes, aliases, introduction, lines
