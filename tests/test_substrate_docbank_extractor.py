@@ -25,7 +25,7 @@ from tests.test_substrate_local_extractor import GEMINI, image_attempt, odt, pag
 from tools.extraction import office_runtime, pdf_image, pdf_pages
 from tools.substrate import docbank_client, docbank_extractor, registry
 from tools.substrate.docbank_extractor import DocbankExtractor
-from tools.substrate.errors import ExtractionFailure, SubstrateFailure
+from tools.substrate.errors import DocumentStoreFailure, ExtractionFailure
 from tools.substrate.ports import Extractor
 from tools.substrate.values import Version
 
@@ -257,6 +257,22 @@ class MappingTests(unittest.TestCase):
         backend.client.send = send
         return backend, backend.extract(self.VERSION, self.CONTENT, format=format, name="a.pdf")
 
+    def test_a_non_ascii_title_in_the_envelope_does_not_shift_the_body(self):
+        raw, headers = markdown("Synthetic text\n", source=self.VERSION.sha256)
+        raw = raw.replace(b"unit_kind:", "title: \"Résumé — überblick\"\n    unit_kind:".encode(), 1)
+        headers["X-Docbank-Blob-Hash"], headers["X-Docbank-Blob-Size"] = sha(raw), str(len(raw))
+        headers["X-Docbank-Content-Version"] = self.VERSION.version_id
+        backend = self.backend({self.SELECT: (200, headers, raw)})
+        original = backend.client.send
+
+        def send(method, path, **kw):
+            response = original(method, path, **kw)
+            response.trailers = {"content-digest": "sha-256=:" + base64.b64encode(
+                hashlib.sha256(response.body).digest()).decode() + ":"}
+            return response
+        backend.client.send = send
+        self.assertEqual(backend.extract(self.VERSION, self.CONTENT, format="pdf", name="a.pdf").payload["markdown"], "Synthetic text\n")
+
     def test_docbank_warnings_become_librarian_confidence_reasons(self):
         for warnings, completeness, expected in (
                 ("", "complete", ("converted-format",)),
@@ -381,9 +397,19 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, "backend-config")
 
     def test_a_remote_plain_http_daemon_is_refused_before_any_request(self):
-        with self.assertRaises(SubstrateFailure) as raised:
+        with self.assertRaises(ExtractionFailure) as raised:
             registry.extractor("docbank", url="http://daemon.example.invalid", api_key="k" * 16, profile="p")
         self.assertEqual(raised.exception.code, "backend-config")
+
+    def test_an_unreadable_key_or_instance_file_is_an_extraction_failure_and_a_store_failure_for_the_store(self):
+        self.write(url="http://127.0.0.1:1", api_key_file="missing.key")
+        with self.assertRaises(ExtractionFailure):
+            registry.extractor("docbank", root=self.root, profile="p")
+        with self.assertRaises(DocumentStoreFailure):
+            registry.document_store("docbank", root=self.root)
+        (self.root / docbank_client.CONFIG_FILE).write_text("{")
+        with self.assertRaises(ExtractionFailure):
+            registry.extractor("docbank", root=self.root, profile="p")
 
     def test_the_local_backend_stays_the_default(self):
         self.assertEqual(registry.extractor().name, "local")

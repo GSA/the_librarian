@@ -226,11 +226,12 @@ class DocbankExtractor:
 
     def _rendition(self, version, format, found):
         header, body = found
-        match = FRONT.match(body.decode("utf-8", "strict"))
+        decoded = body.decode("utf-8", "strict")
+        match = FRONT.match(decoded)
         if match is None:
             raise ExtractionFailure(EXTRACTION_REFUSED, "docbank rendition has no envelope")
         fields = dict(FIELD.findall(match.group(1)))
-        text = body[match.end():].decode("utf-8")
+        text = decoded[match.end():]  # the match offsets are characters, not bytes
         if fields.get("contract") != ENVELOPE or hashlib.sha256(text.encode()).hexdigest() != fields.get("body_sha256") \
                 or fields.get("sha256") != version.sha256:
             raise ExtractionFailure("integrity-mismatch" if fields.get("sha256") == version.sha256 else VERSION_MISMATCH,

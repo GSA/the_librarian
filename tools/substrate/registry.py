@@ -3,7 +3,7 @@
 Every factory has the shape ``registry.<port>(name, *, root=...)``."""
 from pathlib import Path
 
-from tools.substrate.errors import BACKEND_CONFIG, DocumentStoreFailure, ExtractionFailure
+from tools.substrate.errors import BACKEND_CONFIG, DocumentStoreFailure, ExtractionFailure, SubstrateFailure
 from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
 
 
@@ -43,6 +43,15 @@ def _docbank_client(root, url, api_key, api_key_file, failure):
     """``(client, instance settings)`` for a docbank daemon, from the arguments or the instance's ignored
     ``config/docbank.local.json``; ``failure`` is the port's failure type for a configuration refusal."""
     from tools.substrate import docbank_client  # lazy: only a docbank deployment needs the client
+    try:
+        return _docbank_connection(docbank_client, root, url, api_key, api_key_file, failure)
+    except SubstrateFailure as error:
+        if isinstance(error, failure):
+            raise
+        raise failure(error.code, str(error)) from error
+
+
+def _docbank_connection(docbank_client, root, url, api_key, api_key_file, failure):
     settings = docbank_client.load_config(root) if root is not None else {}
     # An explicit argument is never replaced by the instance file: an empty or invalid one is a configuration error.
     url = settings.get("url") if url is None else url
