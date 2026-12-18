@@ -316,14 +316,16 @@ class ExtractorContract(SubstrateContract):
         context.__enter__()
         self.addCleanup(context.__exit__, None, None, None)
 
-    def version(self, content):
+    def version(self, content, name=""):
+        """The retained version of ``content`` (a backend whose versions live in a bank retains it here, under
+        ``name``)."""
         import hashlib
         from tools.substrate.values import Version
         return Version("v-" + hashlib.sha256(content).hexdigest()[:8], "d-1",
                        hashlib.sha256(content).hexdigest(), len(content))
 
     def read(self, fixture):
-        return self.backend.extract(self.version(fixture.content), fixture.content,
+        return self.backend.extract(self.version(fixture.content, fixture.name), fixture.content,
                                     format=fixture.format, name=fixture.name)
 
     def each(self, check):
@@ -350,7 +352,7 @@ class ExtractorContract(SubstrateContract):
 
     def test_extract_binds_a_rendition_to_its_version_with_an_engine_and_reasons(self):
         def check(format, fixture):
-            version = self.version(fixture.content)
+            version = self.version(fixture.content, fixture.name)
             rendition = self.read(fixture)
             self.assertEqual((rendition.version_id, rendition.format), (version.version_id, format))
             self.assertEqual(rendition.engine, self.expected_engine(format))
@@ -383,7 +385,7 @@ class ExtractorContract(SubstrateContract):
         from tools.substrate.errors import VERSION_MISMATCH
         def check(format, fixture):
             if "retain" in self.backend.capabilities()[format]:
-                version = self.version(fixture.content)  # names the fixture's bytes, not the altered ones
+                version = self.version(fixture.content, fixture.name)  # names the fixture's bytes, not the altered ones
                 with self.assertRaises(ExtractionFailure) as raised:
                     self.backend.extract(version, fixture.content + b" ", format=format, name=fixture.name)
                 self.assertEqual(raised.exception.code, VERSION_MISMATCH)
@@ -395,7 +397,7 @@ class ExtractorContract(SubstrateContract):
                 return
             content, name, code = fixture.refused
             with self.assertRaises(ExtractionFailure) as raised:
-                self.backend.extract(self.version(content), content, format=format, name=name)
+                self.backend.extract(self.version(content, name), content, format=format, name=name)
             self.assertEqual(raised.exception.code, code)
         self.each(check)
 
