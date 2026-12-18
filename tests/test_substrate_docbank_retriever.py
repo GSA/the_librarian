@@ -11,6 +11,7 @@ from tests.docbank_retriever_fixture import Instance
 from tests.substrate_contract import RetrieverContract
 from tools.review_events import corrections
 from tools.substrate import registry
+from tools.substrate import docbank_snapshot
 from tools.substrate.errors import RetrieverFailure
 from tools.substrate.ports import Retriever
 
@@ -194,3 +195,94 @@ class CapacityTests(DaemonCase):
         self.assertEqual((raised.exception.code, sizes), ("fence-capacity", []))
         with self.assertRaises(RetrieverFailure):
             reader.absence("rotation")
+
+
+class SnapshotTests(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def test_publication_binds_vault_generation_and_one_version_per_node(self):
+        record = docbank_snapshot.load(self.fixture.db)
+        self.assertEqual(record["vault_uid"], self.fixture.client.call("GET", "/api/v1/vault").json()["vault_id"])
+        nodes = [d["node_id"] for d in record["documents"]]
+        self.assertEqual((len(nodes), len(set(nodes))), (2, 2))
+        self.assertEqual(record["floors"]["include"], sorted(v.version_id for v in self.fixture.versions.values()))
+
+    def test_a_selected_rendition_without_a_binding_refuses_publication_and_keeps_the_last_snapshot(self):
+        before = docbank_snapshot.load(self.fixture.db)
+        self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n", bind=False)
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.reindex()
+        self.assertEqual(raised.exception.code, "snapshot-refused")
+        self.assertEqual(docbank_snapshot.load(self.fixture.db), before)
+
+    def test_ambiguous_bindings_are_refused(self):
+        record = docbank_snapshot.load(self.fixture.db)
+        first, second = record["documents"]
+        for change in ({"node_id": first["node_id"]}, {"version_id": first["version_id"]}, {"version_id": "nope"}):
+            with self.subTest(change=change), self.assertRaises(RetrieverFailure):
+                docbank_snapshot.check([first, {**second, **change}])
+
+    def test_a_missing_or_altered_snapshot_refuses_search_instead_of_searching_unfenced(self):
+        path = docbank_snapshot.location(self.fixture.db)
+        path.write_bytes(path.read_bytes().replace(b"vault_uid", b"vault_uiD"))
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.retriever()
+        self.assertEqual(raised.exception.code, "no-snapshot")
+
+    def test_a_snapshot_from_another_publication_is_not_served(self):
+        other = self.fixture.retriever().record
+        self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n")
+        self.fixture.build()  # a new index generation without a new snapshot
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.retriever()
+        self.assertEqual(raised.exception.code, "snapshot-refused")
+        self.assertTrue(other)
+
+    def test_hybrid_reports_the_mode_actually_used_and_the_similarity_floor(self):
+        reader = self.fixture.retriever()
+        calls = []
+        original = reader._call
+        reader._call = lambda method, path, **kw: (calls.append(kw.get("body")), original(method, path, **kw))[1]
+        with self.assertRaises(RetrieverFailure):  # this scratch daemon has no embedding binding
+            reader.search("rotation", limit=5, filters={"mode": "hybrid", "min_similarity": 0.4})
+        self.assertEqual((calls[-1]["mode"], calls[-1]["min_similarity"]), ("hybrid", 0.4))
+        found = reader.search("rotation", limit=5, filters={"mode": "lexical"})
+        self.assertEqual((found.details["requested_mode"], found.details["actual_mode"], found.lane),
+                         ("lexical", "lexical", "lexical"))
+
+
+class AbsenceFailsClosed(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n"}, correct=False)
+
+    def test_a_result_that_is_not_lexical_is_refused_as_absence(self):
+        reader = self.fixture.retriever()
+        original = reader._query
+
+        def query(*args, **kw):
+            return {**original(*args, **kw), "actual_mode": "hybrid"}
+        reader._query = query
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.absence("zzqqxx")
+        self.assertEqual(raised.exception.code, "not-lexical")
+        with self.assertRaises(RetrieverFailure):
+            reader.absence("kepler", filters={"mode": "hybrid"})
+
+    def test_incomplete_coverage_never_reports_absence(self):
+        reader = self.fixture.retriever()
+        original = reader._call
+
+        def call(method, path, **kw):
+            response = original(method, path, **kw)
+            if path == "/api/v1/coverage":
+                import json
+                body = json.loads(response.body)
+                body["renditions"]["complete"] = 0
+                response.body = json.dumps(body).encode()
+            return response
+        reader._call = call
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.absence("zzqqxx")
+        self.assertEqual(raised.exception.code, "coverage-incomplete")
