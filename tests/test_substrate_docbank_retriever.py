@@ -286,3 +286,32 @@ class AbsenceFailsClosed(DaemonCase):
         with self.assertRaises(RetrieverFailure) as raised:
             reader.absence("zzqqxx")
         self.assertEqual(raised.exception.code, "coverage-incomplete")
+
+
+class WithdrawnEvidence(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def test_a_document_the_manifest_withdraws_is_stale_and_never_served_as_current(self):
+        gone = self.path("orbit.md")
+        self.fixture.config["renditions"] = [r for r in self.fixture.config["renditions"] if r["path"] != gone]
+        self.fixture.save_config()
+        reader = self.fixture.retriever()
+        found = reader.search("rotation", limit=10)
+        self.assertEqual({h.locator.partition("#")[0] for h in found.hits}, {self.path("garden.md")})
+        self.assertEqual(reader.get(gone + "#orbit")["status"], "stale")
+        self.assertEqual(reader.absence("kepler")["classification"], "absent-corpus")  # what is served, not the corpus
+        with self.assertRaises(RetrieverFailure):
+            reader.search("rotation", limit=5, filters={"path": gone})
+
+    def test_a_version_docbank_trashed_is_not_served_and_its_text_is_not_read(self):
+        node = self.fixture.versions["orbit.md"].document_id
+        revision = self.fixture.client.call("GET", f"/api/v1/nodes/{node}").json()["revision"]
+        self.fixture.client.call("POST", f"/api/v1/nodes/{node}/trash", headers={"If-Match": str(revision)},
+                                 expect=(200, 204))
+        reader = self.fixture.retriever()
+        found = reader.search("rotation", limit=10)
+        self.assertEqual({h.locator.partition("#")[0] for h in found.hits}, {self.path("garden.md")})
+        with self.assertRaises(RetrieverFailure):
+            reader.get(self.path("orbit.md") + "#orbit")
