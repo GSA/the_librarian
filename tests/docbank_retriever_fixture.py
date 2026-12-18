@@ -20,6 +20,9 @@ JSON = {"Content-Type": "application/json"}
 PROFILE = docbank_daemon.RENDITION_PROFILE
 
 
+_UPSTREAM = [0]  # one daemon serves many instances: every upstream item gets its own key
+
+
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -42,6 +45,8 @@ class Instance(WorkspaceCase):
         corrections.initialize(self.root)
         self.config["renditions"] = []
         self.numbers, self.versions, self.paths, self.raw = 0, {}, {}, {}
+        self.sids, self.upstream, self.history, self.retired = {}, {}, {}, set()
+        self.by_version = {}
         self.consent = False
         for name, text in documents.items():
             self.add(name, text)
@@ -51,18 +56,34 @@ class Instance(WorkspaceCase):
     def state(self):
         return catalog.status(self.root)
 
-    def add(self, name, text, *, correction_of=None):
-        """Submit, bind and select one new original (not yet published: it stays pending)."""
+    def add(self, name, text, *, previous=None, bind=True, select=True):
+        """Submit, bind and select one original (not yet published: it stays pending). ``previous`` names the
+        document this one corrects: the same docbank node gains a version. ``bind=False`` retains it in docbank
+        without binding the catalog artifact; ``select=False`` leaves it unqualified (never selected)."""
         self.numbers += 1
         sid = f"doc-{self.numbers}"
         path = self.outside / (sid + ".md")
         raw = text.encode()
         path.write_bytes(raw)
         value = upload.descriptor(submission_id=sid, format_name="text", name=name, actor="test-runner",
-                                  reason="Docbank retriever test", correction_of=correction_of)
+                                  reason="Docbank retriever test", correction_of=self.sids.get(previous))
         ids = upload.submit(self.root, path, value)["records"]
-        version = self.store.put(raw, expected_sha256=sha(raw), provenance={
-            "artifact_id": ids["artifact_id"], "upstream_key": f"{self.numbers:024x}", "name": name})
+        if (previous or name) not in self.upstream:
+            _UPSTREAM[0] += 1
+            self.upstream[previous or name] = f"{_UPSTREAM[0]:024x}"
+        upstream = self.upstream[previous or name]
+        provenance = {"upstream_key": upstream, "name": name}
+        if bind:
+            provenance["artifact_id"] = ids["artifact_id"]
+        else:
+            provenance.update(receipt_id=ids["receipt_id"])
+        if previous is not None:
+            provenance["supersedes"] = self.versions[previous].version_id
+        version = self.store.put(raw, expected_sha256=sha(raw), provenance=provenance)
+        self.sids[name] = sid
+        if not select:
+            self.process(version)
+            return ids, version
         prepared = extract.run(self.root, "prepare", ids["receipt_id"], "text")
         extract.run(self.root, "verify", ids["receipt_id"], "text")
         extract.run(self.root, "register", ids["receipt_id"], "text", "test-runner", self.state()["state_token"])
@@ -74,9 +95,18 @@ class Instance(WorkspaceCase):
         self.config["renditions"].append({"path": prepared["rendition"], "sha256": prepared["rendition_sha256"],
                                           "receipt_id": ids["receipt_id"], "format": "text",
                                           "context": ["documents/AGENTS.md"]})
+        self.save_config()
+        if previous is not None:
+            self.retired.add(self.history[previous][-1].version_id)
+        self.by_version[version.version_id] = self.config["renditions"][-1]
+        self.history.setdefault(name, []).append(version)
         self.versions[name], self.paths[name], self.raw[name] = version, prepared["rendition"], raw
         self.process(version)
         return ids, version
+
+    def revise(self, name, text):
+        """A new version of ``name``: same docbank node, a new receipt that corrects the previous one."""
+        return self.add(name, text, previous=name)
 
     def process(self, version):
         selector = {"node_id": int(version.document_id), "content_version_id": version.version_id, "profile": PROFILE}
@@ -90,7 +120,11 @@ class Instance(WorkspaceCase):
             "selector": selector, "plan_fingerprint": plan["fingerprint"], "consent": False}).encode())
 
     def reindex(self):
-        """Publish the index and the fence snapshot (what auto-publication does)."""
+        """Publish the index and the fence snapshot (what auto-publication does); a corrected revision's
+        predecessor is retired from the selection first."""
+        gone = {self.by_version[v]["path"] for v in self.retired}
+        self.config["renditions"] = [r for r in self.config["renditions"] if r["path"] not in gone]
+        self.retired = set()
         self.build()
         return docbank_snapshot.publish(self.root, self.db, self.client)
 

@@ -11,6 +11,7 @@ from tests.docbank_retriever_fixture import Instance
 from tests.substrate_contract import RetrieverContract
 from tools.review_events import corrections
 from tools.substrate import registry
+from tools.substrate.errors import RetrieverFailure
 from tools.substrate.ports import Retriever
 
 DOCUMENTS = {
@@ -80,3 +81,64 @@ class DocbankRetrieverContract(RetrieverContract, DaemonCase):
     def test_the_backend_satisfies_the_port_and_has_a_lexical_and_a_hybrid_lane(self):
         self.assertIsInstance(self.backend, Retriever)
         self.assertEqual((self.backend.name, self.backend.lanes), ("docbank", frozenset({"lexical", "hybrid"})))
+
+
+class FenceTests(DaemonCase):
+    """The snapshot, the pinned versions and the refusals that keep every search inside the fence."""
+
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse. Shared rotation notes.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis. Shared rotation notes.\n"}, correct=False)
+
+    def docs(self, found):
+        return {hit.locator.partition("#")[0] for hit in found.hits}
+
+    def test_a_new_unreviewed_version_never_appears_and_the_reviewed_one_is_still_served(self):
+        self.fixture.add("orbit.md", "# Orbit\n\nUnreviewed uniqueword arrives. Shared rotation notes.\n",
+                         previous="orbit.md", select=False)
+        reader = self.fixture.retriever()
+        self.assertEqual(reader.search("uniqueword", limit=5).hits, ())
+        self.assertIn(self.path("orbit.md"), self.docs(reader.search("kepler", limit=5)))
+        self.assertEqual(reader.get(self.path("orbit.md") + "#orbit")["pieces"][0]["text"].count("Kepler"), 1)
+
+    def test_additions_are_pending_until_publication_then_served(self):
+        self.fixture.add("lab.md", "# Lab\n\nFermentation uniqueword notes.\n")
+        reader = self.fixture.retriever()
+        found = reader.search("uniqueword", limit=5)
+        self.assertEqual((found.hits, found.details["pending_documents"]), ((), 1))
+        self.assertTrue(reader.search("kepler", limit=5).hits)  # a new document never makes search refuse
+        self.fixture.reindex()
+        again = self.fixture.retriever()
+        self.assertEqual(len(again.search("uniqueword", limit=5).hits), 1)
+        self.assertEqual(again.search("kepler", limit=5).details["pending_documents"], 0)
+
+    def test_a_replaced_edition_is_not_served_as_current_and_the_replacement_waits_for_publication(self):
+        old = self.path("orbit.md")
+        self.fixture.revise("orbit.md", "# Orbit\n\nRevised uniqueword edition.\n")
+        reader = self.fixture.retriever()
+        self.assertNotIn(old, self.docs(reader.search("kepler", limit=5)))
+        self.assertEqual(reader.get(old + "#orbit")["status"], "stale")
+        self.assertEqual(reader.search("uniqueword", limit=5).hits, ())
+        self.fixture.reindex()
+        after = self.fixture.retriever()
+        self.assertEqual(self.docs(after.search("uniqueword", limit=5)), {self.path("orbit.md")})
+        self.assertEqual(after.search("kepler", limit=5).hits, ())
+
+    def test_every_hit_is_inside_the_fence_and_an_empty_scope_issues_no_query(self):
+        reader = self.fixture.retriever()
+        calls = []
+        original = reader._call
+        reader._call = lambda method, path, **kw: (calls.append(path), original(method, path, **kw))[1]
+        wanted = self.fixture.versions["orbit.md"]
+        found = reader.search("rotation", limit=10, filters={"path": self.path("orbit.md")})
+        self.assertEqual({hit.record["docbank"]["content_version_id"] for hit in found.hits}, {wanted.version_id})
+        calls.clear()
+        empty = reader.search("rotation", limit=10, filters={"versions": ["0" * 64]})
+        self.assertEqual((empty.hits, calls), ((), []))
+
+    def test_a_search_over_a_replaced_vault_is_refused(self):
+        reader = self.fixture.retriever()
+        reader.record = {**reader.record, "vault_uid": "11111111-1111-4111-8111-111111111111"}
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.search("rotation", limit=5)
+        self.assertEqual(raised.exception.code, "vault-mismatch")
