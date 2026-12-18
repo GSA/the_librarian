@@ -653,7 +653,7 @@
   the symlink walk done once per path component. Hashing is about 1% of a replay;
   the MIME HTML and transcript parsers in `classify` are the floor. Measured with
   `ingest_benchmark.py --replay`: 11 to 5 ms per file, identical report digest.
-  Evidence: `tests/test_intake_cohort.py::ReplayTests`,
+  Evidence: `tests/test_intake_cohort.py::ReplayTests` (an unchanged replay reports what the first ingest did; the open count is measured by the benchmark, not asserted),
   `tests/test_policy_isolation.py::StorageRootChecksAreCheapButNotWeaker`.
 - **Parse worker processes (Kata q868).** `ingest` reads, hashes and parses text-family files in
   `--parse-workers` spawned processes (`tools/intake/parse_pool.py`) while the one writer commits; the
@@ -824,9 +824,8 @@
   cap change and the code edits change `engine_fingerprint` (it hashes `renditions.py`, `qualification.py`,
   `context_index.py` and `policy.py`), so every existing index is stale once
   and is rebuilt by the next publish; no manifest, store or published output
-  changes. Evidence: `tests/test_publish_scale.py` (constant policy reads and
-  one event index regardless of selection count, the cap boundary, a
-  publish that serves every selection).
+  changes. Evidence: `tests/test_publish_scale.py` (constant policy reads, the
+  cap boundary, a publish that serves every selection).
 - **Standing scope is checked before the model call.** The policy's receipt and
   audience scope used to be applied only by the `standing-review` adapter, after
   the model had been paid, so every out-of-scope receipt cost a call and then

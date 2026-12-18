@@ -35,7 +35,7 @@
   runs the reader CLIs with `cwd=--root` and loads `tools/policy.py` and the
   diagnostics writer by file path. The files it relies on are one set,
   `the_librarian_mcp.config.TOOLKIT_FILES`, which the root's `release-files.json`
-  must contain (`tests/test_mcp.py::test_paths_are_derived_from_the_toolkit_root`). The runtime probe refuses, with a non-zero exit and an
+  must contain (`tests/test_mcp.py::test_toolkit_files_are_in_the_release_manifest`). The runtime probe refuses, with a non-zero exit and an
   explicit diagnostic, Python below 3.14, any `mcp` version other than the pin,
   and missing FTS5, and reports the Python, SQLite and `mcp` versions and
   `fts5: true` when it passes (`tests/test_preflight.py`; the real probe runs in a
