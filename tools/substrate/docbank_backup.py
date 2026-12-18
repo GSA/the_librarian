@@ -51,7 +51,11 @@ class DocbankBackup:
 
     def ensure_repository(self):
         """Initialize the vault's backup repository when it is not one yet (an initialized one is left alone)."""
-        response = self.client.send("POST", "/api/v1/backup/init", headers=JSON, body=json.dumps(self._repo()).encode())
+        try:
+            response = self.client.send("POST", "/api/v1/backup/init", headers=JSON,
+                                        body=json.dumps(self._repo()).encode())
+        except DocumentStoreFailure as error:  # docbank is not reachable
+            raise BackupFailure("vault-" + error.code, str(error)) from error
         if response.status not in (200, 409):  # 409: already initialized
             raise BackupFailure("vault-" + docbank_client.refusal(response).code, "docbank refused to initialize the repository")
 

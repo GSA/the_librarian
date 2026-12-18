@@ -146,6 +146,20 @@ class SplitTests(SplitCase):
             other.verify(self.prefix)
         self.assertEqual(raised.exception.code, "vault-snapshot-missing")
 
+    def test_an_unreachable_daemon_is_a_coded_backup_failure_and_the_audit_did_not_run(self):
+        self.daemon_.stop()
+        with self.assertRaises(BackupFailure) as raised:
+            self.backend.ensure_repository()
+        self.assertEqual(raised.exception.code, "vault-backend-unavailable")
+
+    def test_the_docbank_audit_without_a_configured_daemon_exits_not_run(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        import io
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = integrity.main(["--root", str(self.root), "audit", "--backend", "docbank"])
+        self.assertEqual((code, err.getvalue()), (2, "integrity: backend-config\n"))
+
     def test_the_inventory_adds_the_vault_snapshots_and_prune_leaves_them_alone(self):
         self.backend.create(self.root, self.prefix)
         inventory = self.backend.inventory(self.root)

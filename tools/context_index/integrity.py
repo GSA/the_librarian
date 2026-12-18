@@ -27,6 +27,7 @@ import sys
 from tools.catalog import pins
 from tools.context_index import flags, forked
 from tools.context_index.context_index import IndexError_, no_symlinks, validate_db_path
+from tools.substrate.errors import SubstrateFailure
 
 WORKERS = 4
 PARALLEL_MIN = 2000
@@ -279,6 +280,9 @@ def main(argv=None):
         return 0 if report["clean"] else 1
     except (IndexError_, ValueError, OSError) as error:
         print(f"integrity: {error}", file=sys.stderr)
+        return 2
+    except SubstrateFailure as error:  # the document bank is not configured or reachable: the audit did not run
+        print(f"integrity: {error.code}", file=sys.stderr)
         return 2
 
 
