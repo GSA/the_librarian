@@ -13,6 +13,7 @@ from tests.support import WorkspaceCase
 from tools.catalog import catalog_store as catalog
 from tools.extraction import extract
 from tools.intake import store as ledger, upload
+from tools.review_events import corrections, event_store as events
 from tools.substrate import docbank_snapshot, registry
 
 JSON = {"Content-Type": "application/json"}
@@ -37,6 +38,8 @@ class Instance(WorkspaceCase):
         self.store = registry.document_store("docbank", root=self.root, url=daemon.url, api_key=daemon.key)
         self.client = self.store.client
         self.docs()
+        events.initialize(self.root)  # before the build: the store's identity is part of the index
+        corrections.initialize(self.root)
         self.config["renditions"] = []
         self.numbers, self.versions, self.paths, self.raw = 0, {}, {}, {}
         self.consent = False
