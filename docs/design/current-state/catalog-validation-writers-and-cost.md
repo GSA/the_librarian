@@ -740,7 +740,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
 - Evidence: `tests/test_intake_ledger_scaling.py` (`CadenceTests`: what a writer checks and when,
   alternating writer processes, replaced file, residual; `AuditTests`: every rule, page boundaries, no
   writes, beside a held lock, command line; bounded waits, progress), `tests/test_progress_scale.py` (reference-equal counts across page sizes,
-  tamper after a cached render, digest-keyed memo, single-flight), `tests/test_upload_planning.py`
+  tamper after a cached render, bounded memo, single-flight), `tests/test_upload_planning.py`
   (including `IncrementalTests` for the row-id index).
 - A measured production-sized ledger (about 130 MB, 36k requests) made the
   original 16k/64k-entry caches useless for the in-order walk of `verify`; the
