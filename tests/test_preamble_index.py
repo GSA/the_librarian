@@ -3,7 +3,6 @@
 Synthetic paged, headingless, empty and multi-heading documents are read through search, get and citation
 resolution. ``tests/preamble_eval.py`` prints the before/after report; ``preamble_eval_before.json`` is its run on
 the commit before preamble indexing and ``preamble_eval_after.json`` the committed result of this change."""
-from contextlib import closing
 import json
 from pathlib import Path
 
