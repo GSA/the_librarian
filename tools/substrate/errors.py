@@ -56,6 +56,14 @@ class DocumentStoreFailure(SubstrateFailure):
 REFUSED = "refused"
 UNKNOWN_FILTER = "unknown-filter"
 NO_CONFIG = "no-config"
+NO_SNAPSHOT = "no-snapshot"
+SNAPSHOT_REFUSED = "snapshot-refused"
+FENCE_CAPACITY = "fence-capacity"
+VAULT_MISMATCH = "vault-mismatch"
+FENCE_LEAK = "fence-leak"
+NOT_LEXICAL = "not-lexical"
+COVERAGE_INCOMPLETE = "coverage-incomplete"
+OUTLINE_CAPACITY = "outline-capacity"
 
 
 class RetrieverFailure(SubstrateFailure):

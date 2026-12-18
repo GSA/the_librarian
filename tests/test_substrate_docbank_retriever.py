@@ -1,0 +1,372 @@
+"""The ``docbank`` Retriever backend (Kata ghvn): the shared contract against a scratch daemon, then the fence.
+
+Skipped with a reason when no docbank binary (a build with section search and 65,536-version fences) is available.
+Every document is synthetic."""
+import json
+import sqlite3
+from contextlib import closing
+import unittest
+from unittest import mock
+
+from tests import docbank_daemon
+from tests.docbank_retriever_fixture import Instance
+from tests.substrate_contract import RetrieverContract
+from tools.review_events import corrections
+from tools.substrate import docbank_snapshot
+from tools.substrate.errors import RetrieverFailure
+from tools.substrate.ports import Retriever
+
+DOCUMENTS = {
+    "orbit.md": "# Orbital Mechanics\n\nKepler ellipse periapsis. Rotation schedule notes.\n\n"
+                "## Transfer Windows\n\nHohmann transfer burn timing.\n",
+    "garden.md": "# Garden Planning\n\nTomato trellis. Rotation rotation compost.\n\n"
+                 "## Irrigation\n\nDrip emitter spacing. Rotation schedule. Backups pump.\n",
+    "kitchen.md": "# Kitchen Inventory\n\nSaffron cardamom pantry rotation.\n",
+    "policy.md": "# Retention Policy\n\nBackups backups backups are kept for 30 days.\n\n"
+                 "## Exceptions\n\nLegal holds suspend deletion.\n",
+}
+CLAIM = "Backups backups backups are kept for 30 days"
+RECEIPT = "data/extractions/.local/D9/" + "a" * 64 + "/extraction.json"
+
+
+@unittest.skipUnless(docbank_daemon.binary(), docbank_daemon.SKIP)
+class DaemonCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.daemon = docbank_daemon.Daemon(extra_config=docbank_daemon.RENDITION_CONFIG)
+        cls.addClassCleanup(cls.daemon.stop)
+
+    def instance(self, documents=DOCUMENTS, *, correct=True):
+        """A published instance with a claim correction on ``policy.md`` and one superseded receipt."""
+        fixture = Instance()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start(self.daemon, documents)
+        self.fixture = fixture
+        if correct and "policy.md" in documents:
+            corrections.append(fixture.root, [{
+                "kind": "dispute", "locator": fixture.paths["policy.md"] + "#line-3", "claim": CLAIM,
+                "summary": "Disputed.", "source": {"type": "question", "question": "How long?", "answer": "Ninety days.",
+                                                   "answered_by": "records-officer", "answered_on": "2024-05-01"}}],
+                "test-runner", "req-1", corrections.status(fixture.root)["state_token"])
+        with closing(sqlite3.connect(fixture.db)) as db:
+            db.execute("INSERT INTO superseded_receipts VALUES ('D9','D10',?,'2024-05-01')",
+                       (fixture.paths["orbit.md"],))
+            db.commit()
+        return fixture
+
+    def path(self, name):
+        return self.fixture.paths[name]
+
+
+class DocbankRetrieverContract(RetrieverContract, DaemonCase):
+    def make_backend(self):
+        self.instance()
+        return self.fixture.retriever()
+
+    def score_direction(self, lane):
+        return "higher"  # docbank's lexical_score is BM25 where higher ranks better
+
+    def scenario(self):
+        orbit, garden, policy = self.path("orbit.md"), self.path("garden.md"), self.path("policy.md")
+        return {
+            "common_query": "rotation", "path": garden, "low_query": "backups", "low_path": policy,
+            "absent_query": "zzqqxx wwvvuu", "partial_query": "saffron zzqqxx", "uncombined_query": "saffron kepler",
+            "locator": orbit + "#orbital-mechanics", "other_locator": garden + "#garden-planning/irrigation",
+            "superseded": (RECEIPT + "#orbital-mechanics", orbit),
+            "missing_locator": orbit + "#no-such-section",
+            "claim": (policy + "#renamed-section", "Legal holds suspend deletion",
+                      policy + "#retention-policy/exceptions"),
+        }
+
+    def test_the_backend_satisfies_the_port_and_has_a_lexical_and_a_hybrid_lane(self):
+        self.assertIsInstance(self.backend, Retriever)
+        self.assertEqual((self.backend.name, self.backend.lanes), ("docbank", frozenset({"lexical", "hybrid"})))
+
+
+class FenceTests(DaemonCase):
+    """The snapshot, the pinned versions and the refusals that keep every search inside the fence."""
+
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse. Shared rotation notes.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis. Shared rotation notes.\n"}, correct=False)
+
+    def docs(self, found):
+        return {hit.locator.partition("#")[0] for hit in found.hits}
+
+    def test_a_new_unreviewed_version_never_appears_and_the_reviewed_one_is_still_served(self):
+        self.fixture.add("orbit.md", "# Orbit\n\nUnreviewed uniqueword arrives. Shared rotation notes.\n",
+                         previous="orbit.md", select=False)
+        reader = self.fixture.retriever()
+        self.assertEqual(reader.search("uniqueword", limit=5).hits, ())
+        self.assertIn(self.path("orbit.md"), self.docs(reader.search("kepler", limit=5)))
+        self.assertEqual(reader.get(self.path("orbit.md") + "#orbit")["pieces"][0]["text"].count("Kepler"), 1)
+
+    def test_additions_are_pending_until_publication_then_served(self):
+        self.fixture.add("lab.md", "# Lab\n\nFermentation uniqueword notes.\n")
+        reader = self.fixture.retriever()
+        found = reader.search("uniqueword", limit=5)
+        self.assertEqual((found.hits, found.details["pending_documents"]), ((), 1))
+        self.assertTrue(reader.search("kepler", limit=5).hits)  # a new document never makes search refuse
+        self.fixture.reindex()
+        again = self.fixture.retriever()
+        self.assertEqual(len(again.search("uniqueword", limit=5).hits), 1)
+        self.assertEqual(again.search("kepler", limit=5).details["pending_documents"], 0)
+
+    def test_a_replaced_edition_is_not_served_as_current_and_the_replacement_waits_for_publication(self):
+        old = self.path("orbit.md")
+        self.fixture.revise("orbit.md", "# Orbit\n\nRevised uniqueword edition.\n")
+        reader = self.fixture.retriever()
+        self.assertNotIn(old, self.docs(reader.search("kepler", limit=5)))
+        self.assertEqual(reader.get(old + "#orbit")["status"], "stale")
+        self.assertEqual(reader.search("uniqueword", limit=5).hits, ())
+        self.fixture.reindex()
+        after = self.fixture.retriever()
+        self.assertEqual(self.docs(after.search("uniqueword", limit=5)), {self.path("orbit.md")})
+        self.assertEqual(after.search("kepler", limit=5).hits, ())
+
+    def test_every_hit_is_inside_the_fence_and_an_empty_scope_issues_no_query(self):
+        reader = self.fixture.retriever()
+        calls = []
+        original = reader._call
+        reader._call = lambda method, path, **kw: (calls.append(path), original(method, path, **kw))[1]
+        wanted = self.fixture.versions["orbit.md"]
+        found = reader.search("rotation", limit=10, filters={"path": self.path("orbit.md")})
+        self.assertEqual({hit.record["docbank"]["content_version_id"] for hit in found.hits}, {wanted.version_id})
+        calls.clear()
+        empty = reader.search("rotation", limit=10, filters={"versions": ["0" * 64]})
+        self.assertEqual((empty.hits, calls), ((), []))
+
+    def test_a_search_over_a_replaced_vault_is_refused(self):
+        reader = self.fixture.retriever()
+        reader.record = {**reader.record, "vault_uid": "11111111-1111-4111-8111-111111111111"}
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.search("rotation", limit=5)
+        self.assertEqual(raised.exception.code, "vault-mismatch")
+
+
+def padded(reader, count):
+    """``reader`` whose snapshot names ``count`` versions: its real ones and synthetic IDs docbank does not hold
+    (a search fence leaves unknown versions out, so only the request size changes)."""
+    import uuid
+    documents = list(reader.record["documents"])
+    for number in range(count - len(documents)):
+        documents.append({**documents[0], "path": f"pad/{number}", "node_id": 10 ** 6 + number,
+                          "version_id": str(uuid.uuid4()), "document_hash": f"{number:064x}"})
+    reader.record = {**reader.record, "documents": documents}
+    reader.by_path = {d["path"]: d for d in documents}
+    reader.documents = {d["version_id"]: d for d in documents}
+    return reader
+
+
+class CapacityTests(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def sent(self, reader):
+        sizes = []
+        original = reader._call
+
+        def call(method, path, **kw):
+            if path == "/api/v1/search":
+                sizes.append(len(kw["body"]["fence"]["content_version_ids"]))
+            return original(method, path, **kw)
+        reader._call = call
+        return sizes
+
+    def test_one_request_carries_the_whole_floor_at_4097_and_at_the_supported_maximum(self):
+        for count in (4097, 65536):
+            with self.subTest(versions=count):
+                reader = padded(self.fixture.retriever(), count)
+                sizes = self.sent(reader)
+                found = reader.search("rotation", limit=10)
+                self.assertEqual(sizes, [count])
+                self.assertEqual(self.docs_of(found), {self.path("orbit.md"), self.path("garden.md")})
+
+    def docs_of(self, found):
+        return {hit.locator.partition("#")[0] for hit in found.hits}
+
+    def test_one_above_the_maximum_is_an_explicit_capacity_error_and_sends_nothing(self):
+        reader = padded(self.fixture.retriever(), 65537)
+        sizes = self.sent(reader)
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.search("rotation", limit=10)
+        self.assertEqual((raised.exception.code, sizes), ("fence-capacity", []))
+        with self.assertRaises(RetrieverFailure):
+            reader.absence("rotation")
+
+
+class SnapshotTests(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def test_publication_binds_vault_generation_and_one_version_per_node(self):
+        record = docbank_snapshot.load(self.fixture.db)
+        self.assertEqual(record["vault_uid"], self.fixture.client.call("GET", "/api/v1/vault").json()["vault_id"])
+        nodes = [d["node_id"] for d in record["documents"]]
+        self.assertEqual((len(nodes), len(set(nodes))), (2, 2))
+        self.assertEqual(record["floors"]["include"], sorted(v.version_id for v in self.fixture.versions.values()))
+
+    def test_a_selected_rendition_without_a_binding_refuses_publication_and_keeps_the_last_snapshot(self):
+        before = docbank_snapshot.load(self.fixture.db)
+        self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n", bind=False)
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.reindex()
+        self.assertEqual(raised.exception.code, "snapshot-refused")
+        self.assertEqual(docbank_snapshot.load(self.fixture.db), before)
+
+    def test_ambiguous_bindings_are_refused(self):
+        record = docbank_snapshot.load(self.fixture.db)
+        first, second = record["documents"]
+        for change in ({"node_id": first["node_id"]}, {"version_id": first["version_id"]}, {"version_id": "nope"}):
+            with self.subTest(change=change), self.assertRaises(RetrieverFailure):
+                docbank_snapshot.check([first, {**second, **change}])
+
+    def test_a_missing_or_altered_snapshot_refuses_search_instead_of_searching_unfenced(self):
+        path = docbank_snapshot.location(self.fixture.db)
+        path.write_bytes(path.read_bytes().replace(b"vault_uid", b"vault_uiD"))
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.retriever()
+        self.assertEqual(raised.exception.code, "no-snapshot")
+
+    def test_a_snapshot_from_another_publication_is_not_served(self):
+        other = self.fixture.retriever().record
+        self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n")
+        self.fixture.build()  # a new index generation without a new snapshot
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.retriever()
+        self.assertEqual(raised.exception.code, "snapshot-refused")
+        self.assertTrue(other)
+
+    def test_hybrid_reports_the_mode_actually_used_and_the_similarity_floor(self):
+        reader = self.fixture.retriever()
+        calls = []
+        original = reader._call
+        reader._call = lambda method, path, **kw: (calls.append(kw.get("body")), original(method, path, **kw))[1]
+        with self.assertRaises(RetrieverFailure):  # this scratch daemon has no embedding binding
+            reader.search("rotation", limit=5, filters={"mode": "hybrid", "min_similarity": 0.4})
+        self.assertEqual((calls[-1]["mode"], calls[-1]["min_similarity"]), ("hybrid", 0.4))
+        found = reader.search("rotation", limit=5, filters={"mode": "lexical"})
+        self.assertEqual((found.details["requested_mode"], found.details["actual_mode"], found.lane),
+                         ("lexical", "lexical", "lexical"))
+
+
+class AbsenceFailsClosed(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n"}, correct=False)
+
+    def test_a_result_that_is_not_lexical_is_refused_as_absence(self):
+        reader = self.fixture.retriever()
+        original = reader._query
+
+        def query(*args, **kw):
+            return {**original(*args, **kw), "actual_mode": "hybrid"}
+        reader._query = query
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.absence("zzqqxx")
+        self.assertEqual(raised.exception.code, "not-lexical")
+        with self.assertRaises(RetrieverFailure):
+            reader.absence("kepler", filters={"mode": "hybrid"})
+
+    def test_incomplete_coverage_never_reports_absence(self):
+        reader = self.fixture.retriever()
+        original = reader._call
+
+        def call(method, path, **kw):
+            response = original(method, path, **kw)
+            if path == "/api/v1/coverage":
+                import json
+                body = json.loads(response.body)
+                body["renditions"]["complete"] = 0
+                response.body = json.dumps(body).encode()
+            return response
+        reader._call = call
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.absence("zzqqxx")
+        self.assertEqual(raised.exception.code, "coverage-incomplete")
+
+
+class WithdrawnEvidence(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def test_a_document_the_manifest_withdraws_is_stale_and_never_served_as_current(self):
+        gone = self.path("orbit.md")
+        self.fixture.config["renditions"] = [r for r in self.fixture.config["renditions"] if r["path"] != gone]
+        self.fixture.save_config()
+        reader = self.fixture.retriever()
+        found = reader.search("rotation", limit=10)
+        self.assertEqual({h.locator.partition("#")[0] for h in found.hits}, {self.path("garden.md")})
+        self.assertEqual(reader.get(gone + "#orbit")["status"], "stale")
+        self.assertEqual(reader.absence("kepler")["classification"], "absent-corpus")  # what is served, not the corpus
+        with self.assertRaises(RetrieverFailure):
+            reader.search("rotation", limit=5, filters={"path": gone})
+
+    def test_a_version_docbank_trashed_is_not_served_and_its_text_is_not_read(self):
+        node = self.fixture.versions["orbit.md"].document_id
+        revision = self.fixture.client.call("GET", f"/api/v1/nodes/{node}").json()["revision"]
+        self.fixture.client.call("POST", f"/api/v1/nodes/{node}/trash", headers={"If-Match": str(revision)},
+                                 expect=(200, 204))
+        reader = self.fixture.retriever()
+        found = reader.search("rotation", limit=10)
+        self.assertEqual({h.locator.partition("#")[0] for h in found.hits}, {self.path("garden.md")})
+        with self.assertRaises(RetrieverFailure):
+            reader.get(self.path("orbit.md") + "#orbit")
+
+
+class PublishCommand(DaemonCase):
+    def test_the_command_publishes_the_snapshot_and_reports_counts_only(self):
+        import io
+        from contextlib import redirect_stdout
+        fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n"}, correct=False)
+        (fixture.root / "config").mkdir(exist_ok=True)
+        (fixture.root / "config/docbank.local.json").write_text(
+            '{"url": "%s", "api_key_file": "docbank.key"}' % self.daemon.url)
+        key = fixture.root / "docbank.key"
+        key.write_text(self.daemon.key)
+        key.chmod(0o600)
+        docbank_snapshot.location(fixture.db).unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = docbank_snapshot.main(["--root", str(fixture.root), "--db", str(fixture.db), "publish"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["floors"], {"include": 1, "exclude": 1})
+        self.assertNotIn("Kepler", out.getvalue())
+
+
+class ReviewedDefects(DaemonCase):
+    """Behavior pinned by the review of the first docbank Retriever commit."""
+
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n\n## Moons\n\nIo rotation.\n"},
+                                     correct=False)
+
+    def test_an_outline_over_the_bound_is_refused_rather_than_returned_in_part(self):
+        reader = self.fixture.retriever()
+        with mock.patch("tools.substrate.docbank_reads.MAX_SECTIONS", 1):
+            with self.assertRaises(RetrieverFailure) as raised:
+                reader.outline(self.path("orbit.md"))
+        self.assertEqual(raised.exception.code, "outline-capacity")
+
+    def test_a_claim_in_a_parent_and_in_its_child_is_ambiguous_not_the_childs(self):
+        fixture = self.instance({"orbit.md": "# Orbit\n\nThe moon rotates slowly.\n\n## Moons\n\nThe moon rotates slowly.\n"},
+                                correct=False)
+        reader = fixture.retriever()
+        found = reader.resolve(self.path("orbit.md") + "#gone", claim="The moon rotates slowly.")
+        self.assertEqual(found["status"], "missing")
+
+    def test_a_claim_only_in_a_child_resolves_to_the_child(self):
+        reader = self.fixture.retriever()
+        found = reader.resolve(self.path("orbit.md") + "#gone", claim="Io rotation.")
+        self.assertEqual((found["status"], found["resolved_anchor"]), ("resolved", "orbit/moons"))
+
+    def test_a_lower_bound_is_reported_when_one_request_could_not_list_every_section(self):
+        reader = self.fixture.retriever()
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 1):
+            found = reader.absence("rotation")
+        self.assertIs(found["sections_matching_any_is_lower_bound"], True)
+        self.assertIs(reader.absence("rotation")["sections_matching_any_is_lower_bound"], False)

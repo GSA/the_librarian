@@ -26,7 +26,7 @@ class DeclaredPorts(unittest.TestCase):
 
     def test_every_port_but_none_missing_has_a_registered_local_backend(self):
         self.assertEqual(registry.BACKENDS, {"backup": {"local", "docbank"}, "document_store": {"local", "docbank"},
-                                             "extractor": {"local", "docbank"}, "retriever": {"local"}})
+                                             "extractor": {"local", "docbank"}, "retriever": {"local", "docbank"}})
 
 
 class ValueTypes(unittest.TestCase):

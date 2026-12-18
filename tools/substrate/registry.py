@@ -3,7 +3,7 @@
 Every factory has the shape ``registry.<port>(name, *, root=...)``."""
 from pathlib import Path
 
-from tools.substrate.errors import BACKEND_CONFIG, BackupFailure, DocumentStoreFailure, ExtractionFailure, SubstrateFailure
+from tools.substrate.errors import BACKEND_CONFIG, BackupFailure, DocumentStoreFailure, ExtractionFailure, RetrieverFailure, SubstrateFailure
 from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
 
 
@@ -30,6 +30,18 @@ def local_extraction(root=None, settings=None):
 def _local_retriever(**context):
     from tools.substrate.local_retriever import LocalRetriever  # lazy: the local backend imports the index
     return LocalRetriever(**context)
+
+
+def _docbank_retriever(*, connection, root, config=None, db=None, state=None, as_of=None, url=None, api_key=None,
+                       api_key_file=None, profile=None, record=None):
+    """The docbank Retriever: section search and exact reads fenced to the snapshot published with the index at
+    ``db`` (``tools.substrate.docbank_snapshot``). Connection settings follow ``_docbank_document_store``; ``profile``
+    (or ``retrieval_profile``, else ``extraction_profile``, in the instance file) names the processing profile."""
+    from tools.substrate.docbank_retriever import DocbankRetriever
+    client, settings = _docbank_client(root, url, api_key, api_key_file, RetrieverFailure)
+    profile = profile if profile is not None else settings.get("retrieval_profile", settings.get("extraction_profile"))
+    return DocbankRetriever(client, connection=connection, root=root, config=config, db=db, state=state,
+                            profile=profile, as_of=as_of, record=record)
 
 
 def _local_document_store(root=None, **options):
@@ -104,7 +116,7 @@ def _docbank_backup(root=None, *, url=None, api_key=None, api_key_file=None, vau
 _BACKUPS = {"local": _local_backup, "docbank": _docbank_backup}
 _DOCUMENT_STORES = {"local": _local_document_store, "docbank": _docbank_document_store}
 _EXTRACTORS = {"local": _local_extractor, "docbank": _docbank_extractor}
-_RETRIEVERS = {"local": _local_retriever}
+_RETRIEVERS = {"local": _local_retriever, "docbank": _docbank_retriever}
 BACKENDS = {"backup": frozenset(_BACKUPS), "document_store": frozenset(_DOCUMENT_STORES),
             "extractor": frozenset(_EXTRACTORS), "retriever": frozenset(_RETRIEVERS)}
 
@@ -149,7 +161,8 @@ def file_intake(root) -> FileIntake:
 
 def retriever(name="local", **context) -> Retriever:
     """A retriever bound to what its backend needs (the local one takes ``connection``, ``root`` and, for
-    ``get``, the selection ``config``)."""
+    ``get``, the selection ``config``; ``docbank`` also takes ``db``, the published index path, and the reader's
+    ``state``, and settings as for ``document_store``)."""
     try:
         factory = _RETRIEVERS[name]
     except KeyError:

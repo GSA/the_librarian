@@ -99,7 +99,7 @@ class LocalRetrieverSpecifics(unittest.TestCase):
 
     def test_an_unknown_backend_name_is_refused(self):
         with self.assertRaises(ValueError):
-            registry.retriever("docbank")
+            registry.retriever("nonexistent")
 
     def test_get_without_a_selection_config_is_a_coded_failure(self):
         with self.assertRaises(RetrieverFailure) as raised:
