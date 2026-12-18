@@ -412,6 +412,30 @@ class DocbankSpecifics(DaemonCase):
         self.assertFalse(report["clean"])
         self.assertEqual([i["problem"] for i in report["items"]], ["missing"])
 
+    def test_a_retry_of_a_pinned_cross_document_successor_ignores_a_later_append_to_the_old_document(self):
+        a1, b1 = self.put("receipt:D1", ONE), self.put("receipt:D2", TWO)
+        self.store.mark_superseded(a1.version_id, b1.version_id)
+        three = b"synthetic doc three\n"
+        a2 = self.put("receipt:D1", three)  # an unrelated append: A1 stays superseded by B1, not by A2
+        before = (self.count(), len(self.store.versions(a1.document_id)), len(self.store.versions(b1.document_id)))
+        self.assertEqual(self.put("receipt:D2", TWO, supersedes=a1.version_id), b1)  # the exact retry converges
+        for extra in ({"origin_key": "receipt:D1", "bytes": three}, {"origin_key": "receipt:D3", "bytes": three},
+                      {"origin_key": "receipt:D3", "bytes": b"synthetic doc five\n"}):  # competing puts are refused
+            raw = extra.pop("bytes")
+            with self.subTest(extra=extra, size=len(raw)), self.assertRaises(DocumentStoreFailure) as raised:
+                self.store.put(raw, expected_sha256=sha(raw), provenance={**extra, "supersedes": a1.version_id})
+            self.assertEqual(raised.exception.code, "supersession-refused")
+        self.assertEqual(before, (self.count(), len(self.store.versions(a1.document_id)),
+                                  len(self.store.versions(b1.document_id))))
+        self.assertEqual(self.store.versions(a1.document_id)[1], a2)
+
+    def test_a_node_trashed_just_before_its_verification_is_missing_not_clean(self):
+        mine = self.put("receipt:D1", ONE)
+        self.hook("POST", "/verify", lambda when: self.trash(mine) if when == "before" else None)
+        report = self.store.audit_integrity()
+        self.assertFalse(report["clean"])
+        self.assertEqual([i["problem"] for i in report["items"]], ["missing"])
+
     def test_the_audit_verifies_the_enumerated_head_when_a_version_is_appended_meanwhile(self):
         first = self.put("receipt:D1", ONE)
         self.daemon_.blob(first.sha256).write_bytes(b"synthetic damaged bytes\n")
@@ -640,6 +664,42 @@ class InstanceCase(DaemonCase):
         self.assertIn(raised.exception.code, ("binding-refused", "supersession-refused"))
         self.assertEqual(self.bank_state(), before)
         self.assertEqual(self.put(second, TWO, supersedes=a.version_id).version_id, b.version_id)  # the exact retry converges
+
+
+    def trash_node(self, version):
+        node = self.store._node(int(version.document_id))
+        self.store.client.call("POST", f"/api/v1/nodes/{node['id']}/trash", headers={"If-Match": str(node["revision"])})
+
+    def test_a_bound_successor_retried_without_supersedes_converges_without_an_orphan_upload(self):
+        first, second = self.submit("sub-1", ONE), self.submit("sub-2", TWO)
+        a = self.put(first, ONE)
+        b = self.put(second, TWO, supersedes=a.version_id)  # b lives in a's node, not in a node of its own origin
+        before, row = self.bank_state(), identity_map.bindings(self.root)
+        self.assertEqual(self.put(second, TWO), b)
+        self.assertEqual((self.bank_state(), identity_map.bindings(self.root)), (before, row))
+
+    def test_an_artifact_whose_bound_handle_is_gone_is_refused_before_any_upload(self):
+        first, second = self.submit("sub-1", ONE), self.submit("sub-2", TWO)
+        a = self.put(first, ONE)
+        b = self.put(second, TWO)
+        self.trash_node(b)  # the bound handle is no longer in the bank (rebind first)
+        before, row = self.bank_state(), identity_map.bindings(self.root)
+        for extra in (dict(), dict(supersedes=a.version_id)):
+            with self.subTest(extra=extra), self.assertRaises(DocumentStoreFailure) as raised:
+                self.put(second, TWO, **extra)
+            self.assertEqual(raised.exception.code, "binding-refused")
+            self.assertEqual((self.bank_state(), identity_map.bindings(self.root)), (before, row))
+
+    def test_a_vanished_bound_node_is_one_mismatch_with_its_catalog_record(self):
+        ids = self.submit("sub-1", ONE)
+        gone = self.put(ids, ONE)
+        kept = self.put(self.submit("sub-2", TWO), TWO)
+        self.trash_node(gone)
+        report = self.store.audit_integrity()
+        self.assertEqual((report["checked"], report["mismatches"], report["clean"]), (2, 1, False))
+        [item] = report["items"]
+        self.assertEqual((item["problem"], item["record"]), ("missing", ids["artifact_id"]))
+        self.assertEqual(self.store.read(kept.version_id), TWO)
 
 
 class IdentityMapTests(InstanceCase):
