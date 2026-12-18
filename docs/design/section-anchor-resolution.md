@@ -46,10 +46,9 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   `TestSectionAnchorGoldenV1`.
 - **Fallback anchors.** `page-<n>` and `line-<n>` for text before the first heading are quotation-placement
   anchors in docbank: they have no section or content hash. `anchors.describe` produces them and the fixture
-  pins them, but the local Markdown index does not build sections for them, so `resolve` of such a locator on a
-  Markdown preamble is `missing` (fail closed). Rendition line records already carry `line-<n>` sections.
-  Indexing preamble spans is the separate Kata a2kx, because it adds sections to search. A quote that only the
-  preamble holds is not a section either, so the claim-quote fallback never resolves to the document node.
+  pins them. The local Markdown index builds a section for each one, so they resolve like any other anchor
+  ([Markdown preamble indexing](markdown-preamble-index.md), Kata a2kx). Rendition line records already carry
+  `line-<n>` sections.
 - **Resolve port call.** `Retriever.resolve(locator, expected_content_sha256=None, claim=None)` returns a
   body-free result: `status` (`resolved`, `stale`, `missing`, `superseded`), `tier`, `resolved_locator`,
   `resolved_anchor`, and `content_sha256` (or `current_content_sha256` when stale), hashed as the grammar hashes a section (a docbank

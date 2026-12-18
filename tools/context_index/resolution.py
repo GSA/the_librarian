@@ -9,8 +9,8 @@ anchor into a section, so ``get``, ``get_many``, ``10ee`` source-hash pins and c
 - ``resolved``: one section. ``tier`` says how: ``anchor`` (the section's own anchor), ``alias`` (an
   unambiguous alias of it: a leaf slug or an explicit ``<a id>`` anchor), or
   ``claim-quote`` (the anchor is gone but the caller's quoted claim is in the own text of exactly one heading
-  or entry section of the same document; text before the first heading belongs to no section, so a quote that
-  only it holds stays ``missing``).
+  or entry section of the same document, or of exactly one preamble line or page; a quote across several
+  preamble lines belongs to no one section and stays ``missing``).
 - ``stale``: the section is found (``tier`` says how) but its text no longer hashes as ``expected_content_sha256``;
   the result names ``current_content_sha256`` and never carries text.
 - ``missing``: no section matches, or the quote is in several sections or none. Nothing is guessed: a specific
@@ -89,8 +89,8 @@ def by_quote(connection, path, claim):
     """The one section of ``path`` that holds the whitespace-collapsed ``claim`` in its own text, else None.
 
     A section's own text leaves out its subsections, so a quote in a child is the child's and never also its
-    parent's. A claim in several sections, in none, or only in text before the first heading is never guessed
-    (the document node is not a candidate). A rendition keeps one record per physical line and heading spans
+    parent's. A claim in several sections, in none, or across several preamble lines is never guessed (the
+    document node is not a candidate). A rendition keeps one record per physical line and heading spans
     that group them: a claim inside one record is that record's; a claim across lines is the one span's."""
     rows = connection.execute("SELECT id,parent_id,locator,kind,line_start,line_end,text FROM sections "
                               "WHERE path=? ORDER BY id", (path,)).fetchall()

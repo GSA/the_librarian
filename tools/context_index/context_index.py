@@ -268,11 +268,46 @@ def visible_lines(lines):
     return result
 
 
+def preamble_nodes(text, lines, skipped, end, taken):
+    """One ``preamble`` section per citable span of the text a document has before its first heading (Kata a2kx).
+
+    The grammar (``anchors.fallback_anchors``) cites each non-blank line ``page-<n>`` (a paged rendition whose
+    envelope names the page) or ``line-<n>``; every line of a page is one ``page-<n>`` section and every other
+    line its own ``line-<n>`` section. Only the document's own lead-in ``lines[skipped:end]`` is covered: text an
+    anchored entry holds stays that entry's. An anchor another section already has (a heading titled ``Line 3``)
+    is not offered: the existing name keeps its meaning and that span is left to the document node's search text.
+    ``line-<n>`` counts ``\\n`` lines of the body after the envelope, as the grammar does, whatever else
+    ``splitlines`` separates."""
+    if not any(line.strip() for line in lines[skipped:end]):
+        return []
+    named = {item["line"]: item["anchor_id"] for item in anchors_grammar.fallback_anchors(text)}
+    spans, number = {}, 1
+    for position in range(skipped, end):
+        anchor = named.get(number)
+        if anchor and lines[position].strip():
+            first, last = spans.get(anchor, (position, position))
+            spans[anchor] = (min(first, position), max(last, position))
+        number += lines[position].count("\n")
+    nodes = []
+    for anchor, (first, last) in sorted(spans.items(), key=lambda item: item[1]):
+        if anchor in taken:
+            continue
+        body = "".join(lines[first:last + 1])
+        # No parent: a preamble span is cited for itself; as a child it would pull the whole lead-in back in as
+        # ancestor context and list itself in ``outline``, which lists headings.
+        nodes.append({"anchor": anchor, "aliases": [], "title": anchor.replace("-", " ").capitalize(),
+                      "start": first, "end": last + 1, "level": 1, "parent": None, "kind": "preamble",
+                      "lead_end": last + 1, "text": body, "lead_text": body, "table_header": None})
+    return nodes
+
+
 def parse_document(path, text):
     """Sections of one Markdown document. A heading's anchor and leaf alias follow the shared grammar
     (``tools.context_index.anchors``, docbank-section-anchor/v1). The flat numbered slugs earlier indexes gave
     headings (``notes-1`` for the second ``Notes`` of a document) are retired: a name is a current anchor, a
-    current leaf alias or an explicit ``<a id>`` anchor, or it is not indexed."""
+    current leaf alias or an explicit ``<a id>`` anchor, or it is not indexed. Text before the first heading is
+    indexed as ``preamble`` sections cited ``page-<n>`` or ``line-<n>`` (``preamble_nodes``); the document node
+    keeps the whole lead-in, so a query spanning several lines still finds the document."""
     lines = text.splitlines(keepends=True)
     visible = visible_lines(lines)
     envelope = anchors_grammar.envelope_length(text.encode("utf-8"))
@@ -387,6 +422,9 @@ def parse_document(path, text):
                 top -= 1
             if top + 1 < node["start"] and re.match(r"^\s*\|[\s:|\-]+\|\s*$", visible[top + 1]):
                 node["table_header"] = (top, top + 2, "".join(lines[top:top + 2]))
+    for node in preamble_nodes(text, lines, skipped, nodes[0]["lead_end"], aliases):
+        aliases[node["anchor"]] = len(nodes)
+        nodes.append(node)
     return nodes, aliases, introduction, lines
 
 
@@ -607,7 +645,8 @@ def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
                 ids[index] = cursor.lastrowid
                 # Index lead-ins, not overlapping whole descendant trees.
                 connection.execute("INSERT INTO search_fts(rowid,title,text) VALUES (?,?,?)",
-                                   (cursor.lastrowid, node["title"], node["lead_text"]))
+                                   (cursor.lastrowid, "" if node["kind"] == "preamble" else node["title"],
+                                    node["lead_text"]))  # a preamble's title is its anchor, not its content
             connection.executemany("INSERT INTO aliases VALUES (?,?)", (
                 (path + ("#" + anchor if anchor else ""), ids[index])
                 for anchor, index in aliases.items()
@@ -848,6 +887,11 @@ def classify_absence(connection, query, path, versions=None, low_confidence="inc
 
 
 LOW_CONFIDENCE = ("include", "last", "exclude")
+# A document node and its preamble sections hold the same lead-in. A query that matches a preamble section is
+# answered by that section's precise locator, and the document node answers only a query no single preamble
+# section holds (terms spread over several lines), so one passage is never returned twice (Kata a2kx).
+PREAMBLE_PRECEDENCE = (" AND NOT (s.kind='document' AND EXISTS (SELECT 1 FROM search_fts JOIN sections q "
+                       "ON q.id=search_fts.rowid WHERE search_fts MATCH ? AND q.path=s.path AND q.kind='preamble'))")
 
 
 def _without_overlaps(fetch, limit):
@@ -913,12 +957,12 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
         fail("--low-confidence must be one of " + ", ".join(LOW_CONFIDENCE))
     connection.create_function("receipt_number", 1, receipt_number, deterministic=True)
     versions = validate_scope(connection, path, versions, low_confidence)
-    parameters = [literal_query(query)]
+    parameters = [literal_query(query)] * 2  # the match, and the preamble precedence's own match
     restriction, extra = scope_clause(path, versions, connection)
     parameters.extend(extra)
     matching = ("FROM search_fts JOIN sections s ON s.id=search_fts.rowid "
                 "JOIN documents d ON d.path=s.path JOIN document_confidence c ON c.path=s.path "
-                "WHERE search_fts MATCH ?" + restriction)
+                "WHERE search_fts MATCH ?" + PREAMBLE_PRECEDENCE + restriction)
     # Sections carrying an open claim correction are low confidence at read time, like low documents.
     from tools.context_index import corrections
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))

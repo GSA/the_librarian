@@ -559,8 +559,9 @@ def _add_context(connection, config, targets, docs, add_piece, root, select=None
 
 def _add_inherited(connection, row, docs, add_piece):
     """Add the document introduction, ancestor lead-ins and table headers; return row and ancestors."""
-    for start, end, text in json.loads(docs[row["path"]]["introduction"]):
-        add_piece(row, start + 1, end, text, "document-introduction", row["path"])
+    if row["kind"] != "preamble":  # a preamble span is cited for itself, not with the rest of the introduction
+        for start, end, text in json.loads(docs[row["path"]]["introduction"]):
+            add_piece(row, start + 1, end, text, "document-introduction", row["path"])
     inherited = [row]
     parent_id = row["parent_id"]
     while parent_id is not None:
