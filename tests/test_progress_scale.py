@@ -343,6 +343,15 @@ class CachedResultTests(Case):
         self.assertFalse(progress.snapshot(self.root)["ledger"]["available"])
         self.assertFalse(progress.snapshot(self.root)["ledger"]["available"])
 
+    def test_a_warm_cache_answers_the_limit_and_runs_asked_for(self):
+        seed(self.root, 20)
+        progress.snapshot(self.root, limit=5, runs={"a": "bulk-0000"})
+        wider = progress.snapshot(self.root, limit=8, runs={"a": "bulk-0000"})
+        self.assertEqual(len(wider["recent"]), 8)
+        other = progress.snapshot(self.root, limit=8, runs={"a": "bulk-0001"})
+        expected = reference(self.root, {"a": "bulk-0001"})["runs"]["a"]
+        self.assertEqual({k: v for k, v in other["runs"]["a"].items() if k != "prefix"}, expected)
+
     def test_progress_writes_nothing(self):
         seed(self.root, 30)
         catalog.initialize(self.root)
@@ -533,6 +542,15 @@ class SingleFlightTests(unittest.TestCase):
             thread.join(5)
         self.assertEqual(calls, [1])
         self.assertEqual(results, [1] * 5)
+
+    def test_a_result_older_than_the_reuse_window_is_replaced_by_a_fresh_one(self):
+        now, shown = [0.0], ["first"]
+        latest = progress_serve.Latest(lambda: shown[0], reuse=1.0, clock=lambda: now[0])
+        self.assertEqual(latest.get(), "first")
+        shown[0], now[0] = "second", 0.5
+        self.assertEqual(latest.get(), "first")
+        now[0] = 2.0
+        self.assertEqual(latest.get(), "second")
 
     def test_a_failed_render_is_not_shared_and_does_not_wedge_later_requests(self):
         outcomes = [RuntimeError("boom"), "ok"]

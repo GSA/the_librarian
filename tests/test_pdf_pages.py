@@ -63,11 +63,18 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual([line["line"] for line in payload["lines"]], list(range(1, len(payload["lines"]) + 1)))
         self.assertEqual([(entry["page"], entry["outcome"]) for entry in payload["pages"]],
                          [(1, "text-layer"), (2, "ocr"), (3, "failed"), (4, "ocr")])
+        by_page = {}
+        for line in payload["lines"]:
+            by_page.setdefault(line["page"], []).append(line["text"])
+        self.assertIn(TEXT.splitlines()[0], by_page[1])
+        self.assertIn("Scanned words of page 2", by_page[2])
+        self.assertTrue(by_page[3] and "Scanned words" not in " ".join(by_page[3]))  # a marker, not page text
         self.assertEqual((payload["pages"][2]["code"], payload["pages"][3]["textless"]), ("extract-timeout", True))
 
     def test_pages_beyond_the_page_budget_are_recorded_not_silently_dropped(self):
         payload = pdf_pages.assemble(inventory([text_page(1), text_page(2)], count=9), {})
         self.assertEqual(payload["unread_pages"], {"first": 3, "last": 9, "code": "extract-page-budget"})
+        self.assertEqual(payload["lines"][-1]["page"], 3)  # a marker stands where the unread pages begin
 
     def test_pages_beyond_the_record_cap_fail_behind_one_placeholder_within_the_cap(self):
         payload = pdf_pages.assemble(inventory([text_page(1), scan_page(2), text_page(3)], count=5),
