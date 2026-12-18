@@ -14,9 +14,11 @@ publication and evals keep using it. A reader does not: ``assess`` splits what c
 
 The strict check runs first; only when it reports something does ``assess`` classify the difference.
 """
+from contextlib import closing
 import json
 import os
 
+from tools import policy
 from tools.context_index import context_index as index, proof_cache
 
 LISTED = 20
@@ -31,12 +33,65 @@ class State:
         self.reasons, self.pending = list(reasons), list(pending)
         self.stale, self.published_at, self.config = dict(stale or {}), published_at, config
 
+    def listed(self):
+        """Up to ``LISTED`` stale documents as ``[{path, reason}]``, sorted by path."""
+        return [{"path": path, "reason": reason} for path, reason in sorted(self.stale.items())[:LISTED]]
+
     def stamp(self, result):
-        """``result`` (a dict) with the pending and published-at fields every reader response carries."""
+        """``result`` (a dict) with the pending, published-at and (when any document is stale) ``stale_paths``
+        fields every reader response carries."""
         if isinstance(result, dict):
             result.update(index_published_at=self.published_at, pending_documents=len(self.pending),
                           pending_paths=self.pending[:LISTED])
+            if self.stale:
+                result["stale_paths"] = self.listed()
         return result
+
+
+def resolve(root, manifest=None, db=None):
+    """``(manifest path, live config, manifest hash, index path)`` a reader opens the published index with."""
+    manifest = policy.selection_path(root, manifest)
+    config, manifest_hash = index.load_manifest(manifest, root)
+    return manifest, config, manifest_hash, index.validate_db_path(
+        root, db or root / policy.validate_instance_roots(root)["context_index_db"])
+
+
+class Reader:
+    """One published-snapshot read: ``begin`` assesses the snapshot, ``recheck`` refuses a result assembled
+    across a change, ``stamp`` adds the response fields. A reader that keeps the index open for its queries
+    passes ``connection``: both checks use it, so the result is one file's snapshot. One that does not
+    (``Selection``) opens the index afresh for each check, so a publication swapped in meanwhile is a change."""
+
+    def __init__(self, root, manifest, db, config, manifest_hash, *, connection=None):
+        self.root, self.manifest, self.db = root, manifest, db
+        self.live, self.manifest_hash, self.connection, self.state = config, manifest_hash, connection, None
+
+    def assess(self):
+        """The ``State`` now, refused or not."""
+        if self.connection is not None:
+            return assess(self.connection, self.root, self.manifest, self.db, self.live, self.manifest_hash)
+        with closing(index.readonly(self.db)) as fresh:
+            return assess(fresh, self.root, self.manifest, self.db, self.live, self.manifest_hash)
+
+    def begin(self, prefix="Index is stale; run build. ", before_refusal=None):
+        """Assess and keep the state; a whole-index reason refuses (``before_refusal(state)`` runs first)."""
+        self.state = self.assess()
+        if self.state.reasons:
+            if before_refusal is not None:
+                before_refusal(self.state)
+            index.fail(prefix + "; ".join(self.state.reasons))
+        return self.state
+
+    def recheck(self):
+        """Refuse the result when a whole-index input, or the published, pending or stale sets, changed since ``begin``."""
+        after = self.assess()
+        if after.reasons or (after.stale, after.pending, after.published_at) != (
+                self.state.stale, self.state.pending, self.state.published_at):
+            index.fail("Index became stale during read; run build. " + (
+                "; ".join(after.reasons) or "The published snapshot changed"))
+
+    def stamp(self, result):
+        return self.state.stamp(result)
 
 
 def published_at(connection):
@@ -55,7 +110,7 @@ def assess(connection, root, manifest, db, config, manifest_hash, *, reuse=True)
     if recorded is not None and recorded != manifest_hash:
         # The manifest moved since publication: classify directly, never pinning the live selection
         # (pending entries have no pins to read), and read the stores once under the remembered pass.
-        return install(connection, _classify(connection, root, manifest, db, config, manifest_hash, reuse))
+        return install(connection, _classify(connection, root, manifest, db, config, manifest_hash))
     try:
         reasons = index.freshness(connection, root, manifest, db, config, manifest_hash, reuse=reuse)
     except index.IndexError_ as error:
@@ -67,7 +122,7 @@ def assess(connection, root, manifest, db, config, manifest_hash, *, reuse=True)
         # Fresh by the strict check: the live manifest is the published one, so nothing is pending or
         # replaced and no store is read here (a proof-cache hit stays a hit).
         return install(connection, State(published_at=published_at(connection), config=config))
-    return install(connection, _classify(connection, root, manifest, db, config, manifest_hash, reuse))
+    return install(connection, _classify(connection, root, manifest, db, config, manifest_hash))
 
 
 def _whole(connection, root, config, manifest_hash):
@@ -81,7 +136,7 @@ def _whole(connection, root, config, manifest_hash):
             if key not in WHOLE_IGNORED and actual.get(key) != expected[key]]
 
 
-def _classify(connection, root, manifest, db, config, manifest_hash, reuse):
+def _classify(connection, root, manifest, db, config, manifest_hash):
     whole = _whole(connection, root, config, manifest_hash)
     if whole:
         return State(whole)
@@ -179,10 +234,3 @@ def install(connection, state):
     connection.executemany("INSERT INTO temp.stale_documents VALUES (?,?)", sorted(state.stale.items()))
     return state
 
-
-def stamp_stale(result, state):
-    """The ``stale_paths`` of a search-like ``result``: documents left out because they changed."""
-    if isinstance(result, dict) and state.stale:
-        result["stale_paths"] = [{"path": path, "reason": reason}
-                                 for path, reason in sorted(state.stale.items())[:LISTED]]
-    return result

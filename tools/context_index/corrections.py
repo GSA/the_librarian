@@ -13,13 +13,11 @@ correction therefore stays visible until it is confirmed or retracted; only a do
 index (``document-missing``) shows it in status alone.
 """
 
+from contextlib import closing
 import json
 
-from tools import policy
 from tools.context_index import confidence, resolution
-from tools.context_index.context_index import (
-    fail, get_section, load_manifest, open_index, overlay_store, read_overlay, validate_db_path,
-)
+from tools.context_index.context_index import fail, get_section, overlay_store, read_overlay, readonly
 
 LABEL = "Claim-correction"
 
@@ -31,14 +29,11 @@ def _store():
 def target(root, locator, claim):
     """The stored target of a new correction; the claim must be in the fresh index's text now."""
     store = _store()
-    manifest = policy.selection_path(root)
-    config, manifest_hash = load_manifest(manifest, root)
-    db = validate_db_path(root, root / policy.validate_instance_roots(root)["context_index_db"])
     from tools.context_index import snapshot
-    with open_index(root, manifest, db, config, manifest_hash, reuse=True) as (connection, _):
-        state = snapshot.assess(connection, root, manifest, db, config, manifest_hash)
-        if state.reasons:
-            fail("Index is stale; run build before recording a correction. " + "; ".join(state.reasons))
+    manifest, config, manifest_hash, db = snapshot.resolve(root)
+    with closing(readonly(db)) as connection:
+        reader = snapshot.Reader(root, manifest, db, config, manifest_hash, connection=connection)
+        state = reader.begin("Index is stale; run build before recording a correction. ")
         section = get_section(connection, locator, root)
         if section["path"] in state.stale:
             fail(f"Document changed since publication (stale): {section['path']}; run build before recording a correction")

@@ -18,10 +18,9 @@ least half of all the terms either has (Jaccard 0.5). Ranking is by that score, 
 from contextlib import closing
 import re
 
-from tools import policy
-from tools.context_index import corrections, flags as integrity_flags
+from tools.context_index import corrections, flags as integrity_flags, snapshot as snapshots
 from tools.context_index.context_index import (
-    envelope, fail, get_section, load_manifest, readonly, stale_documents, validate_db_path,
+    envelope, fail, get_section, readonly, stale_documents,
 )
 
 MAX_LIMIT = 10
@@ -61,41 +60,20 @@ def score(asked, card_question):
     return shared / union if shared >= MIN_SHARED and shared / union >= THRESHOLD else 0.0
 
 
-class _Read:
+class _Read(snapshots.Reader):
     """A read-only connection to the published index and the snapshot ``state`` it was assessed as.
 
     ``recheck`` refuses the result when the snapshot (published time, pending, stale) or a whole-index
     input changed while it was assembled; ``stamp`` adds the pending and published-at fields."""
 
     def __init__(self, root, manifest=None, db=None):
-        from tools.context_index import snapshot
-        self.snapshots = snapshot
-        self.root = root
-        self.manifest = policy.selection_path(root, manifest)
-        self.config, self.manifest_hash = load_manifest(self.manifest, root)
-        self.db = validate_db_path(root, db or root / policy.validate_instance_roots(root)["context_index_db"])
-        self.connection = readonly(self.db)
+        manifest, config, manifest_hash, db = snapshots.resolve(root, manifest, db)
+        super().__init__(root, manifest, db, config, manifest_hash, connection=readonly(db))
         try:
-            self.state = self._assess("Index is stale; run build before using answer cards. ")
+            self.begin("Index is stale; run build before using answer cards. ")
         except Exception:
             self.connection.close()
             raise
-
-    def _assess(self, prefix):
-        state = self.snapshots.assess(self.connection, self.root, self.manifest, self.db, self.config,
-                                      self.manifest_hash)
-        if state.reasons:
-            fail(prefix + "; ".join(state.reasons))
-        return state
-
-    def recheck(self):
-        after = self._assess("Index became stale during read; run build. ")
-        if (after.stale, after.pending, after.published_at) != (
-                self.state.stale, self.state.pending, self.state.published_at):
-            fail("Index became stale during read; run build. The published snapshot changed")
-
-    def stamp(self, result):
-        return self.snapshots.stamp_stale(self.state.stamp(result), self.state)
 
     def close(self):
         self.connection.close()
