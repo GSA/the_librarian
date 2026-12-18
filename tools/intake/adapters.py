@@ -154,8 +154,8 @@ def pinned_metadata(intent, checksum):
 
 def extractor_for(format_name):
     """The extraction lifecycle module for ``format_name``: PDF pages, images, the office/RTF
-    document converter or ``extract`` (the ``local`` Extractor backend's ``lifecycle``)."""
-    return registry.extractor("local").lifecycle(format_name)
+    document converter or ``extract`` (``registry.local_extraction().lifecycle``)."""
+    return registry.local_extraction().lifecycle(format_name)
 
 
 def extract_intent(operation, root, prepared):

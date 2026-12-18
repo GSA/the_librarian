@@ -78,6 +78,10 @@ class Extractor(Protocol):
     is None when ``format`` can run in this runtime, else the short code that says why not. ``text``, ``pages``
     and ``metadata`` read what a rendition holds (``pages`` is empty for a format without pages). Failures
     raise ``tools.substrate.errors.ExtractionFailure``.
+
+    The catalog lifecycle (``payload``, ``lifecycle``, ``reader_version``) is not part of the port: it is the local
+    adapter's (``registry.local_extraction``), because intake's ledger publishes renditions from local extraction
+    modules and a document bank does not publish into the catalog.
     """
 
     name: str

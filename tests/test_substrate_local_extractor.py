@@ -137,7 +137,7 @@ class LocalExtractorSpecifics(unittest.TestCase):
 
     def test_an_unknown_backend_name_is_refused(self):
         with self.assertRaises(ValueError):
-            registry.extractor("docbank")
+            registry.extractor("not-a-backend")
 
     def test_detection_follows_content_then_suffix(self):
         found = lambda raw, name: (lambda d: (d.format, d.refusal))(self.backend.detect(raw, name=name))

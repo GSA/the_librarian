@@ -239,10 +239,11 @@
 - **Callers go through the port.** `cohort_ingest._format` (classification) calls `detect`; the parse-ahead
   job `cohort_ingest.preparse` calls `payload` (the payload alone, so a parse is not hashed twice) and the engine
   hash it remembers comes from `engine`; `docsync.suffix_of` calls `reader_version`; `adapters.extractor_for`
-  calls `lifecycle`. `payload`, `reader_version` and `lifecycle` are local-backend methods, not port methods: the
+  calls `lifecycle`. `payload`, `reader_version` and `lifecycle` are methods of the local adapter
+  (`registry.local_extraction()`), not port methods: the
   catalog lifecycle (`bundle`, `prepare`, `register_batch` in each module) still publishes renditions and
   registers them, and is not part of the port. Rendition files, run IDs, request names, ledger stages and
-  dispositions are unchanged.
+  dispositions are unchanged. The `docbank` backend is in [its own doc](../docbank-extractor.md).
 - **Contract tests.** `tests/substrate_contract.py` has `ExtractorContract` and `Fixture`: a backend names one
   synthetic fixture per claimed format and the contract checks detection, the rendition's version binding, engine
   and reasons, text, pages and metadata (and their absence where not claimed), `retain` (altered bytes fail with

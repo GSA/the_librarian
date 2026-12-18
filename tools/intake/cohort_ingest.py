@@ -1006,7 +1006,7 @@ def _pool(parse_workers, batch_size):
 
 def preparse(format_name, raw, settings):
     """``(SHA-256, payload)`` of a source read as ``format_name``; runs in a parse worker."""
-    payload = registry.extractor("local", settings=settings).payload(format_name, raw)
+    payload = registry.local_extraction(settings=settings).payload(format_name, raw)
     return hashlib.sha256(raw).hexdigest(), payload
 
 
