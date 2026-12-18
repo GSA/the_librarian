@@ -92,12 +92,21 @@ class QuoteFallbackStaysInsideSections(Indexed):
     def resolve(self, connection, claim, anchor="gone"):
         return resolution.resolve(connection, "documents/d.md#" + anchor, claim=claim, root=self.root)
 
-    def test_text_before_the_first_heading_belongs_to_no_section(self):
+    def test_text_before_the_first_heading_is_found_only_as_its_own_preamble_line(self):
+        """Carbon 2 stands: the document node never answers a missing anchor. Since Kata a2kx the preamble's
+        lines are sections, so a quote held by exactly one of them names that line and nothing wider."""
         connection = self.indexed("Preamble holds the claim text.\n\n# Other\n\nNothing.\n")
-        self.assertEqual(self.resolve(connection, "Preamble holds the claim text")["status"], "missing")
-        headingless = self.indexed("Only a preamble holds the claim text.\n", "e.md")
-        found = resolution.resolve(headingless, "documents/e.md#gone", claim="Only a preamble holds the claim", root=self.root)
-        self.assertEqual((found["status"], found["resolved_locator"]), ("missing", None))
+        found = self.resolve(connection, "Preamble holds the claim text")
+        self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
+                         ("resolved", "claim-quote", "documents/d.md#line-1"))
+        self.assertEqual(self.resolve(connection, "Preamble holds the claim text. Nothing")["status"], "missing")
+        headingless = self.indexed("Only a preamble holds the claim text.\nSecond line holds other words.\n", "e.md")
+        found = resolution.resolve(headingless, "documents/e.md#gone", claim="Only a preamble holds the claim",
+                                   root=self.root)
+        self.assertEqual(found["resolved_locator"], "documents/e.md#line-1")
+        across = resolution.resolve(headingless, "documents/e.md#gone", claim="claim text. Second line",
+                                    root=self.root)  # a claim across two lines names no one line, not the document
+        self.assertEqual((across["status"], across["resolved_locator"]), ("missing", None))
 
     def test_own_text_after_an_anchored_table_row_is_found(self):
         text = ('# Top\n\n## Renamed\n\nIntro.\n\n| a | b |\n| - | - |\n| <a id="row-one"></a> x | y |\n\n'

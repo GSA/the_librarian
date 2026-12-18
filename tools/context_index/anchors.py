@@ -295,12 +295,9 @@ def _page_at(pages, offset):
     return entries[found][1]
 
 
-def describe(text):
-    """Every section of a Markdown rendition under the grammar, as the shared fixture states it:
-    ``{"sections": [...], "fallback_anchors": [...]}``. Section 0 is the document; the others are its headings
-    in order, each with ``level``, ``title``, ``anchor_id``, ``heading_slug`` (the leaf alias, when there is
-    one), ``heading_path``, ``content_sha256`` and 1-based inclusive ``line_start`` / ``line_end`` after the
-    envelope. ``fallback_anchors`` cites each non-blank line before the first heading."""
+def _layout(text):
+    """``(data, front, body, pieces, offsets, headings)``: the bytes, the envelope length, the body after it,
+    its newline-separated lines with their byte offsets, and the top-level headings."""
     data = text.encode("utf-8")
     front = envelope_length(data)
     body = data[front:]
@@ -310,6 +307,35 @@ def describe(text):
         offsets.append(position)
         position += len(piece) + 1
     headings = scan_lines([piece.decode("utf-8", "replace") for piece in pieces])
+    return data, front, body, pieces, offsets, headings
+
+
+def _fallbacks(data, front, body, pieces, offsets, headings):
+    root_end = offsets[headings[0]["first"]] if headings else len(body)
+    pages = _pages(data[:front].decode("utf-8", "replace")) if front else ("", False, [])
+    fallbacks = []
+    for number, piece in enumerate(pieces, 1):
+        if offsets[number - 1] >= root_end:
+            break
+        if piece.strip():
+            page = _page_at(pages, offsets[number - 1])
+            fallbacks.append({"line": number, "anchor_id": f"page-{page}" if page > 0 else f"line-{number}"})
+    return fallbacks
+
+
+def fallback_anchors(text):
+    """The citations of the text before the first heading, as the shared fixture states them: one
+    ``{"line", "anchor_id"}`` per non-blank line (1-based, after the envelope), ``page-<n>`` or ``line-<n>``."""
+    return _fallbacks(*_layout(text))
+
+
+def describe(text):
+    """Every section of a Markdown rendition under the grammar, as the shared fixture states it:
+    ``{"sections": [...], "fallback_anchors": [...]}``. Section 0 is the document; the others are its headings
+    in order, each with ``level``, ``title``, ``anchor_id``, ``heading_slug`` (the leaf alias, when there is
+    one), ``heading_path``, ``content_sha256`` and 1-based inclusive ``line_start`` / ``line_end`` after the
+    envelope. ``fallback_anchors`` cites each non-blank line before the first heading."""
+    data, front, body, pieces, offsets, headings = layout = _layout(text)
     assigned = assign([(item["level"], item["plain"]) for item in headings])
 
     def span(start, end):
@@ -331,13 +357,4 @@ def describe(text):
         if assigned[index]["alias"]:
             section["heading_slug"] = assigned[index]["alias"]
         sections.append(section)
-    root_end = offsets[headings[0]["first"]] if headings else len(body)
-    pages = _pages(data[:front].decode("utf-8", "replace")) if front else ("", False, [])
-    fallbacks = []
-    for number, piece in enumerate(pieces, 1):
-        if offsets[number - 1] >= root_end:
-            break
-        if piece.strip():
-            page = _page_at(pages, offsets[number - 1])
-            fallbacks.append({"line": number, "anchor_id": f"page-{page}" if page > 0 else f"line-{number}"})
-    return {"sections": sections, "fallback_anchors": fallbacks}
+    return {"sections": sections, "fallback_anchors": _fallbacks(*layout)}

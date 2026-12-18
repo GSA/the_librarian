@@ -559,9 +559,15 @@ def _add_context(connection, config, targets, docs, add_piece, root, select=None
 
 def _add_inherited(connection, row, docs, add_piece):
     """Add the document introduction, ancestor lead-ins and table headers; return row and ancestors."""
-    for start, end, text in json.loads(docs[row["path"]]["introduction"]):
-        add_piece(row, start + 1, end, text, "document-introduction", row["path"])
     inherited = [row]
+    if row["kind"] == "preamble":
+        # A preamble span is cited for itself, not with the rest of the introduction, but it belongs to its
+        # document: the context rules attached to the document locator apply to it as to any heading.
+        inherited.append(connection.execute("SELECT * FROM sections WHERE path=? AND kind='document'",
+                                            (row["path"],)).fetchone())
+    else:
+        for start, end, text in json.loads(docs[row["path"]]["introduction"]):
+            add_piece(row, start + 1, end, text, "document-introduction", row["path"])
     parent_id = row["parent_id"]
     while parent_id is not None:
         parent = connection.execute("SELECT * FROM sections WHERE id=?", (parent_id,)).fetchone()

@@ -176,9 +176,9 @@ class Corrections(WorkspaceCase):
         piece = self.get("documents/policy.md#exceptions")["pieces"][0]
         self.assertEqual(piece["corrections"][0]["drift"], "locator-and-claim-missing")
 
-    def test_a_quote_only_in_the_preamble_is_not_a_section_and_the_citation_stays_missing(self):
-        """Roborev 1749: the document node must not answer a specific missing anchor. Preamble citations stay
-        unresolved until they are indexed (Kata a2kx)."""
+    def test_a_quote_in_the_preamble_relocates_to_its_line_never_to_the_document(self):
+        """Roborev 1749: the document node must not answer a specific missing anchor. Since Kata a2kx a preamble
+        line is a section, so the correction follows its quote to that line and stays active."""
         from tools.context_index import resolution
         self.record("req-1")
         locator = "documents/policy.md#retention-policy"
@@ -191,10 +191,15 @@ class Corrections(WorkspaceCase):
                     found = resolution.resolve(connection, locator, claim=CLAIM, root=self.root)
                     placement = reading.place(connection, corrections.read(self.root))[0]
                 self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
-                                 ("missing", None, None))
-                self.assertIsNone(placement["section"])
-                self.assertNotIn("relocated_to", placement["entry"])
-                self.assertEqual(placement["drift"], "locator-missing")
+                                 ("resolved", "claim-quote", "documents/policy.md#line-1"))
+                self.assertEqual(placement["entry"]["relocated_to"], "documents/policy.md#line-1")
+        # Split over two lines the claim is in no one section: the correction reports it, the document is not guessed.
+        self.write("Backups are kept for\n30 days before deletion.\n")
+        self.build()
+        with closing(index.readonly(self.db)) as connection:
+            placement = reading.place(connection, corrections.read(self.root))[0]
+        self.assertIsNone(placement["section"])
+        self.assertEqual(placement["drift"], "locator-missing")
 
     def test_a_correction_whose_numbered_heading_disappears_follows_its_quote(self):
         """Owner scope 2026-12-17: quote-based relocation is kept. The second ``Notes`` becomes ``Other``, so
