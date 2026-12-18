@@ -15,13 +15,59 @@ import time
 SKIP = "no docbank binary: set DOCBANK_BIN or put docbank on PATH"
 
 
+# The built-in ``local-text`` profile needs an embedding server download, so extraction tests configure the same
+# readers as a plain rendition profile. ``DESCRIPTOR`` is the identity of ``document/localtext`` without the Office
+# reader (docbank prints it as ``localtext.Descriptor(localtext.Profile{})``); a build whose readers differ refuses
+# to start, and ``Daemon`` says so.
+DESCRIPTOR = "efc727d4c386b4b538b15de6fdf9928fc45b887ab282a16da964a65e87908f54"
+RENDITION_PROFILE = "librarian-local-text"
+RENDITION_CONFIG = f"""
+[credential_bindings.local-text]
+environment_variable = "LIBRARIAN_UNUSED_LOCAL_TEXT"
+
+[rendition_profiles.{RENDITION_PROFILE}]
+adapter_contract = "docbank-local-text-rendition/v1"
+descriptor_id = "localtext.in-process-v1"
+descriptor_fingerprint = "{DESCRIPTOR}"
+credential_binding = "credential:local-text"
+authorization_fingerprint = "{"1" * 64}"
+deployment_fingerprint = "{"2" * 64}"
+disclosure_fingerprint = "{"3" * 64}"
+upload_options_fingerprint = "{"4" * 64}"
+trust_boundary = "local_process"
+requested_artifacts = ["structured_evidence"]
+max_document_bytes = 67108864
+max_response_bytes = 67108864
+max_units = 1000
+
+[retrieval_profiles.{RENDITION_PROFILE}]
+lexical_limit = 20
+vector_limit = 20
+
+[processing_profiles.{RENDITION_PROFILE}]
+rendition = "{RENDITION_PROFILE}"
+retrieval = "{RENDITION_PROFILE}"
+attachment_policy_fingerprint = "{"5" * 64}"
+completeness_fingerprint = "{"6" * 64}"
+consent_fingerprint = "{"7" * 64}"
+lexical_segmenter_fingerprint = "{"8" * 64}"
+normalizer_fingerprint = "{"9" * 64}"
+sanitizer_fingerprint = "{"a" * 64}"
+max_document_chars = 1000000
+max_segment_runes = 4096
+max_unit_runes = 1000000
+retain_sanitized_markdown = true
+trust_boundary = "vault"
+"""
+
+
 def binary():
     found = os.environ.get("DOCBANK_BIN") or shutil.which("docbank")
     return found if found and os.access(found, os.X_OK) else None
 
 
 class Daemon:
-    def __init__(self, *, api_only=True, home=None):
+    def __init__(self, *, api_only=True, extra_config="", home=None):
         """``home``: an existing vault (a restored one) to serve instead of a fresh private vault; it is left in place
         when the daemon stops, and gets the API-only configuration a restore does not carry."""
         self.directory = Path(tempfile.mkdtemp(prefix="librarian-docbank-"))
@@ -32,7 +78,7 @@ class Daemon:
         self.key = secrets.token_hex(16)
         config = self.home / "config.toml"
         if not self.kept or not config.exists():
-            config.write_text("[intake]\napi_only = true\n" if api_only else "")
+            config.write_text(("[intake]\napi_only = true\n" if api_only else "") + extra_config)
         env = {**os.environ, "DOCBANK_HOME": str(self.home), "DOCBANK_API_PORT": "0", "DOCBANK_API_KEY": self.key,
                "DOCBANK_TELEMETRY_ENABLED": "0", "TELEMETRY_ENABLED": "0", "TMPDIR": str(self.directory)}
         self.log = (self.directory / "log").open("wb")
@@ -52,8 +98,9 @@ class Daemon:
                 if (self.directory / "log").read_text().count("daemon listening"):
                     return "http://" + address
             time.sleep(0.1)
+        failure = (self.directory / "log").read_text(errors="replace").strip().splitlines()[-1:]
         self.stop()
-        raise RuntimeError("the scratch docbank daemon did not start")
+        raise RuntimeError("the scratch docbank daemon did not start: " + (failure[0][:300] if failure else "no output"))
 
     def key_file(self):
         path = self.directory / "api.key"

@@ -23,6 +23,7 @@ import re
 import time
 import uuid
 
+from tools.extraction import mhtml
 from tools.intake import upload
 from tools.substrate import docbank_client, identity_map
 from tools.substrate.errors import (
@@ -40,6 +41,32 @@ EXTENSION = re.compile(r"\.[a-z0-9]{1,10}")
 LINK = re.compile(re.escape(NOTE_PREFIX) + r"(?P<old>[0-9a-f-]{36}):(?P<new>[0-9a-f-]{36})")
 ORIGIN_KEY = re.compile(r"(collector|receipt):[A-Za-z0-9._-]{1,200}")
 PAGE = 500
+# The media type a document's file name implies. docbank's processing plan refuses an ``application/octet-stream``
+# source (``unsupported_media_type``), so a put names the type of the formats the Extractor port reads; any other
+# name keeps the generic type.
+GENERIC_TYPE, MHTML_TYPE = "application/octet-stream", "multipart/related"
+MEDIA_TYPES = {
+    ".txt": "text/plain", ".md": "text/markdown", ".pdf": "application/pdf", ".png": "image/png",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".mhtml": MHTML_TYPE, ".mht": MHTML_TYPE,
+    ".odt": "application/vnd.oasis.opendocument.text", ".rtf": "application/rtf", ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xls": "application/vnd.ms-excel",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".vsd": "application/vnd.visio", ".vsdx": "application/vnd.ms-visio.drawing.main+xml",
+}
+
+
+def media_type(name, content=b""):
+    """The media type ``name``'s extension implies (``application/octet-stream`` when it implies none). A ``.doc``
+    that holds a MIME archive (a Confluence export) is ``multipart/related``, as the local reader detects it."""
+    if "." not in str(name):
+        return GENERIC_TYPE
+    extension = "." + str(name).rpartition(".")[2].lower()
+    if extension == ".doc" and mhtml.recognised(content):
+        return MHTML_TYPE
+    return MEDIA_TYPES.get(extension, GENERIC_TYPE)
 
 
 def node_dir(vault_root, origin_key):
@@ -58,7 +85,7 @@ def _uuid(value):
 def _multipart(name, content):
     boundary = "librarian-" + uuid.uuid4().hex
     head = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
-            "Content-Type: application/octet-stream\r\n\r\n").encode()
+            f"Content-Type: {media_type(name, content)}\r\n\r\n").encode()
     return {"Content-Type": "multipart/form-data; boundary=" + boundary}, head + content + f"\r\n--{boundary}--\r\n".encode()
 
 
@@ -633,7 +660,7 @@ class DocbankDocumentStore:
 
     def _replace(self, node, header, content):
         response = self.client.send("PUT", f"/api/v1/nodes/{node['id']}/content", body=content, headers={
-            **header, "If-Match": str(node["revision"]), "Content-Type": "application/octet-stream"})
+            **header, "If-Match": str(node["revision"]), "Content-Type": media_type(node.get("name", ""), content)})
         if response.status == 200:
             return response.json()
         failure = docbank_client.refusal(response)
