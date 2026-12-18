@@ -6,7 +6,6 @@ snapshot. ``add`` and ``revise`` model new and re-collected documents; ``publish
 Every byte is synthetic."""
 import hashlib
 import json
-from pathlib import Path
 
 from tests import docbank_daemon
 from tests.support import WorkspaceCase
@@ -133,7 +132,6 @@ class Instance(WorkspaceCase):
         return docbank_snapshot.publish(self.root, self.db, self.client)
 
     def retriever(self, **options):
-        from contextlib import closing
         from tools.context_index import context_index as index, snapshot as published
         manifest, config, checksum, db = published.resolve(self.root, self.manifest, self.db)
         connection = index.readonly(db)

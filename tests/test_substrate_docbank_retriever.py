@@ -12,7 +12,6 @@ from tests import docbank_daemon
 from tests.docbank_retriever_fixture import Instance
 from tests.substrate_contract import RetrieverContract
 from tools.review_events import corrections
-from tools.substrate import registry
 from tools.substrate import docbank_snapshot
 from tools.substrate.errors import RetrieverFailure
 from tools.substrate.ports import Retriever

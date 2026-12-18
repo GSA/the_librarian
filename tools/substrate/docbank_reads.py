@@ -7,7 +7,6 @@ docbank#622q); the Librarian adds the claim-quote fallback, the typed ``stale`` 
 snapshot readers (``packets``) and its read-time overlays. Text comes from ``read_text_section`` only.
 """
 import hashlib
-import json
 import re
 
 from tools.context_index import confidence, packets, resolution
