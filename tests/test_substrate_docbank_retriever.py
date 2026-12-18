@@ -142,3 +142,55 @@ class FenceTests(DaemonCase):
         with self.assertRaises(RetrieverFailure) as raised:
             reader.search("rotation", limit=5)
         self.assertEqual(raised.exception.code, "vault-mismatch")
+
+
+def padded(reader, count):
+    """``reader`` whose snapshot names ``count`` versions: its real ones and synthetic IDs docbank does not hold
+    (a search fence leaves unknown versions out, so only the request size changes)."""
+    import uuid
+    documents = list(reader.record["documents"])
+    for number in range(count - len(documents)):
+        documents.append({**documents[0], "path": f"pad/{number}", "node_id": 10 ** 6 + number,
+                          "version_id": str(uuid.uuid4()), "document_hash": f"{number:064x}"})
+    reader.record = {**reader.record, "documents": documents}
+    reader.by_path = {d["path"]: d for d in documents}
+    reader.documents = {d["version_id"]: d for d in documents}
+    return reader
+
+
+class CapacityTests(DaemonCase):
+    def setUp(self):
+        self.fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                      "garden.md": "# Garden\n\nTomato trellis rotation.\n"}, correct=False)
+
+    def sent(self, reader):
+        sizes = []
+        original = reader._call
+
+        def call(method, path, **kw):
+            if path == "/api/v1/search":
+                sizes.append(len(kw["body"]["fence"]["content_version_ids"]))
+            return original(method, path, **kw)
+        reader._call = call
+        return sizes
+
+    def test_one_request_carries_the_whole_floor_at_4097_and_at_the_supported_maximum(self):
+        for count in (4097, 65536):
+            with self.subTest(versions=count):
+                reader = padded(self.fixture.retriever(), count)
+                sizes = self.sent(reader)
+                found = reader.search("rotation", limit=10)
+                self.assertEqual(sizes, [count])
+                self.assertEqual(self.docs_of(found), {self.path("orbit.md"), self.path("garden.md")})
+
+    def docs_of(self, found):
+        return {hit.locator.partition("#")[0] for hit in found.hits}
+
+    def test_one_above_the_maximum_is_an_explicit_capacity_error_and_sends_nothing(self):
+        reader = padded(self.fixture.retriever(), 65537)
+        sizes = self.sent(reader)
+        with self.assertRaises(RetrieverFailure) as raised:
+            reader.search("rotation", limit=10)
+        self.assertEqual((raised.exception.code, sizes), ("fence-capacity", []))
+        with self.assertRaises(RetrieverFailure):
+            reader.absence("rotation")
