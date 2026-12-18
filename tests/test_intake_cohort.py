@@ -1109,8 +1109,6 @@ class QualifyTests(QualifyCase):
         self.assertEqual(len(calls), spent + 5)
 
     def test_a_trusted_qualify_replay_skips_unchanged_files_and_qualifies_alike(self):
-        from unittest.mock import patch
-        from tools.intake import upload
         transport, calls = self._transport()
         first = self._qualify(transport)
         spent = len(calls)
