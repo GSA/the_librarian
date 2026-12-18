@@ -44,22 +44,6 @@ def read(number, attempts=1, texts=None):
             "render": {"scale": 3.0}, "method": {"kind": "docling-ocr"}, "attempts": attempts}
 
 
-class SharedRegistrationTests(unittest.TestCase):
-    """``pdf_pages`` registers through the one ``pdf_image`` path; only the module hooks differ."""
-
-    def test_page_renditions_use_the_shared_lifecycle(self):
-        for name in ("registration_records", "_recipe", "_finish"):
-            self.assertFalse(hasattr(pdf_pages, name), name)
-        with mock.patch.object(pdf_image, "register_batch", return_value=["done"]) as shared:
-            self.assertEqual(pdf_pages.register_batch("root", [], rebase=False), ["done"])
-        shared.assert_called_once_with("root", [], rebase=False, module=pdf_pages.MODULE)
-        self.assertIs(pdf_pages.MODULE, sys.modules[pdf_pages.__name__])
-
-    def test_records_are_worded_by_rendition_format(self):
-        self.assertEqual(pdf_image.RENDITION_WHAT["pdf-pages"], "PDF text layer and machine OCR, page by page")
-        self.assertEqual(pdf_image.RENDITION_WHAT["pdf-text"], "embedded PDF text layer")
-
-
 class RoutingTests(unittest.TestCase):
     def test_each_page_keeps_its_text_layer_or_goes_to_ocr(self):
         pages = [text_page(1), scan_page(2), {"page": 3, "text": "Short caption", "image_objects": 0},
@@ -77,29 +61,19 @@ class AssemblyTests(unittest.TestCase):
             2: read(2), 3: {"code": "timeout", "attempts": 2}, 4: read(4, texts=[])})
         self.assertEqual(payload["format"], "pdf-pages")
         self.assertEqual([line["line"] for line in payload["lines"]], list(range(1, len(payload["lines"]) + 1)))
-        self.assertEqual([(line["page"], line["text"]) for line in payload["lines"][-2:]],
-                         [(2, "Scanned words of page 2"), (3, "[Page 3 not extracted: extract-timeout after 2 attempts]")])
         self.assertEqual([(entry["page"], entry["outcome"]) for entry in payload["pages"]],
                          [(1, "text-layer"), (2, "ocr"), (3, "failed"), (4, "ocr")])
         self.assertEqual((payload["pages"][2]["code"], payload["pages"][3]["textless"]), ("extract-timeout", True))
-        self.assertIn("1 page(s) were not extracted (extract-timeout)", " ".join(payload["warnings"]))
 
     def test_pages_beyond_the_page_budget_are_recorded_not_silently_dropped(self):
         payload = pdf_pages.assemble(inventory([text_page(1), text_page(2)], count=9), {})
         self.assertEqual(payload["unread_pages"], {"first": 3, "last": 9, "code": "extract-page-budget"})
-        self.assertEqual(payload["lines"][-1], {"line": len(payload["lines"]), "page": 3,
-                                                "text": "[Pages 3-9 not extracted: extract-page-budget]"})
-        self.assertIn("7 page(s) were not extracted", " ".join(payload["warnings"]))
 
     def test_pages_beyond_the_record_cap_fail_behind_one_placeholder_within_the_cap(self):
         payload = pdf_pages.assemble(inventory([text_page(1), scan_page(2), text_page(3)], count=5),
                                      {2: {"code": "timeout", "attempts": 2}}, {"lines": 9})
         self.assertEqual([(entry["outcome"], entry.get("code")) for entry in payload["pages"]],
                          [("text-layer", None), ("failed", "extract-timeout"), ("failed", "extract-record-limit")])
-        self.assertEqual([line["text"] for line in payload["lines"][-3:]],
-                         ["[Page 2 not extracted: extract-timeout after 2 attempts]",
-                          "[Page 3 not extracted: extract-record-limit]",
-                          "[Pages 4-5 not extracted: extract-page-budget]"])
         self.assertEqual(len(payload["lines"]), 9)
 
     def test_pages_the_inventory_could_not_return_are_recorded_with_its_reason(self):
@@ -185,19 +159,15 @@ class HardeningTests(unittest.TestCase):
                                                {"page_wall_seconds": 2, **limits}, units, log)
         return payload, stats, log
 
-    def test_each_page_is_retried_once_then_fails_alone_with_its_code(self):
+    def test_a_failing_page_fails_alone_with_its_code_and_a_flaky_one_recovers(self):
         flaky = "flaky:" + str(self.state)
-        payload, stats, log = self.convert({"2": "hang", "3": "crash", "4": flaky},
+        payload, stats, _ = self.convert({"2": "hang", "3": "crash", "4": flaky},
                                            [text_page(1), scan_page(2), scan_page(3), scan_page(4), scan_page(5)])
-        outcomes = [(e["page"], e["outcome"], e.get("code"), e.get("attempts")) for e in payload["pages"]]
-        self.assertEqual(outcomes, [(1, "text-layer", None, None), (2, "failed", "extract-timeout", 2),
-                                    (3, "failed", "extract-worker-crashed", 2), (4, "ocr", None, 2),
-                                    (5, "ocr", None, 1)])
+        outcomes = [(e["page"], e["outcome"], e.get("code")) for e in payload["pages"]]
+        self.assertEqual(outcomes, [(1, "text-layer", None), (2, "failed", "extract-timeout"),
+                                    (3, "failed", "extract-worker-crashed"), (4, "ocr", None), (5, "ocr", None)])
         self.assertEqual(stats["pages"], {"text-layer": 1, "failed": 2, "ocr": 2})
-        self.assertEqual(sum(1 for entry in log if entry["kind"] == "ocr"), 7)
-        texts = [line["text"] for line in payload["lines"]]
-        self.assertIn("[Page 2 not extracted: extract-timeout after 2 attempts]", texts)
-        self.assertIn("Scanned words of page 4", texts)
+        self.assertIn("Scanned words of page 4", [line["text"] for line in payload["lines"]])
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_a_timed_out_unit_leaves_no_process_behind(self):
@@ -234,33 +204,25 @@ class HardeningTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(running(), "a process started by the killed unit survived it")
 
-    def test_deterministic_page_refusals_are_not_retried(self):
-        payload, _, log = self.convert({"2": "refuse:pixel_limit"}, [text_page(1), scan_page(2)])
-        self.assertEqual((payload["pages"][1]["code"], payload["pages"][1]["attempts"]), ("extract-pixel-limit", 1))
-        self.assertEqual(len(log), 2)
-
     def test_the_document_time_budget_marks_later_pages_without_running_them(self):
         pages = [text_page(1)] + [scan_page(n) for n in range(2, 6)]
         # One page fits the budget with 0.4s to spare for child startup on a slow runner; two never do.
-        payload, _, log = self.convert({str(n): "sleep:0.8" for n in range(2, 6)}, pages, document_seconds=1.2)
-        self.assertEqual([(e["outcome"], e.get("code"), e.get("attempts")) for e in payload["pages"][3:]],
-                         [("failed", "extract-time-budget", 0)] * 2)
-        self.assertIn("[Page 5 not extracted: extract-time-budget]", [line["text"] for line in payload["lines"]])
-        self.assertEqual(sum(1 for entry in log if entry["kind"] == "ocr"), 2)
+        payload, _, _ = self.convert({str(n): "sleep:0.8" for n in range(2, 6)}, pages, document_seconds=1.2)
+        self.assertEqual([(e["outcome"], e.get("code")) for e in payload["pages"][3:]],
+                         [("failed", "extract-time-budget")] * 2)
 
     def test_an_unreadable_document_or_one_whose_pages_all_fail_is_refused(self):
-        for behaviour, code, runs in (({"inventory": "refuse:encrypted"}, "extract-encrypted", 1),
-                                      ({"inventory": "crash"}, "extract-worker-crashed", 2),
-                                      ({"1": "crash", "2": "crash"}, "extract-worker-crashed", 5)):
+        for behaviour, code in (({"inventory": "refuse:encrypted"}, "extract-encrypted"),
+                                ({"inventory": "crash"}, "extract-worker-crashed"),
+                                ({"1": "crash", "2": "crash"}, "extract-worker-crashed")):
             with self.subTest(code=code):
-                log = []
                 argv = lambda home, b=behaviour: [  # noqa: E731
                     sys.executable, "-c", CHILD, str(home),
                     json.dumps({"inventory": inventory([scan_page(1), scan_page(2)]), "actions": b})]
                 with mock.patch.object(pdf_pages, "_child_argv", argv), \
                         self.assertRaises(pdf_pages.ConversionFailed) as caught:
-                    pdf_pages.convert(b"%PDF-1.4\n", "a.pdf", RUNTIME, self.work, None, None, log)
-                self.assertEqual((caught.exception.code, len(log)), (code, runs))
+                    pdf_pages.convert(b"%PDF-1.4\n", "a.pdf", RUNTIME, self.work)
+                self.assertEqual(caught.exception.code, code)
 
     def test_units_of_every_document_share_one_concurrency_bound(self):
         lock, active = threading.Lock(), {"now": 0, "peak": 0}

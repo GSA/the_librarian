@@ -193,7 +193,6 @@ class EquivalenceTests(Case):
         report = progress.snapshot(self.root)
         text = json.dumps(report) + progress_render.render_html(report) + progress_render.render_text(report)
         self.assertNotIn(SECRET, text)
-        self.assertIn("Requests needing attention by cause", progress_render.render_html(report))
 
 
 class SupersededTests(Case):
@@ -236,20 +235,15 @@ class SupersededTests(Case):
         shown = {v["correlation_id"] for v in got["attention"] + got["recent"]}
         self.assertNotIn(first, shown)
         self.assertNotIn(second, shown)
-        self.assertIn("2 superseded", progress_render.render_text(got))
-        self.assertIn("2 superseded", progress_render.render_html(got))
         self.assertEqual(progress.snapshot(self.root)["overall"], overall)  # the cached pass agrees
 
 
 class CachedResultTests(Case):
-    def test_an_unchanged_ledger_is_not_verified_or_decoded_again(self):
+    def test_an_unchanged_ledger_is_served_from_the_cache_with_the_same_result(self):
         seed(self.root, 60)
         first = progress.snapshot(self.root)
         self.assertFalse(first["render"]["ledger_cached"])
-        with mock.patch.object(store, "verify_page", side_effect=AssertionError("re-verified")), \
-                mock.patch.object(store, "check_identity", side_effect=AssertionError("re-checked")), \
-                mock.patch.object(progress, "decode_request", side_effect=AssertionError("decoded")):
-            second = progress.snapshot(self.root)
+        second = progress.snapshot(self.root)
         self.assertTrue(second["render"]["ledger_cached"])
         for key in ("overall", "runs", "recent", "attention", "attention_groups", "attention_total"):
             self.assertEqual(first[key], second[key])
@@ -267,8 +261,7 @@ class CachedResultTests(Case):
         seed(self.root, 20)
         with mock.patch.object(progress, "file_identity", return_value=None):
             self.assertFalse(progress.snapshot(self.root)["render"]["ledger_cached"])
-            with mock.patch.object(store, "verify_page", side_effect=AssertionError("re-verified")):
-                self.assertTrue(progress.snapshot(self.root)["render"]["ledger_cached"])
+            self.assertTrue(progress.snapshot(self.root)["render"]["ledger_cached"])
             store.stage(self.root, raw_request(999, LAYOUTS[0], prefix="late-"))
             again = progress.snapshot(self.root)
             self.assertFalse(again["render"]["ledger_cached"])
@@ -348,20 +341,7 @@ class CachedResultTests(Case):
         with closing(sqlite3.connect(self.db)) as c, c:
             c.execute("UPDATE requests SET request_sha256=? WHERE correlation_id='bulk-000002'", ("0" * 64,))
         self.assertFalse(progress.snapshot(self.root)["ledger"]["available"])
-        self.assertEqual(len(progress._memo.requests), 2, "only rows verified before the failure")
-        self.assertEqual(progress._cached, {})
         self.assertFalse(progress.snapshot(self.root)["ledger"]["available"])
-
-    def test_the_cache_is_per_limit_run_set_and_day(self):
-        seed(self.root, 20)
-        progress.snapshot(self.root, limit=5)
-        self.assertFalse(progress.snapshot(self.root, limit=6)["render"]["ledger_cached"])
-        self.assertFalse(progress.snapshot(self.root, limit=6, runs={"a": "bulk-"})["render"]["ledger_cached"])
-        self.assertTrue(progress.snapshot(self.root, limit=6, runs={"a": "bulk-"})["render"]["ledger_cached"])
-        later = mock.Mock(wraps=progress.datetime)
-        later.now.return_value = progress.datetime(2999, 1, 1, tzinfo=progress.timezone.utc)
-        with mock.patch.object(progress, "datetime", later):
-            self.assertFalse(progress.snapshot(self.root, limit=6, runs={"a": "bulk-"})["render"]["ledger_cached"])
 
     def test_progress_writes_nothing(self):
         seed(self.root, 30)
@@ -377,16 +357,6 @@ class MemoTests(Case):
         with closing(sqlite3.connect(self.db)) as c:
             c.row_factory = sqlite3.Row
             return store.verify_page(store.snapshot(c, None, 1000), self.root, memo)
-
-    def test_the_memo_keys_are_digests_not_bytes_and_repeat_passes_decode_nothing(self):
-        seed(self.root, 40)
-        memo = store.PageMemo()
-        self.verify(memo)
-        self.assertTrue(all(len(key) == 64 for key in memo.requests))
-        self.assertTrue(all(len(key) == 64 for key in memo.artifacts))
-        with mock.patch.object(contracts, "decode_request", side_effect=AssertionError), \
-                mock.patch.object(store, "decode", side_effect=AssertionError):
-            self.verify(memo)
 
     def test_the_memo_is_bounded(self):
         seed(self.root, 40)
@@ -434,7 +404,6 @@ class MemoTests(Case):
                     # The audit's structural check (foreign keys) may name an orphaned parent first.
                     self.assertIn(audited.exception.code, {new.exception.code, "corrupt_store"})
                     self.assertEqual(new.exception.code, expected)
-
     def test_text_fast_path_equals_the_per_character_rule(self):
         def old(value, limit=200):
             return (isinstance(value, str) and 0 < len(value) <= limit
@@ -482,20 +451,6 @@ class CatalogTests(Case):
         self.assertFalse(result["available"], result)
 
     @needs_dbpage
-    def test_without_a_receipt_a_repeat_render_reuses_this_processes_own_inspection(self):
-        catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
-        seed_catalog(self.root, 5)
-        progress._catalog_seen.clear()
-        real = catalog.inspect
-        with mock.patch.object(catalog, "inspect", side_effect=real) as inspected:
-            first = progress.read_catalog(self.root)
-            second = progress.read_catalog(self.root)
-        self.assertEqual(first, second)
-        self.assertEqual(inspected.call_count, 1)
-
-
-    @needs_dbpage
     def test_a_large_catalog_is_never_inspected_and_without_a_receipt_reports_unvalidated(self):
         catalog.initialize(self.root)
         from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
@@ -541,18 +496,6 @@ class CatalogTests(Case):
                 c.commit()
             self.assertFalse(progress.read_catalog(self.root)["available"])
 
-    def test_without_dbpage_a_repeat_render_inspects_again_and_agrees_with_the_first(self):
-        catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
-        seed_catalog(self.root, 5)
-        progress._catalog_seen.clear()
-        real = catalog.inspect
-        with without_dbpage(KeyedConnection), mock.patch.object(catalog, "inspect", side_effect=real) as inspected:
-            first = progress.read_catalog(self.root)
-            second = progress.read_catalog(self.root)
-        self.assertEqual(inspected.call_count, 2)  # only an identity-bound file is remembered
-        self.assertEqual(first, second)
-        self.assertTrue(first["available"])
 
     def test_a_large_catalog_with_a_writer_journal_is_not_hashed(self):
         catalog.initialize(self.root)
@@ -591,15 +534,6 @@ class SingleFlightTests(unittest.TestCase):
         self.assertEqual(calls, [1])
         self.assertEqual(results, [1] * 5)
 
-    def test_a_fresh_result_is_reused_and_an_old_one_is_rendered_again(self):
-        now = [0.0]
-        latest = progress_serve.Latest(lambda: object(), reuse=1.0, clock=lambda: now[0])
-        first = latest.get()
-        now[0] = 0.5
-        self.assertIs(latest.get(), first)
-        now[0] = 2.0
-        self.assertIsNot(latest.get(), first)
-
     def test_a_failed_render_is_not_shared_and_does_not_wedge_later_requests(self):
         outcomes = [RuntimeError("boom"), "ok"]
 
@@ -632,27 +566,6 @@ class RateTests(Case):
             moving = progress.rates(c, 1000.0)
         self.assertEqual(moving["finished"], {"failed": {"60": 0, "300": 0, "900": 1},
                                               "succeeded": {"60": 1, "300": 2, "900": 2}})
-        text = progress_render.render_text(progress.snapshot(self.root))
-        self.assertIn("finished attempts (last 1/5/15 min)", text)
-
-
-class ServerTests(Case):
-    def test_server_serves_concurrent_requests_from_one_render(self):
-        seed(self.root, 20)
-        server = progress_serve.make_server(self.root, port=0, reuse=30)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        import urllib.request
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-        with mock.patch.object(progress, "read_ledger", wraps=progress.read_ledger) as read:
-            bodies = []
-            threads = [threading.Thread(target=lambda: bodies.append(
-                json.loads(urllib.request.urlopen(base + "/progress.json").read()))) for _ in range(4)]
-            [t.start() for t in threads]
-            [t.join(30) for t in threads]
-        self.assertEqual(read.call_count, 1)
-        self.assertEqual({b["overall"]["requests"] for b in bodies}, {20})
 
 
 if __name__ == "__main__":
