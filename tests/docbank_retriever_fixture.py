@@ -14,7 +14,7 @@ from tools.catalog import catalog_store as catalog
 from tools.extraction import extract
 from tools.intake import store as ledger, upload
 from tools.review_events import corrections, event_store as events
-from tools.substrate import docbank_snapshot, registry
+from tools.substrate import registry
 
 JSON = {"Content-Type": "application/json"}
 PROFILE = docbank_daemon.RENDITION_PROFILE
@@ -126,6 +126,10 @@ class Instance(WorkspaceCase):
         self.config["renditions"] = [r for r in self.config["renditions"] if r["path"] not in gone]
         self.retired = set()
         self.build()
+        try:
+            from tools.substrate import docbank_snapshot  # absent on the commit before the docbank Retriever
+        except ImportError:
+            return None
         return docbank_snapshot.publish(self.root, self.db, self.client)
 
     def retriever(self, **options):
