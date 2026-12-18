@@ -7,9 +7,22 @@ from tools.substrate.errors import BACKEND_CONFIG, DocumentStoreFailure
 from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
 
 
-def _local_backup():
+def _local_backup(root=None, **options):
     from tools.substrate.local_backup import LocalBackup  # lazy: the local backend imports the stores
     return LocalBackup()
+
+
+def _docbank_backup(root=None, *, url=None, api_key=None, api_key_file=None, vault_root=None, repo=None):
+    """The split backend: the vault by the docbank backup API, the Librarian stores by the local backend. Settings
+    come from the arguments or the instance's ignored ``config/docbank.local.json``, as for the document store."""
+    from tools.substrate import docbank_client  # lazy: only a docbank deployment needs the client
+    from tools.substrate.docbank_backup import DocbankBackup
+    settings = docbank_client.load_config(root) if root is not None else {}
+    client = docbank_client.connect(root, url=url, api_key=api_key, api_key_file=api_key_file,
+                                    timeout=docbank_client.BACKUP_TIMEOUT)
+    return DocbankBackup(client, root=root, repo=repo if repo is not None else settings.get("backup_repo"),
+                         vault_root=vault_root if vault_root is not None
+                         else settings.get("vault_root", docbank_client.DEFAULT_VAULT_ROOT))
 
 
 def _local_extractor(root=None, settings=None):
@@ -48,7 +61,7 @@ def _docbank_document_store(root=None, *, url=None, api_key=None, api_key_file=N
                                 else settings.get("vault_root", docbank_client.DEFAULT_VAULT_ROOT))
 
 
-_BACKUPS = {"local": _local_backup}
+_BACKUPS = {"local": _local_backup, "docbank": _docbank_backup}
 _DOCUMENT_STORES = {"local": _local_document_store, "docbank": _docbank_document_store}
 _EXTRACTORS = {"local": _local_extractor}
 _RETRIEVERS = {"local": _local_retriever}
@@ -56,12 +69,14 @@ BACKENDS = {"backup": frozenset(_BACKUPS), "document_store": frozenset(_DOCUMENT
             "extractor": frozenset(_EXTRACTORS), "retriever": frozenset(_RETRIEVERS)}
 
 
-def backup(name="local") -> Backup:
+def backup(name="local", *, root=None, **options) -> Backup:
+    """The backup backend ``name``. ``local`` needs nothing; ``docbank`` takes the instance ``root`` (its settings
+    and identity map) and ``options`` (``url``, ``api_key``, ``api_key_file``, ``vault_root``, ``repo``)."""
     try:
         factory = _BACKUPS[name]
     except KeyError:
         raise ValueError(f"Unknown backup backend: {name}") from None
-    return factory()
+    return factory(root, **options)
 
 
 def extractor(name="local", *, root=None, settings=None) -> Extractor:

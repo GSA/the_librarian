@@ -56,6 +56,8 @@ from tools import durable, policy, stores
 from tools.substrate.errors import BackupFailure
 
 SCHEMA = "librarian-instance-backup/1"
+SCHEMA_VAULT = "librarian-instance-backup/2"  # the originals a document bank holds are not archived (``vault``)
+SCHEMAS = (SCHEMA, SCHEMA_VAULT)
 META = ".instance-backup"
 HEADER, FILES, MANIFEST = f"{META}/stores.json", f"{META}/files.jsonl", f"{META}/manifest.json"
 CHUNK = 1024 * 1024
@@ -270,14 +272,18 @@ def _summarize(data):
 class _Writer:
     """Streams the tarball and gathers the facts the manifest needs in the same single read of each file."""
 
-    def __init__(self, root, layout, tar, listing):
+    def __init__(self, root, layout, tar, listing, vault=None):
         self.root, self.layout, self.tar = root, layout, tar
+        self.vault = {entry["path"]: entry for entry in (vault or {}).get("files", ())}
         self.collected = _Collected(layout)
         self.directories = set()
         self.counts = {name: {"files": 0, "directories": 0, "bytes": 0} for name in SECTIONS}
         self.excluded = {"secret_files": 0, "environment_directories": 0, "transient_entries": 0,
                          "symlinks": 0, "archive_symlinks": 0, "other_entries": 0,
                          "archive_member_files": 0, "archive_member_bytes": 0}
+        if vault is not None:  # counted from the descriptor, not the traversal: the vault holds them either way
+            summary = vault_summary(vault)
+            self.excluded.update(vault_files=summary["files"], vault_bytes=summary["bytes"])
         self.listing = listing
 
     @staticmethod
@@ -300,6 +306,8 @@ class _Writer:
     def file(self, source, relative, section):
         """Add the regular file ``source`` as ``relative``; its hash is taken from the bytes archived."""
         if relative in self.collected.files:  # one tar entry per path, whichever traversal reaches it first
+            return
+        if relative in self.vault:  # the vault holds these bytes; the backup names them and does not copy them
             return
         if "/" in relative:
             self.directory(relative.rsplit("/", 1)[0])
@@ -412,9 +420,12 @@ class _Writer:
         self._walk(top, "archives", INTERNAL, {f"{top}/{name}/members": "members" for name in names})
 
 
-def _assess(layout, stores, collected, catalog_path, excluded, exclude_members):
-    """Readiness flags and the body-free facts behind them; ``create`` and ``verify`` share this."""
-    files = collected.files
+def _assess(layout, stores, collected, catalog_path, excluded, exclude_members, vault=None):
+    """Readiness flags and the body-free facts behind them; ``create`` and ``verify`` share this.
+
+    A file the vault holds counts as present with the hash the catalog pins (``_check_vault`` proved the pin),
+    so the backup is ready only together with the vault part, which ``readiness.vault_required`` says."""
+    files = {**collected.files, **{e["path"]: (e["sha256"], e["bytes"]) for e in (vault or {}).get("files", ())}}
     names = {entry["name"] for entry in stores}
     facts = dict.fromkeys(CARRIED, 0)
     searchable = [f"{name}-store-missing" for name in ("catalog", "review-events") if name not in names]
@@ -461,6 +472,8 @@ def _assess(layout, stores, collected, catalog_path, excluded, exclude_members):
         ("differing_archive_members", "archive-members-differ")) if facts[key]]
     if excluded["archive_symlinks"]:
         unsafe.append("archive-symlinks-skipped")
+    if vault is not None:
+        facts["vault_required"] = True
     return {"searchable_restore_ready": not searchable, "archive_deletion_safe": not unsafe,
             "readiness": {"searchable_blockers": searchable, "archive_deletion_blockers": unsafe, **facts}}
 
@@ -500,21 +513,33 @@ def _write_new(path, data):
         os.fsync(stream.fileno())
 
 
-def create(root, output, *, exclude_archive_members=False):
-    """Write a verified, portable backup of the instance at ``root``; returns the manifest."""
+def check_output(root, output):
+    """``(root, (tarball, checksum, sidecar))`` when ``output`` may be written for the instance at ``root``; a
+    refusal otherwise. Nothing is created."""
     root = Path(policy._no_symlinks(root))
-    tarball, checksum, sidecar = _output_paths(output)
-    parent = tarball.parent
+    paths = _output_paths(output)
+    parent = paths[0].parent
     _require(parent.is_dir() and not any(p.is_symlink() for p in (parent, *parent.parents)), "unsafe-output")
     _require(not parent.resolve().is_relative_to(root.resolve()), "output-inside-instance")
-    _require(not any(os.path.lexists(path) for path in (tarball, checksum, sidecar)), "output-exists")
+    _require(not any(os.path.lexists(path) for path in paths), "output-exists")
+    return root, paths
+
+
+def create(root, output, *, exclude_archive_members=False, vault=None):
+    """Write a verified, portable backup of the instance at ``root``; returns the manifest.
+
+    ``vault`` (``tools.substrate.docbank_backup`` only) is ``{"backend": ..., "files": [{path, sha256, bytes,
+    artifact_id, backend_version_id}]}``: originals a document bank holds. They are named in the backup, not copied
+    (schema ``/2``); without it the backup is exactly what it always was."""
+    root, (tarball, checksum, sidecar) = check_output(root, output)
+    parent = tarball.parent
     layout = _layout(root)
     staging = Path(tempfile.mkdtemp(prefix=".instance-backup-", dir=parent))
     partial = staging / "backup.tar.gz"
     try:
         stores, sources = _snapshot_stores(root, staging)
         _require(stores, "no-initialized-stores")
-        manifest = _archive(root, layout, stores, sources, staging, partial, exclude_archive_members)
+        manifest = _archive(root, layout, stores, sources, staging, partial, exclude_archive_members, vault)
         # The backup must pass the same checks a later ``verify`` applies before it is published.
         _require(_scan(partial, staging) == manifest, "self-verification-failed")
         digest = durable.sha256_file(partial)
@@ -542,16 +567,18 @@ def create(root, output, *, exclude_archive_members=False):
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def _archive(root, layout, stores, sources, staging, partial, exclude_members):
+def _archive(root, layout, stores, sources, staging, partial, exclude_members, vault=None):
     descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "wb") as stream, ExitStack() as stack:
         with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT, compresslevel=6) as tar:
             listing_path = Path(staging) / "files.jsonl"
             listing = stack.enter_context(open(listing_path, "wb"))
-            writer = _Writer(root, layout, tar, listing)
+            writer = _Writer(root, layout, tar, listing, vault)
             writer.directory(META)
-            _add_bytes(tar, HEADER, (json.dumps({"schema": SCHEMA, "layout": layout, "stores": stores},
-                                                indent=2, sort_keys=True) + "\n").encode())
+            header = {"schema": SCHEMA if vault is None else SCHEMA_VAULT, "layout": layout, "stores": stores}
+            if vault is not None:
+                header["vault"] = vault
+            _add_bytes(tar, HEADER, (json.dumps(header, indent=2, sort_keys=True) + "\n").encode())
             for entry in stores:
                 writer.file(sources[entry["path"]], entry["path"], "stores")
                 _require(writer.collected.files[entry["path"]][0] == entry["sha256"], "snapshot-changed")
@@ -581,7 +608,7 @@ def _archive(root, layout, stores, sources, staging, partial, exclude_members):
             catalog = next((sources[e["path"]] for e in stores if e["name"] == "catalog"), None)
             manifest = _manifest(layout, stores, writer, exclude_members,
                                  _assess(layout, stores, writer.collected, catalog, writer.excluded,
-                                         exclude_members))
+                                         exclude_members, vault), vault)
             _add_bytes(tar, MANIFEST, (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
         stream.flush()
         os.fsync(stream.fileno())
@@ -613,10 +640,18 @@ def _config(writer, root, layout):
         writer.file(root / selection, selection, "selection")
 
 
-def _manifest(layout, stores, writer, exclude_members, assessment):
+def vault_summary(vault):
+    """The body-free part of a ``vault`` descriptor that manifests and reports carry (no file names)."""
+    return {**{key: value for key, value in vault.items() if key != "files"},
+            "files": len(vault["files"]), "bytes": sum(entry["bytes"] for entry in vault["files"])}
+
+
+def _manifest(layout, stores, writer, exclude_members, assessment, vault=None):
     sections = {name: dict(writer.counts[name]) for name in SECTIONS}
     return {
-        "schema": SCHEMA, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "schema": SCHEMA if vault is None else SCHEMA_VAULT,
+        **({} if vault is None else {"vault": vault_summary(vault)}),
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "layout": layout, "stores": stores, "options": {"exclude_archive_members": bool(exclude_members)},
         "sections": sections,
         "excluded": {**writer.excluded, "store_backup_directories": True, "derived_index": True},
@@ -677,7 +712,8 @@ def _scan(tarball, scratch):
             elif position == 1:
                 _require(info.isfile() and info.name == HEADER, "layout-header-missing")
                 header = json.loads(_slurp(tar, info))
-                _require(header.get("schema") == SCHEMA, "unsupported-schema")
+                _require(header.get("schema") in SCHEMAS and ("vault" in header) == (header["schema"] == SCHEMA_VAULT),
+                         "unsupported-schema")
                 layout, collected = header["layout"], _Collected(header["layout"])
                 stores = {entry["path"]: entry for entry in header["stores"]}
             elif info.isdir():
@@ -703,17 +739,49 @@ def _scan(tarball, scratch):
                     collected.keep(info.name, bytes(capture))
     _require(manifest is not None and listing is not None, "layout-incomplete")
     _require(listing == collected.files, "listing-mismatch")
-    _require(manifest.get("layout") == layout and manifest.get("stores") == header["stores"], "header-mismatch")
+    _require(manifest.get("layout") == layout and manifest.get("stores") == header["stores"]
+             and manifest.get("vault") == (vault_summary(header["vault"]) if "vault" in header else None)
+             and manifest.get("schema") == header["schema"], "header-mismatch")
     for path, entry in stores.items():
         _require(path in extracted and collected.files[path] == (entry["sha256"], entry["bytes"]),
                  "store-snapshot-mismatch")
         _check_embedded(extracted[path], entry)
     catalog = next((extracted[path] for path, entry in stores.items() if entry["name"] == "catalog"), None)
     exclude_members = bool(manifest["options"]["exclude_archive_members"])
-    assessment = _assess(layout, header["stores"], collected, catalog, manifest["excluded"], exclude_members)
+    vault = header.get("vault")
+    if vault is not None:
+        _check_vault(catalog, vault)
+        _require(not {entry["path"] for entry in vault["files"]} & set(collected.files), "vault-duplicate")
+    assessment = _assess(layout, header["stores"], collected, catalog, manifest["excluded"], exclude_members, vault)
     for key in ("searchable_restore_ready", "archive_deletion_safe", "readiness"):
         _require(manifest.get(key) == assessment[key], "readiness-flag-mismatch")
     return manifest
+
+
+def _check_vault(catalog_path, vault):
+    """Every file the vault holds is pinned by the catalog snapshot with the same hash and size and bound to the
+    named bank version (an original of the ``docbank`` identity map). Nothing here reads the bank."""
+    _require(catalog_path is not None and isinstance(vault.get("files"), list) and vault.get("backend"),
+             "vault-invalid")
+    query = ("SELECT 1 FROM current_records c JOIN versions v ON v.revision=c.revision AND v.ordinal=c.ordinal "
+             "WHERE c.record_id=? AND json_extract(v.payload,'$.kind')='artifact' "
+             "AND json_extract(v.payload,'$.data.presence')='present' AND json_extract(v.payload,'$.data.path')=? "
+             "AND json_extract(v.payload,'$.data.sha256')=? "
+             "AND COALESCE(json_extract(v.payload,'$.data.bytes'), ?)=?")
+    bound = ("SELECT 1 FROM substrate_identity_map WHERE backend_kind=? AND artifact_id=? AND rendition_path IS NULL "
+             "AND backend_version_id=? AND backend_blob_sha256=?")
+    try:
+        with closing(sqlite3.connect(Path(catalog_path).as_uri() + "?mode=ro", uri=True)) as connection:
+            for entry in vault["files"]:
+                name = entry["path"]
+                _require(isinstance(name, str) and all(part not in ("", ".", "..") for part in name.split("/"))
+                         and not name.startswith("/") and "\\" not in name and "\0" not in name, "vault-invalid")
+                _require(connection.execute(query, (entry["artifact_id"], name, entry["sha256"], entry["bytes"],
+                                                    entry["bytes"])).fetchone() is not None, "vault-pin-mismatch")
+                _require(connection.execute(bound, (vault["backend"], entry["artifact_id"], entry["backend_version_id"],
+                                                    entry["sha256"])).fetchone() is not None, "vault-binding-missing")
+    except (sqlite3.Error, KeyError, TypeError, AttributeError) as error:
+        raise InstanceBackupError("vault-invalid") from error
 
 
 def _sidecars(tarball, checksum, sidecar):
@@ -726,7 +794,7 @@ def _sidecars(tarball, checksum, sidecar):
         raise InstanceBackupError("manifest-invalid") from error
     _require(len(recorded) == 2 and SHA256.fullmatch(recorded[0]) is not None and recorded[1] == tarball.name,
              "checksum-file-invalid")
-    _require(isinstance(outer, dict) and outer.get("schema") == SCHEMA and isinstance(outer.get("tarball"), dict),
+    _require(isinstance(outer, dict) and outer.get("schema") in SCHEMAS and isinstance(outer.get("tarball"), dict),
              "manifest-invalid")
     return recorded[0], outer
 
@@ -750,6 +818,7 @@ def verify(prefix, *, workdir=None):
     return {"command": "verify", "ok": True, "tarball": outer["tarball"], "totals": embedded["totals"],
             "stores": [{key: entry[key] for key in ("name", "kind", "revision", "records")}
                        for entry in embedded["stores"]],
+            **({"vault": embedded["vault"]} if "vault" in embedded else {}),
             "options": embedded["options"], "searchable_restore_ready": embedded["searchable_restore_ready"],
             "archive_deletion_safe": embedded["archive_deletion_safe"], "readiness": embedded["readiness"]}
 

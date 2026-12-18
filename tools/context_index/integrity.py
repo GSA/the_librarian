@@ -126,7 +126,8 @@ def audit(root, *, workers=WORKERS, limit=1000, stores=()):
 
     ``checked`` counts files hashed, ``mismatches`` all found, ``listed`` those in ``items``. Each of
     ``stores`` (a ``DocumentStore`` bound through the substrate identity map) also has every bound blob hashed
-    against the catalog pin, and its mismatches are reported the same way.
+    against the catalog pin, and its mismatches are reported the same way; a bound file that is absent locally is
+    then left to that check.
     """
     root = no_symlinks(Path(root))
     with pins.snapshot(root, write=False) as snapshot:
@@ -142,6 +143,12 @@ def audit(root, *, workers=WORKERS, limit=1000, stores=()):
     checked = len(rows)
     if stores:
         from tools.substrate import identity_map  # lazy: it imports this module
+        # An original a store holds may be absent here (a split backup restores the vault separately): the store's
+        # own hash check against the same pin covers it, so its local absence is not reported twice.
+        held = {row["artifact_id"] for store in stores for row in identity_map.bindings(root, backend_kind=store.name)}
+        kept = [m for m in mismatches if not (m["problem"] == "missing" and m["record"] in held)]
+        checked -= len(mismatches) - len(kept)
+        mismatches = kept
         for store in stores:
             listed, _, count = identity_map.audit(root, store, limit=sys.maxsize)
             mismatches += listed
@@ -204,19 +211,29 @@ def read_verified(root, relative):
                              "found": found})
 
 
+def _store(args):
+    """The audit to run: the local one, or with ``--backend docbank`` the local files plus every blob the document
+    bank holds for a bound original (the check that closes a split-backup restore, Kata r40f)."""
+    from tools.substrate import registry  # lazy: the local backend imports this module
+    backend = getattr(args, "backend", "local")
+    store = registry.document_store(backend, root=Path(args.root))
+    if backend == "local":
+        return store.audit_integrity
+    return lambda *, workers, limit: audit(Path(args.root), workers=workers, limit=limit, stores=[store])
+
+
 def run_audit(args):
     """``audit``, and with ``--record`` the result recorded for the index it was started against."""
     from tools import policy
-    from tools.substrate import registry  # lazy: the local backend imports this module
-    store = registry.document_store(root=Path(args.root))
+    run = _store(args)
     if not args.record:
-        return store.audit_integrity(workers=args.workers, limit=args.limit)
+        return run(workers=args.workers, limit=args.limit)
     root = no_symlinks(Path(args.root))
     db = validate_db_path(root, args.db or root / policy.validate_instance_roots(root)["context_index_db"])
     if not db.is_file():
         raise IndexError_(f"Index missing: {db}; build it before recording an audit")
     before, started = flags.identity(db), datetime.now(timezone.utc).isoformat(timespec="seconds")
-    report = store.audit_integrity(workers=args.workers, limit=sys.maxsize)
+    report = run(workers=args.workers, limit=sys.maxsize)
     report["recorded"] = flags.record(db, report, started, before)
     report["items"] = report["items"][:args.limit]
     report["listed"] = len(report["items"])
@@ -235,6 +252,8 @@ def parser():
                       help="Record the result beside the index (<index>.integrity.json) so reads flag the "
                            "affected documents; the only thing written, and never inside the data roots")
     full.add_argument("--db", type=Path, help="Index database to record against (default: the instance's)")
+    full.add_argument("--backend", choices=("local", "docbank"), default="local",
+                      help="docbank: also hash every blob the bank holds for a bound original (config/docbank.local.json)")
     check = commands.add_parser("check", help="Verify named retained files against their catalog pins")
     check.add_argument("paths", nargs="+")
     return value

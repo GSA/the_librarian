@@ -1,7 +1,8 @@
 """A small HTTP client for a docbank daemon (Kata 34vb): standard library only, body-free errors.
 
 The daemon URL and API key are deployment data. They come from the instance's ignored
-``config/docbank.local.json`` (``{"url": ..., "api_key_file": ..., "vault_root": ...}``) or from explicit
+``config/docbank.local.json`` (``{"url": ..., "api_key_file": ..., "vault_root": ..., "backup_repo": ...}``; ``backup_repo`` is the daemon-host
+directory of the vault's backup repository, used only by the ``docbank`` Backup backend) or from explicit
 arguments, never from the repository. ``api_key_file`` is relative to the instance root or absolute and must
 not be readable by group or others. A plain ``http`` URL is accepted only for a loopback host, so the key never
 crosses a network in the clear.
@@ -22,11 +23,12 @@ from tools.substrate.errors import (
     STALE_REVISION)
 
 CONFIG_FILE = "config/docbank.local.json"
-CONFIG_FIELDS = {"url", "api_key_file", "vault_root"}
+CONFIG_FIELDS = {"url", "api_key_file", "vault_root", "backup_repo"}
 DEFAULT_VAULT_ROOT = "/librarian"
 MAX_CONFIG = 8192
 MAX_LINE = 65536
 TIMEOUT = 120
+BACKUP_TIMEOUT = 3600  # a capture, verification or restore reads every byte
 
 
 class _Response(http.client.HTTPResponse):
@@ -176,6 +178,20 @@ class Client:
         if response.status not in expect:
             raise refusal(response)
         return response
+
+
+def connect(root=None, *, url=None, api_key=None, api_key_file=None, timeout=TIMEOUT):
+    """A ``Client`` from explicit arguments, else the instance's ``config/docbank.local.json``. An explicit
+    argument is never replaced by the file: an empty or invalid one is ``backend-config``."""
+    settings = load_config(root) if root is not None else {}
+    url = settings.get("url") if url is None else url
+    key_file = settings.get("api_key_file") if api_key_file is None else api_key_file
+    if key_file is not None and (not isinstance(key_file, str) or not key_file):
+        raise _config_failure("The API key file path is empty or not a string")
+    if api_key is None and key_file is not None:
+        path = Path(key_file)
+        api_key = read_key(path if path.is_absolute() or root is None else Path(root) / path)
+    return Client(url, api_key, timeout=timeout)
 
 
 def problem_code(response):

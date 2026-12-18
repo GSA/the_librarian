@@ -24,6 +24,7 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
+- [Docbank backup split](docbank-backup-split.md): the vault in docbank, the Librarian stores local, and the restore order (Kata r40f).
 - [Docbank DocumentStore backend](docbank-document-store.md)
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages, and the pre-upgrade ledger check (Kata y686).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
