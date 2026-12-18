@@ -2,7 +2,7 @@
 
 Registry semantics are tested with small synthetic registries; the shipped registry runs its real,
 synthetic fixtures. Runtimes that are not provisioned here (Docling, LibreOffice) must read
-``unsupported`` rather than pass; CI runs the full report with them (docling.yml, libreoffice.yml).
+``unsupported`` rather than pass; CI runs the full report with LibreOffice (libreoffice.yml).
 """
 import contextlib
 import io

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Provision the pinned Docling runtime and model assets under tools/extraction/.local
-# (the layout tools/extraction/README.md describes). Used by .github/workflows/docling.yml;
+# (the layout tools/extraction/README.md describes). Used by the Containerfile and by operators;
 # every asset is re-verified against the size and SHA-256 pins by `docling_adapter.inspect`.
 set -euo pipefail
 unset PYTHONPATH  # a stray path must not satisfy pip requirements the venv itself lacks
