@@ -101,14 +101,9 @@ supersedes the daily full check kept by Kata qwtp (D2).
   | Old review-event rows edited while the head, counts and change counter are made to look like a commit | the same audits (and publication, which reads with `full=True`) |
   | An actor who rewrites the file and its unkeyed receipt so they agree | the same audits; not a defense against that actor |
 
-  Evidence: `tests/test_catalog_identity_binding.py` (`test_a_new_utc_day_replays_nothing`,
-  `test_residual_identity_restoring_edit_is_served_until_an_audit_whatever_the_day`),
-  `tests/test_catalog_delta_commit.py`
-  (`test_first_write_of_each_day_no_longer_replays_so_a_forged_receipt_is_found_by_the_audit`),
-  `tests/test_review_event_memo.py` (`test_residual_does_not_expire_with_the_utc_day_but_a_new_process_and_an_audit_find_it`),
-  `tests/test_review_event_receipt.py` (a new process replays nothing and verifies only the delta,
-  stored lookups equal replayed ones, every receipt defect is a miss, an audit re-baselines and a
-  failing one removes the receipt), `tests/test_store_audit.py`.
+  Evidence: `tests/test_catalog_identity_binding.py`, `tests/test_catalog_delta_commit.py`,
+  `tests/test_review_event_memo.py`, `tests/test_review_event_receipt.py` and
+  `tests/test_store_audit.py`.
 - **First write of a day.** The writer's replay under the lock is gone when a receipt covers the
   file; what remains under the lock is the daily snapshot itself (serialize, write, fsync, hash,
   retention). The snapshot is the image of a validated transaction, so it is not replayed; whether
@@ -231,13 +226,7 @@ synthetic documents the two scans were about half of the time per document).
   check any more (Kata 91h5), so the window is the audit interval the owner schedules. Everything else refuses at the next read or write: SQLite edits, raw
   same-size `pwrite`s (even with mtime restored, because `utime` moves ctime), a
   replaced file, a restored older file.
-- Evidence: `tests/test_catalog_identity_binding.py` (`test_raw_same_size_edit_is_refused`,
-  `test_raw_edit_with_restored_mtime_is_refused_because_utime_moves_ctime`,
-  `test_residual_identity_restoring_edit_is_served_until_an_audit_whatever_the_day`,
-  `test_audit_always_replays`), `tests/test_catalog_delta_commit.py`
-  (`test_forged_receipt_for_other_bytes_does_not_vouch_for_tampered_bytes`,
-  `test_first_write_of_each_day_no_longer_replays_so_a_forged_receipt_is_found_by_the_audit`,
-  `test_documented_residual_forged_receipt_is_trusted_until_an_audit`).
+- Evidence: `tests/test_catalog_identity_binding.py` and `tests/test_catalog_delta_commit.py`.
   The ledger has no receipt to forge: writers check structure only (see "Intake ledger"), and that
   residual is pinned by `CadenceTests` as above (Kata yy1k, qwtp).
 - **Never close a descriptor on a database file while a connection to it is open
@@ -454,21 +443,10 @@ flags an unexpected change; it does not defend against one in real time, on ever
     never *published* is unchanged (build refuses). Freshness still does not read files, so a change
     made after the last recorded audit is not flagged until the next one (the audit schedule bounds it;
     `read_verified` still refuses one file at a time).
-  - Evidence (`tests/test_integrity_flags.py`):
-    `::test_a_changed_file_flags_its_document_and_every_other_document_still_serves`,
-    `::test_a_changed_original_flags_the_documents_extracted_from_it`,
-    `::test_a_changed_original_flags_only_its_own_renditions`,
-    `::test_every_flagged_document_is_recorded_however_many_files_changed`,
-    `::test_low_confidence_exclude_and_last_treat_a_flagged_document_like_any_low_one`,
-    `::test_a_clean_re_audit_clears_the_flag`, `::test_a_rebuilt_index_does_not_inherit_the_old_report`,
-    `::test_a_forged_foreign_or_unsafe_report_means_no_flags`,
-    `::test_the_audit_does_not_record_for_an_index_replaced_while_it_ran`,
-    `::test_without_a_recorded_audit_status_says_so_instead_of_implying_clean`,
-    `::test_flagged_documents_are_listed_up_to_a_cap_with_the_rest_counted`,
-    `::test_get_many_labels_each_document_and_the_legend_explains_the_reason`,
-    `::test_the_progress_panel_counts_and_lists_the_flagged_documents_with_the_resolution`,
-    and `PublicationTests::test_a_build_refuses_every_changed_selected_file_at_once_and_keeps_the_prior_index` and
-    `::test_a_missing_extraction_and_a_changed_original_are_both_named`.
+  - Evidence: `tests/test_integrity_flags.py` (a changed file flags only its own document and the
+    renditions extracted from it, every flagged document is recorded, a clean re-audit clears the flag,
+    forged or foreign reports mean no flags, no audit status is never reported as clean, and
+    `PublicationTests` for the build refusal).
 - **Verified reads.** `integrity.read_verified(root, path)` opens one retained file, checks its SHA-256
   against the catalog's current pin (one hash per file actually opened) and returns the bytes or raises
   `IntegrityMismatch` with the same report entry. Any retrieval that opens an original or retained
@@ -637,15 +615,10 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   claim in one transaction, so the intent is durable whenever the attempt is), and to *record* (write the
   evidence, settle the attempt and stage, drop the claim). Preparing the intent and running the effect happen
   between them with no ledger lock, so `progress`, a second `ingest` and `qualify` proceed during extraction,
-  catalog revisions and file syncs. Measured with `tools/diagnostics/batch_ingest_benchmark.py` (2,000-document
-  seed, 100 new synthetic text documents, run back to back on one host against the tree before this change and
-  this one; it reports `ledger_lock_*`: holds, held ms per document, share of wall, longest hold): at `batch_size=50`
-  the lock was held 73% of the run (16.5 ms per document, longest hold 435 ms) and is held 13% (2.8 ms per
-  document, longest hold 51 ms); at `batch_size=1` 83% before and 35% now. Wall time is unchanged within noise
-  for one process (the work is the same; what changes is who can run beside it). The one-at-a-time path takes
-  the lock 15 (before) to 21 (now) times per document for ledger reads and writes, so use batches. Absolute
-  times vary with host load; the shares are the comparison. Documents of the text family are all this
-  harness has: the longer a stage's native work (a conversion of seconds), the larger the share released.
+  catalog revisions and file syncs. Measured with `tools/diagnostics/batch_ingest_benchmark.py`
+  (`ledger_lock_*`): the lock was held 73% of a `batch_size=50` run before this change and 13% after,
+  with wall time unchanged within noise; the one-at-a-time path takes the lock more often per
+  document, so use batches. The numbers are in Kata 527a.
   - *Claim.* The `claims` table (one row per stage with an unfinished attempt: `owner`, `lease_until`, and the
     attempt's cycle and ordinal) is additive: a ledger created before it gets exactly that table from the next
     writer to open it (as the correction index was), a stage with no row is unclaimed, and `audit` and the
@@ -685,12 +658,9 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   - *Crash model.* A kill after the begin commit leaves an unfinished attempt with a claim whose owner is dead;
     the restart takes it over at once, uncharged. A kill mid-effect or before the record commit is the same
     state; the effect is completed or found complete by its markers. A kill during the begin commit leaves
-    nothing (one transaction). Evidence: `tests/test_intake_claims.py` (the lock is free during prepare and
-    effect; live claim skipped; expired claim taken over once uncharged; a process that outlives its lease records
-    nothing, for success and for failure; a dead owner taken over at once; a ledger without the table gains it with its data; two
-    processes, one in native work; chunk skip, takeover and kill; no native step of an ingest runs under the lock; `qualify` keeps
-    it for its stages), `tests/test_intake_batch.py` `CrashInjection` (kills before and after the effect of a
-    one-document run, with the lock released).
+    nothing (one transaction). Evidence: `tests/test_intake_claims.py` (lock free during prepare and
+    effect, live claim skipped, takeover of an expired or dead claim, no recording after a lost lease,
+    kills mid-chunk) and `tests/test_intake_batch.py` `CrashInjection`.
 - The writer lock is polled non-blocking with jitter for at most
   `LIBRARIAN_INTAKE_LOCK_WAIT_SECONDS` (default 30, max 3600; invalid values refuse)
   and the same value is the SQLite busy timeout. Exceeding it, or a transient SQLite
@@ -715,9 +685,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   is reported `unvalidated` instead (Kata 8as8). `progress-serve` (`progress_serve.Latest`) renders one page at a time, shares the
   result with requests that arrive meanwhile and reuses one younger than a second;
   the report adds finished-attempt rates (1/5/15 min) and attention grouped by
-  cause. A 125,000-request synthetic ledger rendered in 11 s and 1.5 GB before and
-  renders in 0.15 s unchanged, about 2 s after a commit and 4.5 s cold, at about
-  140 MB (`tools/diagnostics/progress_benchmark.py`).
+  cause. Scale measurements: `tools/diagnostics/progress_benchmark.py` (figures in the Kata and PR).
 - `progress` counts only correction-chain heads. It reads the set of requests that
   some other request names in `correction_of` once per pass (`SELECT DISTINCT`, no
   per-row probe), still verifies those rows with their page, and leaves them out of
@@ -743,12 +711,10 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   and index sections report publication. The funnel sums to `documents.documents`; document attention groups are formed from the
   deciding request's code. Without the `docs` table the source is `requests` and rendition
   staleness is not detected. Publication requests are reported in `publications`, not as
-  documents; request-level counts, rates, attention and `recent` are kept. At 77,000 documents
-  and 324,000 requests (60% with an older-policy head) a cold render took 10 s at about 250 MB
-  peak RSS against 9.3 s and 150 MB before; a cached render is unchanged. Tests: `DocumentTests`
+  documents; request-level counts, rates, attention and `recent` are kept. Tests: `DocumentTests`
   in `tests/test_intake_progress.py` (older-policy and old-rendition heads superseded, one count
-  per document across extract and register requests, the cached pass agrees, the docs-absent
-  fallback, a corrected submission, and a differently named correction the `docs` row names).
+  per document across extract and register requests, the docs-absent fallback, a corrected
+  submission). Cold-render measurements are in Kata nbta.
 - `store.verify` keeps one memo of the previous successful pass keyed by exact
   request bytes and artifact text with the digest they were proven to have, capped
   at `store.MEMO_BYTES` (128 MiB of keys). A hit needs identical bytes and an

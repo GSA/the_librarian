@@ -218,19 +218,14 @@
   Evidence: `tests/test_workspace.py::WorkspaceTests::test_version_pinned_get_returns_stale_without_text_on_source_hash_mismatch`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Section outline and complete-section paging (Kata rv07).** `outline LOCATOR` (MCP `outline`)
-  lists the headings under a document or section with locator, depth, parent, line range and sizes
-  (`characters` with subsections, `own_characters` for the lead-in), read from the index sections table,
-  so every listed locator resolves with `get`. A rendition lists its heading spans (depth 0). `get
-  --offset N` (MCP `offset`) returns one page: the longest run of whole physical lines of the requested
-  text from character offset `N` whose text plus its complete required context fits `--max-chars`
-  (found by binary search, since context only grows with the lines taken). The `page` block reports
-  `offset`, `next_offset`, `complete`, `total_characters`, `characters`, `context_characters`. Pages
-  reassemble the section exactly; context is fitted per page and never truncated, and a budget below
-  context plus one line, an offset not on a line boundary or past the end, and an over-budget output are
-  refused. Corrections are placed against the whole section and shown on each page whose lines hold the
-  claim's words, so a claim cut by a boundary marks both pages. A pin or superseded locator is resolved
-  before paging (same code as `get`), so a stale or superseded read returns its text-free status.
-  Omitting `offset` leaves `get` unchanged. Docling records are single units (no physical lines).
+  lists headings from the index sections table, so every listed locator resolves with `get`. `get
+  --offset N` (MCP `offset`) returns the longest run of whole physical lines from character offset
+  `N` whose text plus its complete required context fits `--max-chars` (found by binary search,
+  since context only grows with the lines taken). Context is fitted per page and never truncated;
+  a budget below context plus one line, an offset not on a line boundary or past the end, and an
+  over-budget output are refused. A pin or superseded locator is resolved before paging (same
+  code as `get`). Omitting `offset` leaves `get` unchanged; Docling records are single units.
+  Response shape: [tools/context-mcp/README.md](../../../tools/context-mcp/README.md#section-outline-and-paged-reads).
   Evidence: `tests/test_paging.py` (`Outline`, `Paging`, `PagingCorrections`),
   `tests/test_workspace.py::WorkspaceTests::test_markdown_rendition_pages_reassemble_exactly_and_outline_its_headings`,
   `tests/test_mcp.py::MCP::test_mcp_uses_instance_local_selection_and_storage_roots`,
@@ -250,15 +245,14 @@
   and write nothing; no MCP tool writes to Kata (Kata r9bd).
   Evidence: `tests/test_evidence.py::DocumentEvidence`, `::RenditionEvidence`.
 - **Numeric conflict candidates** (Kata zwx6). `find-conflicts QUERY` (MCP `find_conflicts`,
-  `tools/context_index/conflicts.py`) reads the literal search hits (at most 20) and, for each
-  sentence containing every query term, extracts money, percentage, duration and dated-with-year
-  quantities, normalizes units within one dimension (one currency; fixed-length durations in seconds;
-  calendar durations in months; business days) and reports a candidate when two sentences from different
-  documents each hold a value the other lacks and share enough surrounding words. Each side carries its
-  locator, source hash, receipt, the hit's confidence, the catalog ingestion time (`source_dates`; the
-  document's own date is not extracted) and the sentence as `{untrusted_text: ...}`. It never writes,
-  calls a model or records a correction, and an empty result is not agreement. The module is part of
-  the engine fingerprint (an existing index is rebuilt once). Evidence: `tests/test_conflicts.py`
+  `tools/context_index/conflicts.py`) extracts unit-bearing quantities from the sentences of the
+  literal search hits (at most 20) and reports a candidate when two sentences from different
+  documents each hold a value the other lacks and share enough surrounding words; different
+  dimensions never conflict. It never writes, calls a model or records a correction, and an empty
+  result is not agreement. The module is part of the engine fingerprint (an existing index is
+  rebuilt once). Normalization rules and response fields:
+  [tools/context-mcp/README.md](../../../tools/context-mcp/README.md#numeric-conflict-candidates).
+  Evidence: `tests/test_conflicts.py`
   (`QuantityTests`; `FindConflictsTests::test_different_values_for_the_same_subject_are_one_candidate_with_evidence`,
   `::test_identical_values_and_formats_are_not_a_conflict`,
   `::test_each_quantity_type_conflicts_in_its_own_dimension`,
@@ -286,20 +280,11 @@
   from their saved findings, makes no model call, stages a correction for each
   that now qualifies (the ledger stays append-only) and selects it under the
   shared manifest's capacity. Model traffic stays within the
-  configured provider and redirects are refused. Evidence:
-  `tests/test_standing.py` (`test_fabricated_success_without_inspection_is_not_qualified`,
-  `test_confidence_never_yields_verification`, `test_prohibited_scope`,
-  `test_accepted_review_with_reported_issues_qualifies_and_attaches_them`,
-  `test_rejected_and_deferred_stay_so_even_with_reported_issues`,
-  `test_issues_never_rescue_incomplete_inspection`,
-  `test_issues_never_override_a_conflicting_review`,
-  `test_every_issue_is_recorded_or_the_truncation_is_stated`,
-  `test_retrieval_surfaces_the_issues_a_qualified_document_carries`,
-  `test_advisory_references_do_not_block_...`),
+  configured provider and redirects are refused. Evidence: `tests/test_standing.py` (no
+  qualification from fabricated or uninspected success, issues never rescuing incomplete inspection
+  or a conflicting review, every issue recorded or truncation stated),
   `tests/test_intake_cohort.py::RecoverUnresolvedEvidenceTests`, `tests/test_model_review.py`
-  (`test_v2_criteria_prompt_records_embedded_instructions_and_sparse_records`,
-  `test_control_task_must_not_be_accepted` covers a synthetic injection control,
-  `test_redirects_are_refused`, `test_usai_transport_refuses_unconfigured_models_and_providers`).
+  (embedded-instruction criteria, synthetic injection control, redirect and provider refusal).
 - **Low-confidence information is published and marked, not withheld** (owner direction, Kata
   chwz). Every indexed document has a `confidence-v1` label `{"level": "normal"|"low",
   "reasons": [{"code", "details"}]}`, stored in the index's `document_confidence` table and
@@ -344,15 +329,8 @@
   then qualifies with reasons `complete-inspected-scope`, `reviewer-deferred-low-confidence` and
   an event `Reviewer-deferred:` statement. `reject`, incomplete inspection and every other gate
   still stop it; deferrals reviewed under an older policy are not touched. Evidence:
-  `tests/test_standing.py` (`test_opted_in_deferral_qualifies_as_low_confidence`,
-  `test_deferral_opt_in_never_rescues_rejection_or_the_other_gates`,
-  `test_noted_issues_and_machine_reading_mark_text_low_confidence`,
-  `test_opted_in_deferral_publishes_visibly_marked_low_confidence`,
-  `test_deferral_opt_in_is_a_contract_checked_stage_argument`,
-  `test_text_renditions_are_normal_and_rendition_kinds_map_to_reasons`,
-  `test_open_correction_hook_adds_a_reason_to_an_existing_label`,
-  `test_an_index_without_the_confidence_table_is_stale`),
-  `tests/test_intake_cohort.py::DeferredLowConfidenceTests`,
+  `tests/test_standing.py` (deferral opt-in, confidence reasons, open-correction hook, stale index
+  without the confidence table), `tests/test_intake_cohort.py::DeferredLowConfidenceTests`,
   `tests/test_intake_upload.py::test_agent_generated_origin_is_declared_in_a_v2_sidecar_and_labels_low_confidence`,
   `tests/test_mcp.py::test_mcp_uses_instance_local_selection_and_storage_roots`.
 - **Claim corrections mark indexed claims shaky or confirmed without editing them** (owner
@@ -563,25 +541,9 @@
   removed entry removed: `cohort_review._superseded` reports it `review-superseded` and
   `qualify` does not restore it, and publication refuses a manifest entry that cites a
   superseded review. Receipts, originals and renditions are not touched; `publish` is run
-  afterwards. Evidence: `tests/test_intake_exclusions.py`
-  (`test_excluded_files_are_never_sent_to_the_model_nor_selected_but_are_reported`,
-  `test_ingest_gives_excluded_files_receipts_and_never_extracts_them`,
-  `test_dry_run_is_the_default_writes_nothing_and_reports_by_rule`,
-  `test_apply_removes_only_the_matching_selections_and_keeps_every_receipt`,
-  `test_apply_is_idempotent_and_a_rerun_changes_nothing`,
-  `test_a_crash_after_the_log_but_before_the_events_is_finished_by_a_rerun`,
-  `test_a_crash_after_the_events_but_before_the_manifest_rewrite_is_finished_by_a_rerun`,
-  `test_a_deselected_entry_is_not_selected_again_by_a_rerun_or_a_policy_bump`,
-  `test_publish_after_deselect_serves_only_what_is_left`,
-  `test_byte_identical_selections_across_receipts_are_reported_as_groups_without_removing`,
-  `test_dedupe_never_removes_the_last_copy_when_a_rule_removes_the_others`,
-  `test_a_selection_survives_its_file_changing_or_becoming_unadmittable_while_excluded`,
-  `test_dedupe_finds_groups_from_the_catalog_without_the_docs_table`,
-  `test_path_class_ranks_plain_before_archive_before_build_before_vcs`,
-  `test_dedupe_keeps_the_plain_path_over_a_lower_receipt_under_vcs_internals`,
-  `test_equal_path_classes_still_keep_the_lowest_receipt`,
-  `test_a_group_with_only_poor_paths_is_still_kept_once`,
-  `test_a_rule_removal_still_wins_over_path_preference`).
+  afterwards. Evidence: `tests/test_intake_exclusions.py` (a test per behavior above: dry run by
+  default, idempotent rerun, a crash after the log or after the events finished by a rerun, no
+  re-selection by a rerun or policy bump, dedupe never removing the last copy, path-class ranking).
 - **Agent-written context is a cohort with a declared origin** (Kata 2ket). `cohort
   classify|ingest|qualify --agent-origin FILE` (`tools/intake/agent_origin.py`) reads a private
   version-1 origin file (`generator`, optional `source_repository`, `provenance` `git|none`,
@@ -601,15 +563,7 @@
   REPO@COMMIT:PATH`, and search hits with that reason carry `origin: "agent-generated (...)"`.
   A different declaration for unchanged bytes is `receipt/submission_conflict`. The label
   detail and search field change the index engine fingerprint, so an existing index is rebuilt
-  once; no extraction identity changes. Evidence: `tests/test_intake_agent_origin.py`
-  (`test_origin_selects_included_files_and_reports_excluded_ones_unread`,
-  `test_a_symlinked_include_is_refused_not_followed`,
-  `test_git_provenance_declares_last_commit_and_date_and_leaves_the_tree_untouched`,
-  `test_expanded_archive_members_are_declared_with_their_archive_files_commit`,
-  `test_a_deleted_then_recreated_file_is_uncommitted`,
-  `test_git_provenance_needs_the_repository_root`,
-  `test_qualified_agent_context_is_low_confidence_and_labelled_in_search_and_get`,
-  `test_classify_cli_reports_the_declared_origin_for_a_dry_run`),
+  once; no extraction identity changes. Evidence: `tests/test_intake_agent_origin.py`,
   `tests/test_intake_upload.py::test_agent_declaration_may_name_its_source_repository`.
 - **Copies of agent-written context are reported, not detected at intake** (Kata rqr2).
   `cohort agent-copies --agent-system S` (`tools/intake/agent_copies.py`) reads the intake
@@ -623,17 +577,7 @@
   paths and is accepted by `deselect --receipts-file`, so removing the copies stays an explicit
   owner action. Carrying the `agent-generated` reason onto a copy automatically is not built:
   that would assert authorship from similarity and change a submission's identity after the fact.
-  Evidence: `tests/test_intake_agent_copies.py`
-  (`test_identical_and_near_identical_copies_of_agent_files_are_reported_by_path_tail`,
-  `test_a_path_tail_alone_is_not_a_copy_and_counts_are_body_free`,
-  `test_a_threshold_decides_what_near_identical_means`,
-  `test_an_agent_origin_copy_is_not_reported_as_undeclared`,
-  `test_many_repeated_lines_are_compared_in_bounded_time`,
-  `test_a_retained_original_that_no_longer_matches_its_ledger_hash_is_not_evidence`,
-  `test_a_selected_receipt_replaced_by_a_newer_one_is_still_reported_with_a_manifest`,
-  `test_the_report_marks_copies_that_are_selected_and_writes_nothing`,
-  `test_the_report_feeds_deselect_as_a_receipts_file`,
-  `test_cli_prints_counts_and_writes_the_private_report_with_paths`).
+  Evidence: `tests/test_intake_agent_copies.py`.
 - **Markdown renditions are searched by heading span as well as by record** (Kata q886). The
   index stores one section per extraction record (a line of a text, converted, MHTML or page
   rendition), and literal search needs every query word in one section, so a passage whose words
@@ -650,12 +594,9 @@
   dropped when either is a heading span (`_without_overlaps`, fetching more rows until `limit`
   are kept), and `low_confidence_excluded` counts a heading span containing a matching record once
   (`_passages`). The change alters the engine fingerprint, so an existing index is rebuilt once.
-  Evidence: `tests/test_workspace.py::WorkspaceTests::test_markdown_rendition_heading_section_matches_terms_on_different_lines`,
-  `::test_heading_hit_is_not_repeated_by_its_own_line_hits`,
-  `::test_overlap_filter_keeps_nested_markdown_document_hits`,
-  `::test_low_confidence_exclusion_counts_a_heading_passage_once`,
-  `::test_plain_text_rendition_gets_no_heading_sections`,
-  `::test_long_heading_span_is_split_into_whole_record_chunks`.
+  Evidence: `tests/test_workspace.py::WorkspaceTests` (`test_markdown_rendition_heading_section_*`,
+  `test_heading_hit_is_not_repeated_by_its_own_line_hits`, `test_overlap_filter_*`,
+  `test_long_heading_span_is_split_into_whole_record_chunks`).
 - **Only an absent registration is `unregistered-rendition`.** The standing check reads a
   receipt's registration from one catalog state. The catalog raises `MissingRecord` for an absent
   record or receipt, and only that, or a malformed receipt ID, yields the `unregistered-rendition`
@@ -669,10 +610,8 @@
   `unregistered-rendition` as a correction once `standing.registered` confirms the binding. The
   correction reuses the saved findings, so it makes no model call, and a still-absent
   registration is left as it is. Evidence: `tests/test_standing.py::test_only_an_absent_registration_is_unregistered`,
-  `tests/test_intake_cohort.py::test_unreadable_catalog_stops_qualify_without_saving_an_outcome`,
-  `::test_malformed_catalog_stops_qualify_without_saving_an_outcome`,
-  `::test_unpermitted_catalog_stops_qualify_without_saving_an_outcome`,
-  `::test_review_saved_as_unregistered_is_corrected_once_the_catalog_confirms_it`.
+  `tests/test_intake_cohort.py` (`test_*_catalog_stops_qualify_without_saving_an_outcome`,
+  `test_review_saved_as_unregistered_is_corrected_once_the_catalog_confirms_it`).
 - **Review throughput is bounded by the operator's cap and changes no outcome.** `qualify
   --concurrency N` is the most model calls (HTTP attempts: a retry takes a slot again after its backoff wait and
   none is held while waiting) ever in flight. Every attempt of a run passes one

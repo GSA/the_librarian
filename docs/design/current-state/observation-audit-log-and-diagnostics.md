@@ -27,33 +27,15 @@
   The diagnostics log and the audit log are deliberately separate files and formats.
 - **Retrieval-quality evaluation** (`python -m tools.evals`, contract in
   `context/retrieval-evals.md`): a separate, explicit measurement, not derived from
-  the diagnostics or audit logs. Cases (`retrieval-eval-cases-v1`) live in the
-  ignored `config/evals.local.json` and are validated strictly before anything runs
-  (unknown or duplicate fields, duplicate ids and contradictory expectations are
-  refused). `generate` samples documents stratified by role, confidence level and
-  rendition format with a seed, and builds each known-item query from distinctive
-  terms of one indexed section (the FTS row's own title and text, since renditions
-  index a search text that differs from their stored record), passing over queries
-  already used or matching more than 200 sections so near-duplicates cannot share one;
-  the document is always findable while rank is left to the run; it replaces only that seed's
-  generated cases and is byte-identical when rerun on an unchanged index. `run`
-  calls the CLI's own `load_manifest`, `readonly`, `freshness` and `search` in
-  process, checking freshness once before and once after the whole batch (two
-  checks, not one per case) and refusing a stale index, or a claim-correction change
-  during the batch, without writing anything.
-  The scorecard (`retrieval-eval-scorecard-v1`, 0600 under the ignored
-  `tools/evals/.local/runs/`) is body-free: ids, closed failure codes, ranks,
-  counts, confidence levels, aggregates (hit@1, hit@k, recall@k, MRR, must-not
-  violations, absence accuracy, confidence-match rate, returned-confidence
-  distribution), timings and provenance hashes (index metadata, standing policy
-  identity without its scope, correction-store state, cases file, toolkit commit).
-  `compare` exits 1 on a metric drop beyond tolerance or on per-case regressions
-  above `--max-regressions`, and 2 on a scorecard missing a gated metric. Nothing reads a scorecard to change selection,
-  ranking or qualification. Evidence: `tests/test_evals.py`
+  the diagnostics or audit logs. Cases are validated strictly before anything runs;
+  `run` checks freshness once before and once after the whole batch and refuses a
+  stale index, or a claim-correction change during the batch, without writing
+  anything; the scorecard is body-free and 0600 under the ignored
+  `tools/evals/.local/runs/`; `compare` exits 1 on a regression and 2 on a malformed
+  scorecard. Nothing reads a scorecard to change selection, ranking or
+  qualification. Evidence: `tests/test_evals.py`
   (`test_refuses_malformed_cases`,
   `test_generation_is_deterministic_and_keeps_authored_cases`,
-  `test_near_duplicate_documents_do_not_share_a_known_item_query`,
-  `test_scores_hits_ranks_misses_must_not_absence_and_confidence`,
   `test_scorecard_is_body_free_and_private`,
   `test_stale_index_is_refused_without_a_scorecard`,
   `test_freshness_is_checked_once_before_and_once_after_the_batch`,
@@ -80,30 +62,23 @@
   `expose_catalog` and each audit record carries it. The adapter wraps model-written event text in
   `{untrusted_text: ...}` and adds `untrusted_text_notice`; stored events are byte-identical.
   Evidence: `tests/test_mcp_selection_boundary.py`.
-- **`omission` answers why one inbox path or receipt is not indexed (Kata e3ja, from the d30y finding).**
-  Before it, a miss was the same for every cause (`search --path` failed `Search path is not in the
-  selection`, `get` failed `Locator not indexed`) and the reasons lived only in the intake ledger or a run's
-  report: the exclusion rule name, a standing `rejected` attempt code, and every classification refusal
-  (`needs-reader`, `needs-runtime`, `unreadable`, `empty`, `over-limit`, skipped, unsafe), which had no receipt
-  and no ledger row. Intake now writes one body-free `omissions` row per `(system, path)` to the intake ledger
-  (`tools/intake/omissions.py`; additive, created by the next ledger writer like `claims`; columns `disposition`,
-  `reason` code, `receipt_id`, `seen`, `last_run`; no content, hash or size). `ingest` records refusals,
-  `excluded` (reason: rule id) and `failed`/`changed-since-intake`/`not-processed` outcomes for the whole inbox;
-  `qualify` records `pending-review`, `rejected`, `deferred` and `exception` (reason: review code);
-  `deselect --apply` records `deselected` (reason `rule:<id>`, `duplicate-of:<receipt>` or `receipt`). A
-  healthy path loses its row; replaying an unchanged inbox writes nothing; a path a later whole-inbox run no
-  longer finds keeps its row with `seen=0` and is answered `inbox_file: missing`. The table is an observation
-  of the inbox, not a function of the saved requests (a refused file has none), so it is not part of `docs`'
-  recompute: `cohort audit-omissions` recomputes the refusal and exclusion rows from a fresh `classify`, and
-  `cohort omissions-status` counts them. The MCP `omission` tool (`context_index omission`) opens the ledger
-  `mode=ro`, requires exactly one of `path` or `receipt`, refuses a stale index, and returns `indexed`,
-  `not-indexed` (disposition and reason) or `unknown`. `unknown` means nothing recorded the path; it is not
-  `not-indexed`. Scope follows `#azg7`: the caller names the item and nothing is listed; by default an answer
-  carries no system label, receipt ID, ledger state or `duplicate-of` target outside the published selection,
-  and `--expose-catalog` adds them (an exposed inbox path the caller did not supply is wrapped as
-  `{untrusted_text: ...}`). A file whose first run predates the table has no row until the next ingest run
-  (answered `unknown`). Evidence: `tests/test_omission_lookup.py` (a case per omission class, the scope,
-  moved/missing files, the old-ledger upgrade, audit) and `tests/test_omission_visibility.py`.
+- **`omission` answers why one inbox path or receipt is not indexed (Kata e3ja).**
+  Before it, every miss looked the same (`Search path is not in the selection`,
+  `Locator not indexed`) and the reasons lived only in the intake ledger. Intake now writes one
+  body-free `omissions` row per `(system, path)` to the ledger (`tools/intake/omissions.py`;
+  additive, created by the next ledger writer; no content, hash or size): `ingest` records
+  refusals, `excluded`, `failed`, `changed-since-intake` and `not-processed`; `qualify` records
+  `pending-review`, `rejected`, `deferred` and `exception`; `deselect --apply` records
+  `deselected`. A healthy path loses its row; a path a later whole-inbox run no longer finds keeps
+  it with `seen=0`. The table observes the inbox rather than the saved requests, so it is not part
+  of `docs`' recompute: `cohort audit-omissions` recomputes the refusal and exclusion rows and
+  `cohort omissions-status` counts them. The MCP `omission` tool opens the ledger `mode=ro`,
+  requires exactly one of `path` or `receipt`, refuses a stale index and answers `indexed`,
+  `not-indexed` or `unknown` (nothing recorded the path, which is not `not-indexed`). Scope
+  follows `#azg7`: by default no system label, receipt ID, ledger state or `duplicate-of` target
+  outside the published selection is returned; `--expose-catalog` adds them. Response shape:
+  [tools/context-mcp/README.md](../../../tools/context-mcp/README.md#why-is-a-path-not-indexed-omission).
+  Evidence: `tests/test_omission_lookup.py` and `tests/test_omission_visibility.py`.
 - **Agent findings** persist through the contribution/disposition contract
   (`agents/contributions.md`), which ends in a review, not through a trace store.
   No trace endpoint exists. The reasoning (an agent's own unsourced recollection
