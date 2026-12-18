@@ -2,6 +2,7 @@
 
 Skipped with a reason when no docbank binary (a build with section search and 65,536-version fences) is available.
 Every document is synthetic."""
+import json
 import sqlite3
 from contextlib import closing
 import unittest
@@ -315,3 +316,23 @@ class WithdrawnEvidence(DaemonCase):
         self.assertEqual({h.locator.partition("#")[0] for h in found.hits}, {self.path("garden.md")})
         with self.assertRaises(RetrieverFailure):
             reader.get(self.path("orbit.md") + "#orbit")
+
+
+class PublishCommand(DaemonCase):
+    def test_the_command_publishes_the_snapshot_and_reports_counts_only(self):
+        import io
+        from contextlib import redirect_stdout
+        fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n"}, correct=False)
+        (fixture.root / "config").mkdir(exist_ok=True)
+        (fixture.root / "config/docbank.local.json").write_text(
+            '{"url": "%s", "api_key_file": "docbank.key"}' % self.daemon.url)
+        key = fixture.root / "docbank.key"
+        key.write_text(self.daemon.key)
+        key.chmod(0o600)
+        docbank_snapshot.location(fixture.db).unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = docbank_snapshot.main(["--root", str(fixture.root), "--db", str(fixture.db), "publish"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["floors"], {"include": 1, "exclude": 1})
+        self.assertNotIn("Kepler", out.getvalue())

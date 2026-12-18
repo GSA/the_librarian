@@ -112,3 +112,33 @@ def load(db):
     except (KeyError, TypeError, ValueError):
         raise _refuse("The published docbank fence snapshot is inconsistent") from None
     return record
+
+
+def main(argv=None):
+    """``python -m tools.substrate.docbank_snapshot --root ROOT publish``: derive and write the snapshot for the
+    published index (run after ``build`` or ``standing-publish``); prints the counts, never a document."""
+    import argparse
+    from tools import policy
+    from tools.substrate import registry
+    parser = argparse.ArgumentParser(prog="python -m tools.substrate.docbank_snapshot", description=main.__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--db", type=Path)
+    parser.add_argument("command", choices=("publish", "status"))
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    db = index.validate_db_path(root, args.db or root / policy.validate_instance_roots(root)["context_index_db"])
+    try:
+        if args.command == "publish":
+            record = publish(root, db, registry.document_store("docbank", root=root).client)
+        else:
+            record = load(db)
+    except Exception as error:  # a refusal of any layer is one printed line and exit 1
+        print(f"docbank-snapshot: {type(error).__name__}: {error}")
+        return 1
+    print(json.dumps({"vault_uid": record["vault_uid"], "generation": record["generation"],
+                      "documents": len(record["documents"]), "floors": {k: len(v) for k, v in record["floors"].items()}}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
