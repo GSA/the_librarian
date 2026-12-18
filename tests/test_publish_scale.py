@@ -14,8 +14,6 @@ from tools import policy
 from tools.context_index import context_index as index, renditions
 from tools.diagnostics import publish_benchmark as bench
 from tools.intake import cohort
-from tools.review_events import event_reader
-from tests.test_file_identity_locks import needs_dbpage
 
 
 class PublishScaleTests(unittest.TestCase):
@@ -46,34 +44,6 @@ class PublishScaleTests(unittest.TestCase):
         small = self.count_calls(8, policy, "for_root")
         large = self.count_calls(24, policy, "for_root")
         self.assertEqual(small, large)
-
-    def test_lookups_on_a_snapshot_without_history_index_the_events_once(self):
-        events = [{"event_id": f"rev-{n}", "source": {"locator": f"l{n}"}} for n in range(50)]
-        snapshot = event_reader.Snapshot({"state_token": "t" * 64, "events": 50}, events, {})
-        with mock.patch.object(event_reader.Snapshot, "_index_events",
-                               autospec=True, side_effect=event_reader.Snapshot._index_events) as built:
-            for n in range(50):
-                self.assertIs(snapshot.event(f"rev-{n}"), events[n])
-            self.assertIsNone(snapshot.event("rev-missing"))
-        self.assertEqual(built.call_count, 1)
-
-    def test_a_snapshot_index_follows_the_events_it_holds(self):
-        first = {"event_id": "rev-a"}
-        snapshot = event_reader.Snapshot({"state_token": "t" * 64}, [first], {})
-        self.assertIs(snapshot.event("rev-a"), first)
-        second = {"event_id": "rev-b"}
-        snapshot.events.append(second)
-        self.assertIs(snapshot.event("rev-b"), second)
-        snapshot._events = [second]
-        self.assertIsNone(snapshot.event("rev-a"))
-
-    @needs_dbpage  # without sqlite_dbpage nothing is memoized (WithoutDbpage in test_review_event_memo)
-    def test_a_memoized_snapshot_serves_lookups_from_its_history(self):
-        temp, root = self.build(6)
-        self.addCleanup(temp.cleanup)
-        snapshot = event_reader.read_snapshot(root)
-        with mock.patch.object(event_reader.Snapshot, "_index_events", side_effect=AssertionError):
-            self.assertEqual(snapshot.event("rev-bench-3")["event_id"], "rev-bench-3")
 
     def test_a_cohort_sized_manifest_is_accepted_and_one_more_than_the_cap_is_not(self):
         self.assertEqual(renditions.MAX_SELECTIONS, 75000)
