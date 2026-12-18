@@ -16,7 +16,7 @@ from .contracts import IntakeError, decode, decode_request, digest, relative
 
 def suffix_of(fmt):
     """The reader-version suffix of a format's extraction request names (see ``cohort_ingest._extract``)."""
-    return registry.extractor("local").reader_version(fmt)
+    return registry.local_extraction().reader_version(fmt)
 
 
 def _sidecar(root, c, correlation):

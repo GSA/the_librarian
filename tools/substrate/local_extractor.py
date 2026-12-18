@@ -145,7 +145,7 @@ class LocalExtractor:
     def payload(self, format, content, name=""):
         """The engine's payload of ``content`` read as ``format`` (what ``extract`` wraps in a ``Rendition``).
 
-        Local only, not part of the port: intake's parse workers call it for the payload alone, so a parse is
+        Local adapter only (``registry.local_extraction``), not part of the port: intake's parse workers call it for the payload alone, so a parse is
         not encoded and hashed twice. A refusal raises ``ExtractionFailure``.
         """
         self._claimed(format)
@@ -224,7 +224,7 @@ class LocalExtractor:
     @staticmethod
     def lifecycle(format):
         """The module that prepares and registers ``format``'s rendition in the catalog: PDF pages, images, the
-        Office/RTF converter or the text-family extractor. Local only; it is not part of the port."""
+        Office/RTF converter or the text-family extractor. Local adapter only; it is not part of the port."""
         if format in pdf_pages.FORMATS:
             return pdf_pages
         if format in pdf_image.FORMATS:

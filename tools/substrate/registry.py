@@ -17,6 +17,16 @@ def _local_extractor(root=None, settings=None):
     return LocalExtractor(root, settings)
 
 
+def local_extraction(root=None, settings=None):
+    """The local extraction adapter: the ``local`` Extractor backend with the helpers only it has.
+
+    ``payload`` (the engine's payload without a ``Rendition`` wrapper), ``lifecycle`` (the module that prepares and
+    registers a format's rendition in the catalog) and ``reader_version`` (the request-name suffix) belong to
+    intake's catalog lifecycle, which is local by design, so they are not on the ``Extractor`` port. Callers that
+    need them ask for this adapter by name instead of for a port backend."""
+    return _local_extractor(root, settings)
+
+
 def _local_retriever(**context):
     from tools.substrate.local_retriever import LocalRetriever  # lazy: the local backend imports the index
     return LocalRetriever(**context)
