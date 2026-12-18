@@ -82,12 +82,12 @@ STANDING = {"policy_path", "policy_sha256", "rendition", "rendition_sha256",
 # Optional on standing-review/standing-select: present only when the operator opted a request in to
 # qualifying reviewer deferrals as low confidence, so requests staged without it are unchanged.
 DEFERRED_OPT_IN = "qualify-low-confidence"
+# Retired stage operations (Kata y686): a saved request that still holds one is refused by name rather
+# than as an unknown operation. See docs/design/legacy-docling-retirement.md for the pre-upgrade check.
+RETIRED_OPERATIONS = ("docling-prepare", "docling-verify", "docling-register")
 KINDS = ("receipt", "extraction", "review", "publication", "return")
 OPERATIONS = {
     "catalog-submit": ("receipt", {"records", "actor", "request_id", "expected_state", "reason"}),
-    "docling-prepare": ("extraction", {"receipt", "format_name", "artifacts_path", "python"}),
-    "docling-verify": ("extraction", {"receipt", "format_name", "artifacts_path", "python"}),
-    "docling-register": ("extraction", {"receipt", "format_name", "artifacts_path", "python", "actor", "expected_state"}),
     "extract-prepare": ("extraction", {"receipt", "format_name"}),
     "extract-register": ("extraction", {"receipt", "format_name", "actor", "expected_state"}),
     "review-append": ("review", {"value", "actor", "request_id", "expected_revision", "expected_state"}),
@@ -123,6 +123,7 @@ def decode_request(raw):
         identifier(stage["id"])
         require(stage["id"] not in seen)
         seen.add(stage["id"])
+        require(stage["operation"] not in RETIRED_OPERATIONS, "retired_operation")
         require(isinstance(stage["operation"], str) and stage["operation"] in OPERATIONS)
         kind, names = OPERATIONS[stage["operation"]]
         require(stage["kind"] == kind and KINDS.index(kind) >= previous)
@@ -133,15 +134,12 @@ def decode_request(raw):
             names = names | {"deferred"}
         fields(args, names)
         for key in names - {"records", "value", "expected_revision"}:
-            text(args[key], 4096 if key in {"artifacts_path", "python", "manifest", "db", "disposition_path", "policy_path", "rendition", "findings_path"} else 500)
+            text(args[key], 4096 if key in {"manifest", "db", "disposition_path", "policy_path", "rendition", "findings_path"} else 500)
         if "expected_revision" in args:
             require(type(args["expected_revision"]) is int and args["expected_revision"] >= 0)
         if "format_name" in args:
-            allowed = ({"text", "gemini-txt", "mhtml", "odt", "pdf", "image", "docx", "xlsx", "pptx", "vsdx",
-                        "rtf", "office-legacy"}
-                       if stage["operation"].startswith("extract-")
-                       else {"pdf", "image"})
-            require(args["format_name"] in allowed)
+            require(args["format_name"] in {"text", "gemini-txt", "mhtml", "odt", "pdf", "image", "docx", "xlsx",
+                                            "pptx", "vsdx", "rtf", "office-legacy"})
         for key in {"manifest", "db", "disposition_path", "policy_path", "rendition", "findings_path"} & names:
             relative(args[key])
         for key in {"disposition_sha256", "policy_sha256", "rendition_sha256", "findings_sha256"} & names:

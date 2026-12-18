@@ -3,7 +3,6 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import timedelta
 import errno
 import json
-from pathlib import Path
 import sqlite3
 import subprocess
 import xml.etree.ElementTree as ET
@@ -13,7 +12,7 @@ from tools import durable
 from tools.catalog import catalog_store as catalog
 from tools.review_events import event_reader
 from tools.review_events import event_history, event_store as events
-from tools.extraction import convert, docling_adapter as docling
+from tools.extraction import convert, docling_adapter as docling, docling_bridge
 from tools.extraction import extract
 from tools.extraction import pdf_image, pdf_pages
 from tools.context_index import context_index as index
@@ -60,7 +59,7 @@ def native_failure(error):
     return StageFailure("blocked", "native-input")
 
 
-NATIVE_ERRORS = (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling.bridge.BridgeError,
+NATIVE_ERRORS = (catalog.CatalogError, events.contract.ReviewError, docling.AdapterError, docling_bridge.BridgeError,
                  index.IndexError_, extract.ExtractionError, BadZipFile, ET.ParseError)
 # Exceptions the catch-all must leave alone: the runner classifies them (contention, the ledger's own
 # refusals), and an unreadable catalog deliberately stops the run rather than failing one file.
@@ -211,8 +210,8 @@ def _prepare(root, stage):
                     "operation": operation, "standing_policy": pinned}
         if operation == "await-ack":
             path = catalog.safe_path(root / args["disposition_path"])
-            raw = docling.bridge._read_source(path)
-            require(len(raw) <= 1024 * 1024 and docling.digest(raw) == args["disposition_sha256"], "changed_disposition")
+            raw = docling_bridge._read_source(path)
+            require(len(raw) <= 1024 * 1024 and docling_bridge.digest(raw) == args["disposition_sha256"], "changed_disposition")
             return {"operation": operation, "delivery_correlation": args["delivery_correlation"],
                     "disposition_sha256": args["disposition_sha256"]}
         if operation == "index-build":
@@ -226,11 +225,6 @@ def _prepare(root, stage):
         if operation.startswith("extract-"):
             module = extractor_for(args["format_name"])
             return extract_intent(operation, root, module.bundle(root, args["receipt"], args["format_name"]))
-        if operation.startswith("docling-"):
-            _, _, path, value, _ = docling._bundle(
-                root, args["receipt"], args["format_name"], Path(args["artifacts_path"]), Path(args["python"]))
-            return {"operation": operation, "run_id": value["run_id"], "source": value["source"],
-                    "rendition": path.relative_to(root).as_posix(), "extractor": value["extractor"]}
         raise StageFailure("blocked", "unsupported-stage")
 
 
@@ -386,26 +380,6 @@ def _execute_extract(root, operation, args, intent):
     return evidence
 
 
-def _execute_docling(root, operation, args, intent):
-    # The native lifecycle validates the pinned identity against its own
-    # snapshot, so one conversion per attempt decides the effect.
-    identity = {key: intent[key] for key in ("run_id", "source", "extractor")}
-    command = operation.removeprefix("docling-")
-    result = docling.run(root, command, args["receipt"], args["format_name"],
-                         Path(args["artifacts_path"]), Path(args["python"]),
-                         actor=args.get("actor"), expected_state=args.get("expected_state"),
-                         expected_identity=identity, rebase=True)
-    require(result["run_id"] == intent["run_id"] and result["rendition"] == intent["rendition"],
-            "changed_extraction_identity")
-    evidence = {"boundary": "extraction-" + command,
-                "run_id": result["run_id"], "rendition": result["rendition"],
-                "rendition_sha256": result["rendition_sha256"], "source_sha256": result["source_sha256"]}
-    if "catalog" in result:
-        evidence.update(committed_revision=result["catalog"]["committed_revision"],
-                        backup=result["catalog"]["backup"])
-    return evidence
-
-
 _STAGE_EXECUTORS = {
     "standing-review": _execute_standing_review,
     "standing-select": _execute_standing_select,
@@ -425,8 +399,6 @@ def _execute(root, stage, intent, previous=None, extra_guard=None):
             return executor(root, stage, intent, previous, extra_guard)
         if operation.startswith("extract-"):
             return _execute_extract(root, operation, stage["arguments"], intent)
-        if operation.startswith("docling-"):
-            return _execute_docling(root, operation, stage["arguments"], intent)
         raise StageFailure("blocked", "unsupported-stage")
 
 

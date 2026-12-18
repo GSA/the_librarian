@@ -24,14 +24,14 @@ from tools.intake import contracts, progress, progress_render, progress_serve, s
 SECRET = "SECRET-BODY-TEXT"
 LAYOUTS = (
     (("receipt", "catalog-submit", "receipt"),),
-    (("receipt", "catalog-submit", "receipt"), ("extraction", "docling-prepare", "extract")),
-    (("receipt", "catalog-submit", "receipt"), ("extraction", "docling-prepare", "extract"),
+    (("receipt", "catalog-submit", "receipt"), ("extraction", "extract-prepare", "extract")),
+    (("receipt", "catalog-submit", "receipt"), ("extraction", "extract-prepare", "extract"),
      ("review", "standing-review", "review")),
 )
 ARGUMENTS = {
     "catalog-submit": lambda n: {"records": [{"body": SECRET}], "actor": "bench", "request_id": f"req-{n}",
                                  "expected_state": "0" * 64, "reason": "synthetic"},
-    "docling-prepare": lambda n: {"receipt": f"D{n}", "format_name": "pdf", "artifacts_path": "x", "python": "p"},
+    "extract-prepare": lambda n: {"receipt": f"D{n}", "format_name": "pdf"},
     "standing-review": lambda n: {"policy_path": "p", "policy_sha256": "a" * 64, "rendition": "r",
                                   "rendition_sha256": "b" * 64, "findings_path": "f",
                                   "findings_sha256": "c" * 64, "event_id": "rev-x", "request_id": "req-x"},

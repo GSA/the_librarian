@@ -590,7 +590,7 @@ def acknowledge(root, correlation_id, stage_id, acknowledgment):
         return store.summary(c, correlation_id)
 
 
-REGISTER_OPERATIONS = {"catalog-submit", "extract-register", "docling-register"}
+REGISTER_OPERATIONS = {"catalog-submit", "extract-register"}
 # Legacy concurrent-writer failures were recorded as native-input before
 # catalog-stale-state and catalog-busy existed.
 RECOVERABLE_CODES = {"native-input", "catalog-stale-state", "catalog-busy", "sqlite-operational"}

@@ -1,7 +1,6 @@
 """Real native commitments behind durable intake stage recovery."""
 from contextlib import closing
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -13,7 +12,8 @@ from tools import policy
 from tools.catalog import catalog_store as catalog
 from tools.review_events import event_history
 from tools.review_events import event_store as events
-from tools.intake import store, runner, adapters
+from tools.intake import contracts, store, runner, adapters
+from tools.intake.contracts import IntakeError
 
 
 def stage_request(root, stages, correlation="req-native"):
@@ -136,22 +136,6 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "ledger_unavailable")
         self.assertEqual(store.inspect(self.root, "req-native")["stages"][0]["status"], "staged")
 
-    def test_docling_timeout_is_retryable(self):
-        from tests import test_docling
-        fixture = test_docling.DoclingLifecycle()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        store.initialize(fixture.root)
-        args = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/unused/models", "python": "/unused/python"}
-        stage_request(fixture.root, [stage("extraction", "docling-prepare", args)])
-        fixture.convert.side_effect = adapters.docling.AdapterError("Private worker diagnostic", "timeout")
-        result = runner.run(fixture.root, "req-native", "native")
-        self.assertEqual(result["stages"][0]["status"], "retryable")
-        self.assertEqual(result["stages"][0]["attempts"][0]["code"], "native-timeout")
-        self.assertNotIn("Private worker diagnostic", json.dumps(result))
-        fixture.convert.side_effect = lambda *args: (deepcopy(fixture.report), hashlib.sha256(adapters.docling.WORKER.read_bytes()).hexdigest())
-        self.assertTrue(runner.run(fixture.root, "req-native", "native")["complete"])
-
     def test_publication_lost_ack_reuses_matching_fresh_index(self):
         self.publication()
         real = adapters.execute
@@ -273,100 +257,6 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(result["stages"][0]["evidence"]["event_ids"], ["rev-pending"])
         self.assertEqual(events.status(self.root)["revision"], 2)
 
-    def test_docling_changed_and_missing_artifacts_block_recovery(self):
-        from tests import test_docling
-        fixture = test_docling.DoclingLifecycle()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        root = fixture.root
-        store.initialize(root)
-        args = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/unused/models", "python": "/unused/python"}
-        stage_request(root, [stage("extraction", "docling-verify", args)])
-        prepared = fixture.call("prepare")
-        path = root / prepared["rendition"]
-        path.write_bytes(b"corrupt")
-        result = runner.run(root, "req-native", "native")
-        self.assertEqual(result["stages"][0]["status"], "blocked")
-        path.unlink()
-        runner.replay(root, "req-native", "native")
-        result = runner.run(root, "req-native", "native")
-        self.assertEqual(result["stages"][0]["status"], "blocked")
-        self.assertEqual(catalog.status(root)["revision"], 1)
-
-    def docling_fixture(self):
-        from tests import test_docling
-        fixture = test_docling.DoclingLifecycle()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        store.initialize(fixture.root)
-        return fixture
-
-    def test_docling_stage_converts_once_per_execution(self):
-        fixture = self.docling_fixture()
-        args = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/unused/models", "python": "/unused/python"}
-        stage_request(fixture.root, [stage("extraction", "docling-prepare", args)])
-        real = adapters.execute
-        def crash(*call):
-            real(*call)
-            raise SystemExit()
-        with patch.object(adapters, "execute", side_effect=crash), self.assertRaises(SystemExit):
-            runner.run(fixture.root, "req-native", "native")
-        # One pinned intent conversion plus one conversion for the attempt.
-        self.assertEqual(fixture.convert.call_count, 2)
-        self.assertTrue(runner.run(fixture.root, "req-native", "native")["complete"])
-        self.assertEqual(fixture.convert.call_count, 3)
-
-    def test_source_drift_before_native_snapshot_publishes_nothing(self):
-        from tools.extraction import docling_adapter as docling
-        fixture = self.docling_fixture()
-        args = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/unused/models", "python": "/unused/python"}
-        stage_request(fixture.root, [stage("extraction", "docling-prepare", args)])
-        real = docling.run
-        def drift(*call, **named):
-            raw = fixture.raw + b" revised"
-            fixture.path.write_bytes(raw)
-            record = {"id": "A-input", "kind": "artifact", "data": {
-                "path": "sources/input.pdf", "parent_id": None, "receipt_id": "D1",
-                "role": "original", "audience": "source", "coverage": "pending-extraction",
-                "reason": "Revised synthetic structural input.", "presence": "present",
-                "sha256": hashlib.sha256(raw).hexdigest(), "hash_basis": "observed",
-                "bytes": len(raw), "extraction": "pending", "handling_refs": [], "provenance": []}}
-            catalog.submit(fixture.root, [record], actor="test-runner", request_id="revise-input",
-                           expected_state=catalog.status(fixture.root)["state_token"],
-                           reason="Source revised between intake pinning and native snapshot")
-            return real(*call, **named)
-        with patch.object(adapters.docling, "run", side_effect=drift):
-            result = runner.run(fixture.root, "req-native", "native")
-        self.assertEqual(result["stages"][0]["status"], "blocked")
-        self.assertEqual(list((fixture.root / docling.HOME).rglob("extraction.json")), [])
-
-    def test_docling_stage_boundaries_and_restart(self):
-        from tests import test_docling
-        fixture = test_docling.DoclingLifecycle()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        root = fixture.root
-        store.initialize(root)
-        base = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/unused/models", "python": "/unused/python"}
-        stages = [stage("extraction", "docling-prepare", base, "prepare"),
-                  stage("extraction", "docling-verify", base, "verify"),
-                  stage("extraction", "docling-register", {**base, "actor": "operator", "expected_state": catalog.status(root)["state_token"]}, "register")]
-        stage_request(root, stages)
-        real = adapters.execute
-        def crash(*args):
-            real(*args)
-            raise SystemExit()
-        for name in ("prepare", "verify", "register"):
-            with patch.object(adapters, "execute", side_effect=crash), self.assertRaises(SystemExit):
-                runner.run(root, "req-native", name)
-            result = runner.run(root, "req-native", name)
-            self.assertEqual(result["stages"][("prepare", "verify", "register").index(name)]["status"], "succeeded")
-        self.assertTrue(result["complete"])
-        self.assertFalse((root / ".local/review-events").exists())
-        child = next(r for r in catalog.read_records(root, receipt="D1", limit=20)["records"] if r["id"].startswith("A-docling-"))
-        self.assertEqual(child["data"]["coverage"], "deferred")
-
-
 class ExtractStageTests(unittest.TestCase):
     """Strict text/Gemini/ODT extraction through the durable ledger, like Docling."""
 
@@ -419,13 +309,31 @@ class ExtractStageTests(unittest.TestCase):
         self.assertEqual(result["stages"][0]["status"], "blocked")
         self.assertEqual(result["stages"][0]["attempts"][-1]["code"], "native-input")
 
-    def test_extract_and_docling_formats_are_not_interchangeable(self):
+    def test_extract_formats_are_closed(self):
         from tools.intake.contracts import IntakeError
-        for operation, fmt in (("extract-prepare", "pages"), ("docling-prepare", "text")):
-            args = ({"receipt": "D1", "format_name": fmt} if operation.startswith("extract")
-                    else {"receipt": "D1", "format_name": fmt, "artifacts_path": "/a", "python": "/p"})
-            with self.subTest(operation=operation), self.assertRaises(IntakeError):
-                stage_request(self.root, [stage("extraction", operation, args)], "req-" + fmt)
+        with self.assertRaises(IntakeError):
+            stage_request(self.root, [stage("extraction", "extract-prepare",
+                                            {"receipt": "D1", "format_name": "pages"})], "req-pages")
+
+    def test_retired_docling_stages_are_refused_by_name(self):
+        base = {"receipt": "D1", "format_name": "pdf", "artifacts_path": "/models", "python": "/py"}
+        arguments = {"docling-prepare": base, "docling-verify": base,
+                     "docling-register": {**base, "actor": "operator", "expected_state": "0" * 64}}
+        for operation, args in arguments.items():
+            with self.subTest(operation=operation), self.assertRaises(IntakeError) as raised:
+                stage_request(self.root, [stage("extraction", operation, args)], "req-" + operation)
+            self.assertEqual(raised.exception.code, "retired_operation")
         # PDF and image renditions (text layer or OCR) run through the extract-* lifecycle.
         stage_request(self.root, [stage("extraction", "extract-prepare",
                                         {"receipt": "D1", "format_name": "pdf"})], "req-pdf")
+
+    def test_ledger_holding_a_retired_request_refuses_to_run_it(self):
+        raw = json.dumps({"version": 1, "correlation_id": "req-old", "correction_of": None,
+                          "policy": {"version": 1, "sha256": default_policy_hash()},
+                          "retry": {"max_attempts": 2, "backoff_seconds": 0},
+                          "stages": [stage("extraction", "docling-prepare",
+                                           {"receipt": "D1", "format_name": "pdf",
+                                            "artifacts_path": "/models", "python": "/py"})]}).encode()
+        with self.assertRaises(IntakeError) as raised:
+            contracts.decode_request(raw)
+        self.assertEqual(raised.exception.code, "retired_operation")

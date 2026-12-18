@@ -96,10 +96,9 @@
   it, builds a fresh venv from the copy, runs `tools.initialize`,
   `librarian-preflight` and an MCP `status`/`search` handshake, which is the path an
   adopter follows (`tests/test_mcp.py::MCPConfig::test_config_loads_in_a_clean_install_where_tools_is_not_importable`
-  pins the import boundary it depends on). `docling.yml` provisions the pinned
-  Docling runtime and models (cached; `.github/scripts/provision-docling.sh`) and
-  runs the PDF/image `RuntimeTests` and the opt-in `RealWorkerTests` with an empty
-  skip set, nightly, on demand and on pull requests touching the extraction code.
+  pins the import boundary it depends on). `.github/scripts/provision-docling.sh` provisions the pinned
+  Docling runtime and models for the container build and for operators; no CI
+  workflow runs the PDF/image `RuntimeTests` or the opt-in `RealWorkerTests`.
   `nightly.yml` runs the full suite under the debug allocator and, as an
   informational job, on Python 3.15. Every action is pinned to a commit SHA and
   Dependabot proposes updates. `ruff.toml` pins the ruff version and `py314`

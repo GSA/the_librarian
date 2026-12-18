@@ -61,9 +61,8 @@ def seed(root, count):
                 "records": registration(k)[1:3], "actor": "bench", "request_id": correlation,
                 "expected_state": "0" * 64, "reason": "Manual upload: synthetic"}}]
             if k % 20 == 0:
-                stages.append({"id": "extract", "kind": "extraction", "operation": "docling-prepare",
-                               "arguments": {"receipt": f"D{k}", "format_name": "pdf",
-                                             "artifacts_path": f"x/{k}", "python": "py"}})
+                stages.append({"id": "extract", "kind": "extraction", "operation": "extract-prepare",
+                               "arguments": {"receipt": f"D{k}", "format_name": "pdf"}})
             raw = json.dumps({**base, "correlation_id": correlation, "stages": stages}).encode()
             share = k % 100
             status = ("succeeded" if share < 86 else "blocked" if share < 96 else "retryable"

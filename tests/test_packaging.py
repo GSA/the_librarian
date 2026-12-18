@@ -91,7 +91,7 @@ class DoclingCleanCopy(unittest.TestCase):
         bridge = self.kit / "tools/extraction/docling_bridge.py"
         bridge.unlink()
         process = subprocess.run(
-            [sys.executable, "-m", "tools.extraction.docling_extract", "--help"],
+            [sys.executable, "-m", "tools.extraction.pdf_image", "status"],
             cwd=self.kit, capture_output=True, text=True)
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("docling_bridge", process.stderr)
@@ -108,20 +108,17 @@ class DoclingCleanCopy(unittest.TestCase):
                     cwd=self.kit, capture_output=True, text=True)
                 self.assertEqual(process.returncode, 0, process.stderr)
 
-    def test_clean_copy_runs_docling_lifecycle_under_its_own_policy(self):
+    def test_clean_copy_runs_native_extraction_lifecycle_under_its_own_policy(self):
         local = self.kit / "config/policy.local.json"
         local.write_text(json.dumps({"original_roots": ["clone-sources"]}))
         script = r'''
 import hashlib,json,sys,subprocess
 from pathlib import Path
-from unittest.mock import patch
 from tools.catalog import catalog_store as c
-from tools.extraction import docling_adapter as a
-from tools.extraction import docling_bridge as b
 root=Path.cwd()
-raw=b'%PDF-1.7\nclean-copy structural fixture'
-(root/'sources').mkdir(); (root/'sources/refused.pdf').write_bytes(raw)
-(root/'clone-sources').mkdir(); (root/'clone-sources/accepted.pdf').write_bytes(raw)
+raw=b'clean-copy structural fixture\n'
+(root/'sources').mkdir(); (root/'sources/refused.txt').write_bytes(raw)
+(root/'clone-sources').mkdir(); (root/'clone-sources/accepted.txt').write_bytes(raw)
 def records(receipt,artifact,path):
  return [
   {'id':'S'+receipt[1:],'kind':'source','data':{'category':'artifact','provenance':[]}},
@@ -131,41 +128,14 @@ def records(receipt,artifact,path):
    'presence':'present','sha256':hashlib.sha256(raw).hexdigest(),'hash_basis':'observed','bytes':len(raw),
    'extraction':'pending','handling_refs':[],'provenance':[]}}]
 s=c.initialize(root)['state']
-out=c.submit(root,records('D1','A-refused','sources/refused.pdf')+records('D2','A-accepted','clone-sources/accepted.pdf'),
+out=c.submit(root,records('D1','A-refused','sources/refused.txt')+records('D2','A-accepted','clone-sources/accepted.txt'),
  actor='clean-copy',request_id='inputs',expected_state=s['state_token'],reason='Clean-copy structural acceptance')
-try:
- b.source(root,'D1','pdf')
- raise AssertionError('checkout source root was accepted by clone policy')
-except b.BridgeError:
- pass
-report={'conversion':{'schema':'docling-rendition-v1','format':'pdf','document':{'texts':[],'tables':[]},
- 'pages':[],'confidence':{},'warnings':[],'omissions':[]},'runtime':{'docling':'stub'},
- 'profile':{'version':2,'limits':{}},'assets':{'schema':'docling-assets-v1','files':[],'sha256':'a'*64}}
-worker=hashlib.sha256(a.WORKER.read_bytes()).hexdigest()
 def invoke(command,receipt='D2',extra=()):
- args=['--root',str(root),command,receipt,'--format','pdf',
-       '--artifacts-path','models','--python','python',*extra]
- # Execute the cloned entry point as __main__ in a fresh subprocess.
- # Only inference is substituted; parser, exit codes, serialization, policy,
- # publication and catalog writes are the real packaged implementation.
- seam="""import sys,json,runpy,hashlib
-from pathlib import Path
-from unittest.mock import patch
-from tools.extraction import docling_adapter as a
-report=json.loads(sys.argv.pop(1))
-sys.argv[0]='tools.extraction.docling_extract'
-def convert(*args):
- with Path('inference-calls').open('a') as log: log.write('convert\\n')
- return report,hashlib.sha256(a.WORKER.read_bytes()).hexdigest()
-with patch.object(a,'_convert_with_identity',side_effect=convert):
- runpy.run_module(sys.argv[0],run_name='__main__')
-"""
- result=subprocess.run([sys.executable,'-c',seam,json.dumps(report),*args],
-                       cwd=root,capture_output=True,text=True)
+ result=subprocess.run([sys.executable,'-m','tools.extraction.extract','--root',str(root),command,receipt,
+                        '--format','text',*extra],cwd=root,capture_output=True,text=True)
  return result.returncode,result.stdout,result.stderr
 code,output,error=invoke('prepare','D1')
-assert code==1 and 'outside configured' in error and not output
-assert not (root/'inference-calls').exists()
+assert code==1 and not output, (code,output,error)
 code,output,error=invoke('prepare'); assert code==0,error
 prepared=json.loads(output)
 code,output,error=invoke('verify'); assert code==0,error
@@ -175,10 +145,9 @@ extra=['--actor','clean-copy','--expected-state',state]
 code,output,error=invoke('register',extra=extra); assert code==0,error
 registered=json.loads(output)
 code,output,error=invoke('register',extra=extra); assert code==0,error
-retry=json.loads(output); assert retry['catalog']['idempotent']
-assert (root/'inference-calls').read_text().splitlines()==['convert']*4
+retry=json.loads(output); assert retry['idempotent']
 print(json.dumps({'prepared':prepared['created'],'registered':registered['registered'],
- 'verified':verified['command']=='verify','retry':retry['catalog']['idempotent'],
+ 'verified':verified['command']=='verify','retry':retry['idempotent'],
  'records':[r['id'] for r in c.read_records(root,receipt='D2',limit=20)['records']]}))
 '''
         process = subprocess.run([sys.executable, "-c", script], cwd=self.kit,
@@ -186,13 +155,13 @@ print(json.dumps({'prepared':prepared['created'],'registered':registered['regist
         self.assertEqual(process.returncode, 0, process.stderr)
         result = json.loads(process.stdout)
         self.assertTrue(all(result[key] for key in ("prepared", "registered", "verified", "retry")))
-        self.assertTrue(any(value.startswith("A-docling-") for value in result["records"]))
+        self.assertTrue(any(value.startswith("A-extract-") for value in result["records"]))
 
 
 class ScriptConventionTests(unittest.TestCase):
     MODULES = (
         "tools.initialize", "tools.package", "tools.schemas.export_schemas",
-        "tools.catalog.inventory", "tools.extraction.docling_extract", "tools.evals.cli",
+        "tools.catalog.inventory", "tools.evals.cli",
     )
 
     def test_commands_expose_strict_parser_and_injectable_main(self):

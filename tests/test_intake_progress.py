@@ -47,7 +47,7 @@ def request(correlation, stages, correction_of=None):
 
 
 PIPELINE = [("receipt", "catalog-submit", "receipt"),
-            ("extraction", "docling-prepare", "extract"),
+            ("extraction", "extract-prepare", "extract"),
             ("review", "standing-review", "review"),
             ("publication", "standing-select", "select"),
             ("publication", "standing-publish", "publish")]

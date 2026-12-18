@@ -8,8 +8,7 @@ named stage. The ledger is operational recovery state, never corpus authority.
   (`version`, `sha256`), `retry` (`max_attempts`, `backoff_seconds`), and `stages`.
   Each stage has `id`, `kind`, `operation`, `arguments`. Closed fields, duplicate
   key refusal, 1 MiB request limit, 16 stages, 1–10 attempts, 0–86400s backoff.
-- Fixed adapters: receipt/catalog-submit; extraction/docling-prepare,
-  docling-verify, docling-register; extraction/extract-prepare, extract-register
+- Fixed adapters: receipt/catalog-submit; extraction/extract-prepare, extract-register
   (strict UTF-8 `text`, `gemini-txt`, `mhtml`, `odt`); review/review-append;
   publication/index-build; review/standing-review, publication/standing-select,
   publication/standing-publish; return/await-ack. See `tools/intake/contracts.py` for
@@ -50,7 +49,7 @@ named stage. The ledger is operational recovery state, never corpus authority.
   call retries at most 6 in a row (about 60 s at the 10 s catalog wait) before it returns
   the stage `retryable` for the next run to resume. Faults still spend `max_attempts`.
   `tools/diagnostics/catalog_contention_budget.py` reproduces it.
-  `catalog-submit`, `extract-register` and `docling-register` rebase an outdated
+  `catalog-submit` and `extract-register` rebase an outdated
   pin when no later revision wrote any record they write; overlap blocks as
   `catalog-conflict` and needs a correction. Upload and cohort ingest retry
   retryable stages (see above for the lost-race bound). `recover-conflicts`
