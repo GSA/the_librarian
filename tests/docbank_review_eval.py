@@ -2,7 +2,7 @@
 
 ``python -m tests.docbank_review_eval`` runs one synthetic scenario per finding against a scratch API-only
 docbank daemon and reports ``correct`` (true when the backend behaves as the finding requires) for each.
-Run it on the commit before the fixes (60e30df; f5d7435 for r2_; 8b3c35c for r3_) for the before result and on the branch for the after result.
+Run it on the commit before the fixes (60e30df; f5d7435 for r2_; 8b3c35c for r3_; 6ebf37a for r4_) for the before result and on the branch for the after result.
 A scenario that raises something other than a clean refusal counts as incorrect. All bytes are synthetic."""
 import hashlib
 import json
@@ -363,6 +363,72 @@ def bound_artifact_preflight(daemon):
         return refused_all and no_orphan and conflict and _documents(store) == documents and suffix
 
 
+def _instance(directory, count):
+    root = Path(directory) / "instance"
+    root.mkdir()
+    ledger.initialize(root)
+    catalog.initialize(root)
+    drop = Path(directory) / "drop"
+    drop.mkdir()
+    ids = []
+    for number, raw in enumerate((ONE, TWO, THREE)[:count], 1):
+        (drop / f"{number}.md").write_bytes(raw)
+        ids.append(upload.submit(root, drop / f"{number}.md", upload.descriptor(
+            submission_id=f"sub-{number}", format_name="text", name=f"{number}.md", actor="eval-runner",
+            reason="Review eval"))["records"])
+    return root, ids
+
+
+def bound_retry_writes_nothing(daemon):
+    with tempfile.TemporaryDirectory() as directory:
+        root, ids = _instance(directory, 2)
+        store = registry.document_store("docbank", root=root, url=daemon.url, api_key=daemon.key)
+        a = store.put(ONE, expected_sha256=sha(ONE), provenance={"artifact_id": ids[0]["artifact_id"]})
+        b = store.put(TWO, expected_sha256=sha(TWO), provenance={"artifact_id": ids[1]["artifact_id"], "supersedes": a.version_id})
+        before, rows = _documents(store), identity_map.bindings(root)
+
+        def attempt(extra):
+            return _failure_code(lambda: store.put(TWO, expected_sha256=sha(TWO), provenance={
+                "artifact_id": ids[1]["artifact_id"], **extra}))
+        retried = attempt({}) is None and _documents(store) == before and identity_map.bindings(root) == rows
+        _trash(store, b)  # the bound handle is gone: refused before an upload, never an orphan
+        gone = [attempt({}), attempt({"supersedes": a.version_id})]
+        return retried and gone == ["binding-refused"] * 2 and identity_map.bindings(root) == rows
+
+
+def pinned_successor_retry(daemon):
+    store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key)
+    a1, b1 = put(store, "receipt:D1", ONE), put(store, "receipt:D2", TWO)
+    store.mark_superseded(a1.version_id, b1.version_id)
+    put(store, "receipt:D1", THREE)  # an unrelated append to the old document
+    before = _documents(store), len(store.versions(a1.document_id)), len(store.versions(b1.document_id))
+    try:
+        exact = put(store, "receipt:D2", TWO, supersedes=a1.version_id) == b1
+    except Exception:  # noqa: BLE001
+        exact = False
+    refused_all = all(_failure_code(lambda k=k, raw=raw: put(store, k, raw, supersedes=a1.version_id)) == "supersession-refused"
+                      for k, raw in (("receipt:D1", THREE), ("receipt:D3", THREE), ("receipt:D3", b"synthetic five\n")))
+    return exact and refused_all and before == (_documents(store), len(store.versions(a1.document_id)),
+                                                 len(store.versions(b1.document_id)))
+
+
+def vanished_nodes_are_counted_once(daemon):
+    with tempfile.TemporaryDirectory() as directory:
+        root, ids = _instance(directory, 2)
+        store = registry.document_store("docbank", root=root, url=daemon.url, api_key=daemon.key)
+        gone = store.put(ONE, expected_sha256=sha(ONE), provenance={"artifact_id": ids[0]["artifact_id"]})
+        store.put(TWO, expected_sha256=sha(TWO), provenance={"artifact_id": ids[1]["artifact_id"]})
+        _trash(store, gone)
+        bound = store.audit_integrity()
+        unbound_store = registry.document_store("docbank", url=daemon.url, api_key=daemon.key, vault_root="/other")
+        late = put(unbound_store, "receipt:D9", THREE)
+        _hook(unbound_store, "POST", "/verify", lambda when: _trash(unbound_store, late) if when == "before" else None)
+        raced = unbound_store.audit_integrity()
+        return (bound["checked"], bound["mismatches"], bound["clean"]) == (2, 1, False) \
+            and [i["problem"] for i in raced["items"]] == ["missing"] and not raced["clean"] \
+            and (raced["checked"], raced["mismatches"]) == (1, 1)
+
+
 SCENARIOS = {
     "1_successor_keeps_the_exact_version": exact_successor,
     "2_rendition_cannot_collide_with_its_original": rendition_collision,
@@ -381,6 +447,9 @@ SCENARIOS = {
     "r3_3_audit_and_successor_scope_are_exact": audit_scope_is_exact,
     "r3_4_claim_lost_while_waiting_is_never_filled": dead_claim_never_filled,
     "r3_5_bound_artifact_and_origin_checked_before_upload": bound_artifact_preflight,
+    "r4_1_bound_retry_and_lost_handle_write_nothing": bound_retry_writes_nothing,
+    "r4_2_pinned_cross_node_successor_retry_survives_an_append": pinned_successor_retry,
+    "r4_3_vanished_nodes_are_counted_once_and_never_clean": vanished_nodes_are_counted_once,
 }
 
 

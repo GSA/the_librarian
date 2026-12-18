@@ -250,14 +250,14 @@
     },
     "corrected-exclude": {
       "absence": null,
-      "envelope_sha256": "0217947ad1a0e46ccec0308cb361d8b0810f522d2446f7c2c474b8ce07ce91e9",
+      "envelope_sha256": "6c9e4fa141809edacdbc0ba0270053e530e07f3495fbe5d5750633e969f7c0c0",
       "excluded": 1,
       "filtered": null,
       "levels": [
         "normal"
       ],
       "locators": [
-        "documents/policy.md#exceptions"
+        "documents/policy.md#retention-policy/exceptions"
       ]
     },
     "corrected-include": {
@@ -274,7 +274,7 @@
     },
     "corrected-last": {
       "absence": null,
-      "envelope_sha256": "59bbb2e83c18d7cdf102c1e22c96912c0b524326c260b919817fc3df02e4608a",
+      "envelope_sha256": "12632ba4e5b20305ec2ab2f0bc030a9e3b21f0c5ec5d520df26ed21b19728216",
       "excluded": null,
       "filtered": null,
       "levels": [
@@ -282,13 +282,13 @@
         "low"
       ],
       "locators": [
-        "documents/policy.md#exceptions",
+        "documents/policy.md#retention-policy/exceptions",
         "documents/policy.md#retention-policy"
       ]
     },
     "known-many": {
       "absence": null,
-      "envelope_sha256": "62aeca9cf22e4ccea466c67845521c9fd5bba8f3b76d29514464c98f82f04638",
+      "envelope_sha256": "fddace02ef6d762dd8069d8ec1c1610adc47f9d18475cf7580da8e248bcb831b",
       "excluded": null,
       "filtered": null,
       "levels": [
@@ -301,7 +301,7 @@
         "documents/shared.md#shared-rotation",
         "documents/garden.md#garden-planning",
         "documents/kitchen.md#kitchen-inventory",
-        "documents/orbit.md#transfer-windows"
+        "documents/orbit.md#orbital-mechanics/transfer-windows"
       ]
     },
     "known-single": {
@@ -330,14 +330,14 @@
     },
     "nested-section": {
       "absence": null,
-      "envelope_sha256": "a6965182ea6b609cc4b202402db4eff90fdb3ad83b6acb0dc0d176379b4c8857",
+      "envelope_sha256": "11086de13f3eaaef068d844ebd5c398447c7c6a484624cdf5233b67da0751a8e",
       "excluded": null,
       "filtered": null,
       "levels": [
         "normal"
       ],
       "locators": [
-        "documents/orbit.md#transfer-windows"
+        "documents/orbit.md#orbital-mechanics/transfer-windows"
       ]
     },
     "path-scoped": {
@@ -362,14 +362,14 @@
     },
     "two-terms": {
       "absence": null,
-      "envelope_sha256": "0153a973fea79db40846b4bf3b6026f32000778edb4663297726f18f4ca48ca4",
+      "envelope_sha256": "67e0a3af4a3d8084a5e8143035d7d609f0f079bde96a6b74e746ca928abd32b6",
       "excluded": null,
       "filtered": null,
       "levels": [
         "normal"
       ],
       "locators": [
-        "documents/orbit.md#transfer-windows"
+        "documents/orbit.md#orbital-mechanics/transfer-windows"
       ]
     }
   }

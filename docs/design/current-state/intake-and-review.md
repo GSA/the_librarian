@@ -385,8 +385,9 @@
   `--low-confidence last|exclude` treats those sections as low. A confirm restores normal
   confidence only for the claims it resolves; other reasons stay. Drift is reported, never
   hidden: `source-changed` (informational), `claim-not-found` (the claim left the section; the
-  correction then applies to all text overlapping it), `locator-missing` (e.g. a renamed heading;
-  it follows the claim within the same document), `locator-and-claim-missing` (it marks the
+  correction then applies to all text overlapping it), `locator-missing` (the locator is gone and the claim is in
+  several sections of the document: it follows the claim within the document; a claim in exactly one section
+  follows it there and stays active, see `relocated_to` in [section anchor resolution](../section-anchor-resolution.md)), `locator-and-claim-missing` (it marks the
   whole document) and `document-missing` (shown only in status).
   `status` reports `claim_corrections` counts including open drifted ones. No store means reads
   are unchanged; an invalid store refuses the read. Evidence: `tests/test_corrections.py`.

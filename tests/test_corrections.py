@@ -28,6 +28,11 @@ QUESTION = {"type": "question", "question": "How long are backups kept?", "answe
             "answered_by": "records-officer", "answered_on": "2024-05-01"}
 
 
+def connection_id(case, locator):
+    with closing(index.readonly(case.db)) as connection:
+        return connection.execute("SELECT id FROM sections WHERE locator=?", (locator,)).fetchone()[0]
+
+
 class Corrections(WorkspaceCase):
     def setUp(self):
         super().setUp()
@@ -141,20 +146,96 @@ class Corrections(WorkspaceCase):
         self.assertNotIn("corrections", self.search("Backups")["hits"][0])
         self.assertIn("corrections", self.search("Legal")["hits"][0])
 
-    def test_renamed_heading_keeps_the_warning_on_the_claim(self):
+    def test_renamed_heading_keeps_the_correction_active_on_the_section_that_now_holds_the_claim(self):
         correction = self.record("req-1")["correction_ids"][0]
         self.write(POLICY.replace("# Retention policy", "# Retention rules"))
         self.build()
         piece = self.get("documents/policy.md#retention-rules")["pieces"][0]
-        self.assertEqual((piece["corrections"][0]["drift"], piece["confidence"]["level"]),
-                         ("locator-missing", "low"))
+        entry = piece["corrections"][0]
+        self.assertEqual((entry["drift"], entry["status"], piece["confidence"]["level"]),
+                         ("source-changed", "open", "low"))
+        self.assertEqual(entry["relocated_to"], "documents/policy.md#retention-rules")
         self.assertEqual(self.search("Backups")["hits"][0]["corrections"]["open"], [correction])
         self.assertNotIn("corrections", self.get("documents/policy.md#exceptions")["pieces"][0])
+        with closing(index.readonly(self.db)) as connection:
+            summary = reading.summary(connection, corrections.read(self.root))
+        self.assertEqual((summary["open"], summary["open_drifted"]), (1, {"source-changed": 1}))
+
+    def test_a_claim_in_several_sections_is_not_guessed_and_a_changed_claim_still_drifts(self):
+        self.record("req-1")
+        # The renamed section and a new sibling both hold the quote: the correction does not pick one.
+        self.write(POLICY.replace("# Retention policy", "# Retention rules")
+                   + "\n## Copy\n\nBackups are kept for 30 days elsewhere.\n")
+        self.build()
+        piece = self.get("documents/policy.md#retention-rules")["pieces"][0]
+        self.assertEqual(piece["corrections"][0]["drift"], "locator-missing")
+        self.assertNotIn("relocated_to", piece["corrections"][0])
         # With the claim gone as well, the whole document carries the warning.
         self.write(POLICY.replace("# Retention policy", "# Retention rules").replace("30 days", "90 days"))
         self.build()
         piece = self.get("documents/policy.md#exceptions")["pieces"][0]
         self.assertEqual(piece["corrections"][0]["drift"], "locator-and-claim-missing")
+
+    def test_a_quote_only_in_the_preamble_is_not_a_section_and_the_citation_stays_missing(self):
+        """Roborev 1749: the document node must not answer a specific missing anchor. Preamble citations stay
+        unresolved until they are indexed (Kata a2kx)."""
+        from tools.context_index import resolution
+        self.record("req-1")
+        locator = "documents/policy.md#retention-policy"
+        for text in ("Backups are kept for 30 days before deletion.\n\n# Other\n\nNothing here.\n",
+                     "Backups are kept for 30 days before deletion.\n"):
+            with self.subTest(text=text[-12:]):
+                self.write(text)
+                self.build()
+                with closing(index.readonly(self.db)) as connection:
+                    found = resolution.resolve(connection, locator, claim=CLAIM, root=self.root)
+                    placement = reading.place(connection, corrections.read(self.root))[0]
+                self.assertEqual((found["status"], found["tier"], found["resolved_locator"]),
+                                 ("missing", None, None))
+                self.assertIsNone(placement["section"])
+                self.assertNotIn("relocated_to", placement["entry"])
+                self.assertEqual(placement["drift"], "locator-missing")
+
+    def test_a_correction_whose_numbered_heading_disappears_follows_its_quote(self):
+        """Owner scope 2026-12-17: quote-based relocation is kept. The second ``Notes`` becomes ``Other``, so
+        ``notes-2`` is not indexed any more and the correction finds its heading by the quoted claim."""
+        self.write("# Notes\n\nfirst text\n\n# Notes\n\nsecond text\n")
+        self.build()
+        drafts = [{"kind": "dispute", "locator": "documents/policy.md#notes-2", "claim": "second text",
+                   "summary": "Disputed.", "source": DOCUMENT}]
+        corrections.append(self.root, drafts, "test-runner", "req-retired", self.state())
+        self.write("# Notes\n\nfirst text\n\n# Other\n\nsecond text\n")
+        self.build()
+        with closing(index.readonly(self.db)) as connection:
+            placement = reading.place(connection, corrections.read(self.root))[0]
+        self.assertEqual(placement["entry"]["relocated_to"], "documents/policy.md#other")
+        self.assertEqual("second text" in placement["section"]["text"], True)
+
+    def test_a_correction_whose_old_number_now_names_another_heading_reports_drift_not_a_match(self):
+        """The old ``notes-2`` was the third ``Notes``; it is the second's current anchor (exact, so the citation
+        reaches the second). The third's claim is not there: the correction reports ``claim-not-found`` and never
+        presents the second's text as the third's."""
+        self.write("# Notes\n\nfirst text\n\n# Notes\n\nsecond text\n\n# Notes\n\nthird text\n")
+        self.build()
+        with closing(index.readonly(self.db)) as connection:
+            source_hash = connection.execute("SELECT hash FROM documents").fetchone()[0]
+            target = {"locator": "documents/policy.md#notes-2", "path": "documents/policy.md",
+                      "claim": "third text", "source_hash": source_hash}
+            section, drift = reading.drift(connection, target)
+            exact = reading.drift(connection, {**target, "claim": "second text"})
+        self.assertEqual((drift, "third text" in section["text"]), ("claim-not-found", False))
+        self.assertEqual(("second text" in exact[0]["text"], exact[1]), (True, None))
+
+    def test_a_correction_recorded_under_a_current_leaf_alias_still_finds_its_section(self):
+        nested = "# Policies\n\n## Retention policy\n\nBackups are kept for 30 days before deletion.\n"
+        self.write(nested)
+        self.build()
+        self.record("req-1")  # the current leaf alias of this nested heading
+        with closing(index.readonly(self.db)) as connection:
+            placement = reading.place(connection, corrections.read(self.root))[0]
+        self.assertIsNone(placement["drift"])
+        self.assertEqual(placement["section"]["path"], "documents/policy.md")
+        self.assertNotIn("relocated_to", placement["entry"])
 
     def test_refusals_leave_the_store_unchanged(self):
         before = self.state()

@@ -144,8 +144,9 @@ def _reasons(connection, card, placements, flagged):
             reasons.append({**found, "code": "integrity-changed"})
         if claim["path"] in stale_documents(connection):
             reasons.append({**found, "code": "source-changed-since-publication"})
-        section = connection.execute("SELECT line_start,line_end,text FROM sections WHERE locator=?",
-                                     (claim["locator"],)).fetchone()
+        section = connection.execute(
+            "SELECT s.line_start,s.line_end,s.text FROM aliases a JOIN sections s ON s.id=a.section_id "
+            "WHERE a.locator=?", (claim["locator"],)).fetchone()
         if section is None:
             reasons.append({**found, "code": "locator-missing"})
         elif store.normalize(claim["quote"]) not in store.normalize(section["text"]):

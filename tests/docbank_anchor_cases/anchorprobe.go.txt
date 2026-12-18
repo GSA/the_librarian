@@ -1,0 +1,67 @@
+// Records, for each synthetic Markdown file named on the command line, the sections docbank's grammar finds
+// (the same derivation as TestSectionAnchorGoldenV1 in document/section_anchors_test.go at the pinned commit).
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.kenn.io/docbank/document"
+)
+
+type section struct {
+	Level         int      `json:"level"`
+	Title         string   `json:"title"`
+	AnchorID      string   `json:"anchor_id"`
+	HeadingSlug   string   `json:"heading_slug,omitempty"`
+	HeadingPath   []string `json:"heading_path"`
+	ContentSHA256 string   `json:"content_sha256"`
+	LineStart     int      `json:"line_start"`
+	LineEnd       int      `json:"line_end"`
+}
+
+func main() {
+	out := map[string]any{}
+	for _, name := range os.Args[1:] {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		body := data[document.RenditionFrontMatterLength(data):]
+		headings, err := document.ScanMarkdownHeadings(body, document.NewMarkdownSectionParser(), document.MaxTextNavigationHeadings)
+		if err != nil {
+			panic(err)
+		}
+		inputs := make([]document.SectionHeading, len(headings))
+		for i, h := range headings {
+			inputs[i] = h.SectionHeading()
+		}
+		anchors := document.AssignSectionAnchors(inputs)
+		describe := func(start, end int) (string, int, int) {
+			text := body[start:end]
+			line := 1 + bytes.Count(body[:start], []byte{'\n'})
+			return document.SectionContentSHA256(text), line, line + bytes.Count(document.TrimSectionText(text), []byte{'\n'})
+		}
+		sum, first, last := describe(0, len(body))
+		sections := []section{{HeadingPath: []string{}, ContentSHA256: sum, LineStart: first, LineEnd: last}}
+		for i, h := range headings {
+			end := len(body)
+			for j := i + 1; j < len(headings); j++ {
+				if headings[j].Level <= h.Level {
+					end = headings[j].Offset
+					break
+				}
+			}
+			sum, first, last := describe(h.Offset, end)
+			sections = append(sections, section{Level: h.Level, Title: h.TitleMarkdown, AnchorID: anchors[i].ID,
+				HeadingSlug: anchors[i].Alias, HeadingPath: anchors[i].HeadingPath, ContentSHA256: sum, LineStart: first, LineEnd: last})
+		}
+		out[strings.TrimSuffix(filepath.Base(name), ".md")] = sections
+	}
+	b, _ := json.MarshalIndent(out, "", " ")
+	fmt.Println(string(b))
+}

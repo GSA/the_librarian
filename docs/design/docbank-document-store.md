@@ -47,7 +47,9 @@ source-neutrally and the daemon treats `source_kind` as an opaque string.
   (`invalid-provenance`, which includes a `collector:` origin whose suffix is not a well formed upstream key even
   without an `upstream_key`). With an `artifact_id` already bound, a put under another origin or collector receipt, or
   as the successor of a version other than the one it is bound under, is `binding-refused` before any upload, so no
-  bytes are orphaned in the bank and a later rebind stays unambiguous.
+  bytes are orphaned in the bank and a later rebind stays unambiguous. A retry of a bound artifact (with or without
+  `supersedes`) returns its bound version and writes nothing; if the bound handle is no longer a live version holding
+  those bytes it is `binding-refused` (rebind first) instead of uploading a second copy.
 - **put.** Only an original can be put (`artifact_id` must pin an original; a rendition shares its original's receipt
   and would collide with it, so renditions stay local: `invalid-provenance`). Each put re-reads the node and decides
   again after a lost race (HTTP 412), so a competing successor is refused, never appended after. A `supersedes` version that already has a successor in
