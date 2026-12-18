@@ -14,7 +14,6 @@ every store pins, and a review-event append changes the review state Docling sel
 card changes no source, catalog receipt, review event or index, so no rebuild follows.
 """
 
-from contextlib import closing
 import hashlib
 import re
 import sqlite3
@@ -205,8 +204,7 @@ class Snapshot:
                 "decisions": self.history[card_id]}
 
     def query(self, *, status="all", text=None, limit=10, after=0):
-        require(type(limit) is int and 1 <= limit <= 100, "limit must be an integer from 1 to 100")
-        require(type(after) is int and after >= 0, "after must be a nonnegative sequence")
+        sqlite_store.check_page(limit, after)
         require(status in (*STATES, "all"), "status must be all or one of " + ", ".join(STATES))
         if text is not None:
             _text(text, "question")
@@ -215,11 +213,10 @@ class Snapshot:
                    if (status == "all" or self.status(record["card_id"]) == status)
                    and (needle is None or needle in record["question"].casefold()
                         or needle in record["answer"].casefold())]
-        later = [record for record in matches if self.sequence[record["card_id"]] > after]
-        selected = later[:limit]
+        selected, next_after = sqlite_store.page(matches, lambda r: self.sequence[r["card_id"]], after, limit)
         return {"state": dict(self.state), "notice": NOTICE, "cards": [self.view(r) for r in selected],
                 "count": len(selected), "total_matching": len(matches),
-                "next_after": self.sequence[selected[-1]["card_id"]] if len(later) > len(selected) else None}
+                "next_after": next_after}
 
 
 # ---------------------------------------------------------------------------------------------- storage
@@ -331,28 +328,15 @@ def _records(root, drafts, actor, ids, known):
 
 def append(root, drafts, actor, request_id, expected_state=None):
     """Record ``drafts`` (see ``draft``) in one transaction; all or none."""
-    drafts, input_hash, home, db, backups = STORE.prepare_append(
-        root, drafts, actor, request_id, expected_state,
-        max_records=MAX_RECORDS, item_noun="entries", normalize_draft=draft)
-    with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
-        state, existing = inspect(connection)
-        prior = STORE.idempotent_append(connection, state, actor=actor, request_id=request_id, input_hash=input_hash)
-        if prior is not None:
-            return prior
-        require(expected_state is None or state["state_token"] == expected_state,
-                "Stale state token; re-read status before writing")
-        require(state["entries"] + len(drafts) <= MAX_ENTRIES,
-                f"The store is full ({MAX_ENTRIES} entries); an operator must back it up and plan a successor")
-        ids = []
-        for number in range(len(drafts)):
-            digest = hashlib.sha256(f"{state['store_id']}:{request_id}:{number}".encode()).hexdigest()[:20]
-            ids.append({"card": "crd-" + digest, "decision": "dec-" + digest})
-        cards, history = replay(existing)
+    def plan(inspected, drafts, stems):
+        ids = [{"card": "crd-" + stem, "decision": "dec-" + stem} for stem in stems]
+        cards, history = replay(inspected[1])
         incoming = _records(root, drafts, actor, ids, cards)
         replay(incoming, cards, history)
-        return STORE.commit_batch(
-            root, connection, db, backups, state, incoming, actor=actor, request_id=request_id,
-            input_hash=input_hash, start_sequence=state["entries"], id_of=entry_id)
+        return incoming, None, None
+
+    return STORE.append(root, drafts, actor, request_id, expected_state, plan=plan, id_of=entry_id,
+                        max_records=MAX_RECORDS, item_noun="entries", normalize_draft=draft, max_entries=MAX_ENTRIES)
 
 
 # ---------------------------------------------------------------------------------------------- command line
@@ -362,10 +346,7 @@ def _json_option(text):
 
 
 def _receipt(result):
-    """The bounded write receipt: identifiers and state, never the submitted text."""
-    keep = ("command", "idempotent", "store_id", "revision", "entries", "cards", "state_token",
-            "entry_ids", "committed_revision")
-    return {name: result[name] for name in keep if name in result}
+    return sqlite_store.write_receipt(result, "entries", "cards", "entry_ids")
 
 
 def _propose_draft(args):
@@ -399,8 +380,7 @@ def main(argv=None):
     listing = sub.add_parser("list", allow_abbrev=False, help="List cards with their state (all states, for operators)")
     listing.add_argument("--status", default="all", help="all (default) or one of " + ", ".join(STATES))
     listing.add_argument("--text", help="Literal case-insensitive match in question and answer")
-    listing.add_argument("--limit", type=int, default=10)
-    listing.add_argument("--after", type=int, default=0)
+    sqlite_store.add_paging(listing, 10)
     propose = sub.add_parser("propose", allow_abbrev=False,
                              help="Propose a card; its quotes must be in the fresh index now")
     propose.add_argument("--question")
@@ -414,10 +394,7 @@ def main(argv=None):
     approve.add_argument("card_id")
     retire = sub.add_parser("retire", allow_abbrev=False, help="Retire a proposed or approved card (final)")
     retire.add_argument("card_id")
-    for command in (propose, approve, retire):
-        command.add_argument("--actor", required=True)
-        command.add_argument("--request-id", required=True)
-        command.add_argument("--expected-state", help="Refuse unless the store is at this state token")
+    sqlite_store.add_write_options((propose, approve, retire), expected_state="optional")
     for command in (approve, retire):
         command.add_argument("--reason", required=True)
     sqlite_store.add_backup_commands(sub)

@@ -12,6 +12,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import hashlib
 import re
 import sqlite3
 import sys
@@ -58,6 +59,19 @@ def json_option(text, option_name):
         raise contract.ReviewError(f"{option_name} must be a JSON object: {error}") from error
 
 
+def check_page(limit, after):
+    """The shared bounds of a paged ``query``: ``limit`` 1-100 and a nonnegative ``after`` sequence."""
+    require(type(limit) is int and 1 <= limit <= 100, "limit must be an integer from 1 to 100")
+    require(type(after) is int and after >= 0, "after must be a nonnegative sequence")
+
+
+def page(matches, sequence_of, after, limit):
+    """``(selected, next_after)``: up to ``limit`` of ``matches`` past ``after``, and the cursor for more."""
+    later = [match for match in matches if sequence_of(match) > after]
+    selected = later[:limit]
+    return selected, sequence_of(selected[-1]) if len(later) > len(selected) else None
+
+
 def common_parser(description):
     """Build an authority-store CLI parser with ``--root``, ``--max-chars``, ``init``, ``status`` and ``backup``."""
     parser = argparse.ArgumentParser(description=description, allow_abbrev=False,
@@ -68,6 +82,30 @@ def common_parser(description):
     for name in ("init", "status", "backup"):
         sub.add_parser(name, allow_abbrev=False)
     return parser, sub
+
+
+def add_write_options(commands, *, expected_state=None):
+    """Add ``--actor`` and ``--request-id`` to each write command, then ``--expected-state`` when
+    ``expected_state`` is ``"required"`` or ``"optional"``."""
+    for command in commands:
+        command.add_argument("--actor", required=True)
+        command.add_argument("--request-id", required=True)
+    for command in commands if expected_state else ():
+        if expected_state == "required":
+            command.add_argument("--expected-state", required=True)
+        else:
+            command.add_argument("--expected-state", help="Refuse unless the store is at this state token")
+
+
+def add_paging(listing, default_limit):
+    listing.add_argument("--limit", type=int, default=default_limit)
+    listing.add_argument("--after", type=int, default=0)
+
+
+def write_receipt(result, *names):
+    """The bounded write receipt: identifiers and state, never the submitted text."""
+    keep = ("command", "idempotent", "store_id", "revision", *names, "state_token", "committed_revision")
+    return {name: result[name] for name in keep if name in result}
 
 
 def add_backup_commands(sub):
@@ -261,6 +299,43 @@ class SqliteStore:
         extra = extra_fn(prior) if extra_fn is not None else {}
         return {"command": "append", "idempotent": True, **state, "committed_revision": prior["revision"],
                 ids_key: ids, **extra, "backup": None, "retention": None}
+
+    def append(self, root, drafts, actor, request_id, expected_state, *, plan, id_of, max_records, item_noun,
+               normalize_draft, max_entries=None, state_required=False, count_key="entries",
+               table="entries", id_column="entry_id", ids_key="entry_ids", extra_fn=None):
+        """Record ``drafts`` in one locked transaction; all or none, idempotent per ``request_id``.
+
+        ``plan(inspected, drafts, digests)`` returns ``(records, extra_batch, extra_result)``: the records
+        to store, extra batch columns and extra receipt fields. ``inspected`` is the store's ``inspect``
+        result (state first, then its history) and ``digests`` the 20-hex identifier stem per draft."""
+        drafts, input_hash, home, db, backups = self.prepare_append(
+            root, drafts, actor, request_id, expected_state,
+            max_records=max_records, item_noun=item_noun, normalize_draft=normalize_draft,
+            state_required=state_required)
+        with store.writer_lock(home), closing(store.connect(db, write=True)) as connection:
+            inspected = self.inspect(connection)
+            state = inspected[0]
+            prior = self.idempotent_append(
+                connection, state, actor=actor, request_id=request_id, input_hash=input_hash,
+                table=table, id_column=id_column, ids_key=ids_key, extra_fn=extra_fn)
+            if prior is not None:
+                return prior
+            require(expected_state is None or state["state_token"] == expected_state,
+                    "Stale state token; re-read status before writing")
+            if max_entries is not None:
+                require(state["entries"] + len(drafts) <= max_entries,
+                        f"The store is full ({max_entries} entries); an operator must back it up and plan a successor")
+            digests = [self.identifier_stem(state["store_id"], request_id, number) for number in range(len(drafts))]
+            records, extra_batch, extra_result = plan(inspected, drafts, digests)
+            return self.commit_batch(
+                root, connection, db, backups, state, records, actor=actor, request_id=request_id,
+                input_hash=input_hash, start_sequence=state[count_key], id_of=id_of, table=table,
+                id_column=id_column, ids_key=ids_key, extra_batch=extra_batch, extra_result=extra_result)
+
+    @staticmethod
+    def identifier_stem(store_id, request_id, number):
+        """The 20-hex stem of a record ID: stable per store, request and position, so a retry reuses it."""
+        return hashlib.sha256(f"{store_id}:{request_id}:{number}".encode()).hexdigest()[:20]
 
     def commit_batch(self, root, connection, db, backups, state, records, *,
                      actor, request_id, input_hash, start_sequence, id_of,

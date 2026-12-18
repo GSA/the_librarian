@@ -1,7 +1,9 @@
 """The shared review-store base keeps each store's on-disk format, module surface and snapshot receipt."""
 
+import contextlib
 from contextlib import closing
 import hashlib
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -82,6 +84,53 @@ class SharedBaseTest(unittest.TestCase):
                               (validity, "Document-validity")):
             with self.assertRaisesRegex(ReviewError, label + " store is missing"):
                 module.prune(self.root)
+
+
+class ChainHelpersTest(unittest.TestCase):
+    """The chain-tier helpers every store shares keep the identifiers, paging and receipts they had."""
+
+    def test_identifier_stem_is_the_pinned_digest_prefix(self):
+        stem = sqlite_store.SqliteStore.identifier_stem("store-1", "req-1", 0)
+        self.assertEqual(stem, hashlib.sha256(b"store-1:req-1:0").hexdigest()[:20])
+        self.assertEqual(len(stem), 20)
+        self.assertNotEqual(stem, sqlite_store.SqliteStore.identifier_stem("store-1", "req-1", 1))
+
+    def test_page_returns_the_next_cursor_only_when_more_remain(self):
+        rows = [{"n": n} for n in range(1, 6)]
+        key = lambda row: row["n"]  # noqa: E731
+        self.assertEqual(sqlite_store.page(rows, key, 0, 2), ([{"n": 1}, {"n": 2}], 2))
+        self.assertEqual(sqlite_store.page(rows, key, 2, 3), ([{"n": 3}, {"n": 4}, {"n": 5}], None))
+        self.assertEqual(sqlite_store.page(rows, key, 5, 3), ([], None))
+
+    def test_check_page_refuses_out_of_range_bounds(self):
+        sqlite_store.check_page(1, 0)
+        sqlite_store.check_page(100, 7)
+        for limit, after in ((0, 0), (101, 0), (True, 0), (5, -1), (5, "1")):
+            with self.assertRaises(ReviewError, msg=(limit, after)):
+                sqlite_store.check_page(limit, after)
+
+    def test_write_receipt_keeps_only_identifiers_and_state(self):
+        result = {"command": "append", "idempotent": False, "store_id": "s", "revision": 2, "entries": 3,
+                  "state_token": "t", "committed_revision": 2, "entry_ids": ["a"], "backup": {"snapshot": "x"},
+                  "retention": None, "head_hash": "h"}
+        self.assertEqual(sqlite_store.write_receipt(result, "entries", "entry_ids"),
+                         {"command": "append", "idempotent": False, "store_id": "s", "revision": 2,
+                          "entries": 3, "entry_ids": ["a"], "state_token": "t", "committed_revision": 2})
+
+    def test_write_options_are_registered_per_expected_state_mode(self):
+        for mode, argv, ok in ((None, ["--actor", "a", "--request-id", "r"], True),
+                               ("optional", ["--actor", "a", "--request-id", "r"], True),
+                               ("required", ["--actor", "a", "--request-id", "r"], False),
+                               ("required", ["--actor", "a", "--request-id", "r", "--expected-state", "t"], True)):
+            parser, sub = sqlite_store.common_parser("test")
+            command = sub.add_parser("write")
+            sqlite_store.add_write_options((command,), expected_state=mode)
+            if ok:
+                args = parser.parse_args(["write", *argv])
+                self.assertEqual((args.actor, args.request_id), ("a", "r"))
+            else:
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    parser.parse_args(["write", *argv])
 
 
 if __name__ == "__main__":

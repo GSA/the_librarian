@@ -149,8 +149,10 @@
 ### Shared review-store base (Kata kth2)
 
 - **One base for all five authority stores.** `tools/review_events/sqlite_store.py` holds `SqliteStore`, the
-  storage, hash-chain verification (`inspect_chain`), batch-commit (`prepare_append`, `idempotent_append`,
-  `commit_batch`) and CLI plumbing (`common_parser`, `add_backup_commands`, `run_cli`) shared by the
+  storage, hash-chain verification (`inspect_chain`), the whole append transaction (`append`, built on
+  `prepare_append`, `idempotent_append` and `commit_batch`, with each store supplying only a `plan` callback)
+  and CLI plumbing (`common_parser`, `add_write_options`, `add_paging`, `add_backup_commands`, `run_cli`) plus
+  paging and receipt helpers (`check_page`, `page`, `write_receipt`) shared by the
   claim-correction, agent-learning, agent-contradiction, answer-card and document-validity stores, plus
   `registered`, `exact`, `locate_target` and `json_option`.
 - **What stays per store.** Each of `corrections.py`, `learnings.py`, `contradictions.py`, `cards.py` and
