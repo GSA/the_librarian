@@ -79,51 +79,40 @@ the stores refuse a mismatched contract themselves.
 
 ### Docling integration - October 20-26
 
-**Delivered.** The optional offline PDF/PNG/JPEG Docling extraction lifecycle (`docling_adapter.py`, `docling_bridge.py`, `docling_worker.py`, and `tools/extraction/README.md`):
-- Prepare twice with independent offline conversions, verify identical rendition bytes, and register deferred renditions in the catalog with idempotent retry.
-- Clean-copy tests (`tests/test_packaging.py`, `tests/test_workspace.py`, `tests/test_docling.py`, `tests/test_docling_worker.py`) verify packaging, policy isolation, and store-identity boundaries.
-- Qualified retrieval can explicitly select exact-rendition, substantively reviewed Docling text and table records, with retained-byte, JSON-pointer, and page provenance. Unsupported content collections fail closed.
-- Parser success alone never qualifies content: `python -m tools.format_coverage` marks a capability `qualified` only when a named synthetic fixture passed on that extractor in this runtime ([docs/format-coverage.md](docs/format-coverage.md)). Real-document OCR accuracy remains unmeasured.
+**Delivered.** The optional offline PDF/PNG/JPEG Docling extraction lifecycle
+(`tools/extraction/README.md`; clean-copy tests in `tests/test_docling*.py`).
+Qualified retrieval can select exact-rendition, substantively reviewed Docling
+text and table records. Parser success alone never qualifies content:
+`python -m tools.format_coverage` marks a capability `qualified` only when a
+named synthetic fixture passed on that extractor in this runtime
+([docs/format-coverage.md](docs/format-coverage.md)). Real-document OCR accuracy
+remains unmeasured.
 
 ### Operator-run intake pipeline
 
 **Delivered**, run by an operator; nothing is fetched or scheduled. Contract:
 [context/intake.md](context/intake.md); design:
 [current-state design](docs/design/current-state/intake-and-review.md#3-intake-and-review).
-- Durable intake ledger (`tools.intake.cli`): exact staged requests, named-stage
-  native writer recovery, bounded retries, dead-letter replay, pinned
-  publication and supplied transport acknowledgment (`tests/test_intake.py`,
-  `tests/test_intake_adapters.py`).
-- Manual upload (`submit-file`) and marked local drop (`drop-scan`,
-  `drop-submit`) (`tests/test_intake_upload.py`).
-- Read-only cohort intake (`tools.intake.cohort`): `classify`, batched `ingest`,
-  model-assisted standing-policy `qualify` (including contiguous multi-part
-  review for oversized renditions, inline-image placeholder reduction, targeted
-  `--receipt`/`--receipts-file` and `--max-parts` caps, instance exclusion rules,
-  `deselect` with byte-identical deduplication, `agent-copies` reporting, and
-  explicit exit codes `1`/`2` on transport or credential failures), `rereview`,
-  standalone `publish`, and `recover-identity` (`tests/test_intake_cohort.py`,
-  `tests/test_intake_batch.py`, `tests/test_standing.py`,
-  `tests/test_model_review.py`, `tests/test_review_parts.py`,
-  `tests/test_inline_data.py`, `tests/test_intake_exclusions.py`).
-- MHTML/Confluence `.doc` extraction (`tools/extraction/mhtml.py`,
-  `tests/test_mhtml.py`).
-- Read-only, body-free progress view (`progress`, `progress-serve`)
-  (`tests/test_intake_progress.py`).
+Tests: `tests/test_intake*.py`, `tests/test_standing.py`, `tests/test_model_review.py`.
+- Durable intake ledger (`tools.intake.cli`) with named-stage writer recovery,
+  bounded retries, dead-letter replay and supplied transport acknowledgment.
+- Manual upload (`submit-file`) and marked local drop (`drop-scan`, `drop-submit`).
+- Read-only cohort intake (`tools.intake.cohort`: `classify`, `ingest`,
+  `qualify`, `deselect`, `agent-copies`, `rereview`, `publish`,
+  `recover-identity`).
+- MHTML/Confluence `.doc` extraction (`tools/extraction/mhtml.py`).
+- Read-only, body-free progress view (`progress`, `progress-serve`).
 
 ### Retrieval diagnostics and MCP audit log
 
-**Partial.** Body-free retrieval diagnostics (search absence classification and
-a bare read count) and the opt-in full-text MCP audit log are delivered; agent
-execution traces were not built. Details under
+**Partial.** Body-free retrieval diagnostics and the opt-in full-text MCP audit
+log are delivered; agent execution traces were not built. See
 [Retrieval diagnostics from agent execution](#retrieval-diagnostics-from-agent-execution).
 
 ### Retrieval-quality evaluation harness - November 20
 
-**Delivered.** `python -m tools.evals` generates seeded known-item and absence
-cases, runs instance-local cases against a fresh index into a body-free scorecard
-and compares scorecards with regression gating (`tests/test_evals.py`). Details
-under [Retrieval-quality evaluation](#retrieval-quality-evaluation).
+**Delivered.** `python -m tools.evals` ([contract](context/retrieval-evals.md)).
+See [Retrieval-quality evaluation](#retrieval-quality-evaluation).
 
 ## Reuse gaps identified on October 19
 
@@ -138,17 +127,17 @@ to exist in this distribution.
 | Capability | Status | State in this repository | Required action |
 |---|---|---|---|
 | Three-agent collaboration and returned findings | Open | Generic contracts captured; no orchestration or Jira/Kata integration | Exercise explicit handoffs, original-criterion preservation, correlation and returned disposition before adding a runner |
-| Broader extraction | Partial | Strict ordinary UTF-8 text with explicit line retrieval, Gemini TXT, MHTML (including Confluence `.doc` exports) and ODT; optional offline Docling PDF/image conversion; cohort intake reads PDFs page by page (each page's embedded text layer, else Docling OCR of that page, retried once, failed pages kept as placeholders) and images (Docling OCR) when the runtime is provisioned; stdlib DOCX/XLSX/PPTX/VSDX/RTF conversion to derived Markdown, legacy Office only with an optional, user-space-provisioned LibreOffice that runs sandboxed (no network, throwaway profile, limits, tree kill) | Other legacy binaries (`.mpp`, OpenDocument spreadsheets) and non-UTF-8 text; preserve format limitations, dependency pins and source/engine-bound versions |
+| Broader extraction | Partial | UTF-8 text, Gemini TXT, MHTML (including Confluence `.doc`), ODT, stdlib DOCX/XLSX/PPTX/VSDX/RTF conversion, optional offline Docling PDF/image conversion and sandboxed LibreOffice for legacy Office; the format list and limits are in [docs/format-coverage.md](docs/format-coverage.md) | Other legacy binaries (`.mpp`, OpenDocument spreadsheets) and non-UTF-8 text; preserve format limitations, dependency pins and source/engine-bound versions |
 | Archive-member and large-workbook handling | Partial | Explicit `cohort expand-archives` expands zip/tar members by hash into instance storage with name, link and size checks, and `delete-archive-original` deletes a verified, fully registered original (Kata 12sc); no row-chunk engine or member-selection policy | Add versioned XLSX chunking and member-policy selection without automatic recursive expansion or legacy-run rewriting |
 | Bounded ingestion cohorts | Partial | Cohort driver delivered (`tools.intake.cohort`: classify, batched ingest, qualify, publish) with saved ledger requests, serialized writes, explicit per-file outcomes and daily backups; no `ReceiptMetadataSnapshot`-style operation-local catalog snapshot API | Port an operation-local catalog snapshot API only if cohort cost measurements need it |
 | Read-only remote discovery | Open | No remote connector; local explicit-root inventory, marked local drop and read-only local inbox classification exist | Generalize `drive-intake` planning and verified retained-byte bindings; remove installation-specific account/drive counts, paths and configuration |
 | Continuous copy and intake | Partial | Private exact-request intake ledger, explicit native writer stages, bounded attempts/DLQ/replay, acknowledgment recording, explicit manual file upload / marked local-drop intake and operator-run read-only cohort intake; no acquisition or scheduler | Add separately authorized connectors, scheduling and return transport; a read-only mount is not a local copy or ingestion service |
-| MCP audit and body-free metrics | Partial | Opt-in body-free retrieval diagnostics implemented for search absence and a bare read count (`tools/diagnostics/retrieval_log.py`); opt-in full-text per-agent MCP audit log (`--audit-log`, [design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics)); body-free intake progress view; no cohort metrics in the MCP diagnostics | Add cohort metrics if wanted; keep private modes, explicit logging failures and no telemetry-as-job-authority. The audit log is implemented (`tests/test_mcp_audit.py`); see [Retrieval diagnostics from agent execution](#retrieval-diagnostics-from-agent-execution) |
-| Low-confidence information | Partial | `confidence-v1` labels with stable reasons on search hits, `get`/`get_many` packets and `status` counts; reviewer deferrals qualify as low confidence by operator opt-in (`--deferred qualify-low-confidence`, `cohort recover-deferred`); `cohort rereview` re-reviews older-policy, insufficient-scope and budget-exceeded standing reviews as corrections (`--include-older-rejected` after a criteria change); oversized renditions with large inline `data:` payloads replace image bytes in reviewer prompts and search text with placeholders while retaining exact originals and marking `inline-data-reduced` (`tests/test_inline_data.py`); policy-pinned review criteria label embedded instructions and sparse records low confidence and carry earlier qualified reviews; seams for converter/OCR kinds (`RENDITION_REASONS`), agent-generated origins (upload `agent_generated`); agent-written context trees ingest as a cohort with a declared origin (`cohort ... --agent-origin`, git commit/date provenance, `origin` on search hits, `cohort agent-copies` audit); append-only claim corrections (`tools.review_events.corrections`: correct, dispute, confirm, retract with a cited document, transcript or answered question) mark claims `open-correction` at read time ([design](docs/design/current-state/intake-and-review.md#3-intake-and-review)); opt-in MCP agent-learning store (`tools.review_events.learnings`, Kata `rmkd`); operator-approved answer cards re-verified against live sources on every read (`match_cards`, `tools.review_events.cards`, Kata `a199`); read-only `find_conflicts` lists candidate numeric disagreements (money, percentages, durations, dates) across sources without a model (`tests/test_conflicts.py`, Kata `zwx6`) | Contradiction-based MCP corrections endpoint citing external code/runtime/collector sources and relative descriptive-vs-normative authority (`#a420`), extracting corrections from transcripts automatically, catalog-level counts |
+| MCP audit and body-free metrics | Partial | Diagnostics log, audit log and intake progress view delivered ([design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics)); no cohort metrics in the MCP diagnostics | Add cohort metrics if wanted; keep private modes, explicit logging failures and no telemetry-as-job-authority |
+| Low-confidence information | Partial | `confidence-v1` labels with stable reasons, reviewer-deferral and `rereview` policies, inline-data placeholders, agent-origin ingest, append-only claim corrections (`tools.review_events.corrections`), the opt-in agent-learning store (Kata `rmkd`), operator-approved answer cards (Kata `a199`) and model-free `find_conflicts` (Kata `zwx6`); how each works: [design](docs/design/current-state/intake-and-review.md#3-intake-and-review) | Contradiction-based MCP corrections endpoint citing external code/runtime/collector sources and relative descriptive-vs-normative authority (`#a420`), extracting corrections from transcripts automatically, catalog-level counts |
 | Retrieval refinements | Open | Exact/compact/batched reads exist; later source-budget batch plans and reversible discovery archives absent | Port deterministic complete-packet sizing guidance and explicit archive inclusion without losing qualifiers or silently retrying |
-| Reader diagnostics and regressions | Delivered | The event reader's output-limit refusal reports the required and selected character counts without source text and notes that an outer client/tool limit may still apply (`tests/test_review_event_output_limit.py`, Kata 6sc9) | None; keep exact payloads and the outer response-budget caveat |
+| Reader diagnostics and regressions | Delivered | The event reader's output-limit refusal reports required and selected character counts without source text (`tests/test_review_event_output_limit.py`, Kata 6sc9) | None; keep exact payloads and the outer response-budget caveat |
 | Explicit relationship traversal | Open | No derived graph | Evaluate a generic `context-graph` adaptation after core field use; preserve canonical evidence routes and stale-read refusal. Evaluation recorded in the [design](docs/design/current-state/relationship-traversal.md#7-relationship-traversal) (no real failed question has been recorded) |
-| Agent execution traces | Partial | No trace endpoint, instructions or schema; nothing records what an agent did with returned context. Search absence is classified and optionally logged body-free, alongside a bare read count | Body-free coverage-gap diagnostics (implemented); reads are not attributed to documents and no retrieval-quality figure is derived from diagnostics. Retrieval quality is measured separately, against instance-local cases, by the evaluation harness (see [Retrieval-quality evaluation](#retrieval-quality-evaluation)). Agent findings route through the contribution contract; see the [design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics) |
+| Agent execution traces | Partial | No trace endpoint, instructions or schema; nothing records what an agent did with returned context. Body-free coverage-gap diagnostics are implemented | Reads are not attributed to documents and no retrieval-quality figure is derived from diagnostics; quality is measured by [`tools.evals`](#retrieval-quality-evaluation). Agent findings route through the contribution contract ([design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics)) |
 | Discovery-card experiments | Open (lesson only) | Not shipped | Retain the lesson: skims can miss relevant material; evaluate candidate recall with deferred controls, never use cards as proof of absence |
 | Operating guidance | Partial | Generic role/feedback contracts and the intake operator contract included; private corpus procedures intentionally omitted | Keep task-triggered loading and source fidelity/authority boundaries; add generic format/recovery guides alongside each future port |
 
@@ -326,49 +315,19 @@ Define pause, clean shutdown and explicit resume before enabling scheduling.
 
 ## Retrieval diagnostics from agent execution
 
-**Status: Partial.** Search absence classification and an opt-in
-body-free diagnostics log exist and are tested. How they behave, and the tests
-that back each claim, are in the
+**Status: Partial.** Search absence classification and the opt-in body-free
+diagnostics log (`tools/diagnostics/retrieval_log.py`) are delivered. Behavior and
+tests: the
 [design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics);
-usage is in the [README](README.md) and [`tools/context-mcp/README.md`](tools/context-mcp/README.md). Agent findings persist through
-the [contribution and disposition contract](agents/contributions.md), not through
-a trace store, and no trace endpoint exists (`tests/test_mcp.py` asserts the
-read-only tool set).
-
-### What is implemented
-
-- **Absence classification.** `context_index.search` returns an `absence` object
-  only when a search produced no hits: `absent-corpus`, `absent-partial` or
-  `present-uncombined`, with term counts and a caveat, never a term, locator or
-  excerpt. It uses single-term `MATCH` probes on the existing read-only
-  connection, so there is no schema change or rebuild.
-- **An opt-in body-free log.** `tools/diagnostics/retrieval_log.py`, enabled by
-  `--diagnostics-log <path>.jsonl` on the MCP adapter, records search outcomes and
-  a bare, unattributed read count. Its field set is closed, records that
-  contradict themselves are refused, and a logging failure raises instead of
-  returning the result. `retrieval_log.py report` separates a collection-gap rate
-  (`absent-corpus`) from a findability-gap rate (`present-uncombined`);
-  `retrieval_log.py prune --keep N` is explicit and never automatic.
-- **Not derived.** Reads are not attributed to documents and no search-to-read
-  ratio or retrieval-quality figure is derived from the log; the counts cannot separate an
-  unconvincing excerpt from an agent that needed nothing more
-  (`test_reads_are_counted_but_never_attributed`,
-  `test_report_counts_reads_without_deriving_a_ratio`).
-- **Boundaries.** The log is never indexed, searched or returned by a read tool,
-  is never a review or catalog authority, and nothing derived from it changes
-  selection, ranking or qualification. No log content ships in the package.
+usage: [`tools/context-mcp/README.md`](tools/context-mcp/README.md#retrieval-diagnostics).
+Agent findings persist through the [contribution and disposition
+contract](agents/contributions.md), not through a trace store, and no trace endpoint
+exists. Reads are not attributed to documents and no retrieval-quality figure is
+derived from the log.
 
 ### Retrieval-quality evaluation
 
-**Delivered.** `python -m tools.evals` (`generate`, `run`, `compare`) scores an
-instance's published index against ignored local cases
-(`config/evals.local.json`): authored or seeded known-item and absence cases with
-expected documents or locators within `k`, must-not documents, expected
-confidence level and absence classification. A run checks freshness once before
-and once after the batch and refuses a stale index; its scorecard is body-free and
-records hit@1, hit@k, recall@k, MRR, must-not violations, absence accuracy,
-confidence-match rate and the index, policy, standing-policy, cases and toolkit
-provenance. `compare` gates on metric drops and per-case regressions. Contract and
+**Delivered.** `python -m tools.evals` (`generate`, `run`, `compare`); contract and
 procedure: [context/retrieval-evals.md](context/retrieval-evals.md); behavior and
 tests: the [design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics).
 Remaining: real-question authored cases per instance, and judging answer
@@ -393,7 +352,7 @@ correctness rather than findability.
 | C: local continuous inbox | Partial: operator-run cohort intake of one local inbox delivered; scheduling open | One allowlisted local inbox; scheduled discovery/copy/register/extract; explicit review/publication boundaries | Restart, duplicate, mutation, failure and committed-retry cases below pass without duplicate authoritative records |
 | D: remote discovery/copy | Open | One approved read-only provider/folder scope, then additional scopes | Complete paginated reconciliation, binary/native identity behavior and authorization failures demonstrated; no destructive synchronization |
 | E: agent-driven maintenance | Partial: standing-policy review and publication delivered; gate not demonstrated | Bounded review/incorporation and approved publication policy | Evidence fidelity, independent-review triggers, recoverability and qualified-answer preservation shown under ongoing intake |
-| F: retrieval diagnostics | Delivered | Body-free coverage-gap observation plus bare search and read counts; reads are not attributed to documents and no retrieval-quality figure is derived from them (quality is measured against instance-local cases by `tools.evals`) | Diagnostics are written and read without appearing at any retrieval surface or being countable as reviews; no query text, prompt, model output, source excerpt or locator is ever stored; retention is bounded and pruning is verified; no retrieval behavior changes automatically from diagnostic content. Coverage-gap classification, the bare read count and the opt-in log satisfy this gate |
+| F: retrieval diagnostics | Delivered | Body-free coverage-gap observation plus bare search and read counts | Diagnostics never appear at a retrieval surface or count as reviews; no query text, prompt, model output, excerpt or locator is stored; retention is bounded; no retrieval behavior changes from diagnostic content. Satisfied (see the [design](docs/design/current-state/observation-audit-log-and-diagnostics.md#6-observation-audit-log-and-diagnostics)) |
 | Later, only if justified | Open | Graph, richer discovery, hosted/multi-user services | Demonstrated use case and explicit handling, authorization, concurrency and recovery design; not prerequisites for the local demo. Graph evaluation notes are in the [design](docs/design/current-state/relationship-traversal.md#7-relationship-traversal) |
 
 These are proposed dependencies, not assignments or dates. The full automation
