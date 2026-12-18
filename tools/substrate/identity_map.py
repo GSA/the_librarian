@@ -14,6 +14,7 @@ not the pinned hash is refused (``IntegrityMismatch``), a read re-checks it, and
 integrity audit's format so ``integrity.audit --record`` flags the documents (``integrity-changed``).
 Nothing here reads or returns document text except ``read_verified``, which returns the backend's bytes.
 """
+from datetime import datetime
 import hashlib
 import json
 
@@ -311,6 +312,33 @@ def _current(snapshot, rows):
                             "blob_sha256": d["sha256"] if usable else row["backend_blob_sha256"],
                             "source_sha256": source, "usable": usable}))
     return found
+
+
+def held_originals(root, store, *, bound_before):
+    """The originals ``store`` holds for the catalog: ``[{path, sha256, bytes, artifact_id, backend_version_id}]``
+    for every original bound before ``bound_before`` (an ISO timestamp from ``catalog.contracts.now``) whose
+    catalog pin is still usable and whose backend version is live with exactly the pinned hash. Metadata only:
+    no blob is read. An original that fails any check is left out, so a caller that stops keeping its own copy
+    of the held ones never drops the only good copy. A backend outage is raised."""
+    cutoff = datetime.fromisoformat(bound_before)
+    with pins.snapshot(root, write=False) as snapshot:
+        rows = [row for row in snapshot.identity_rows(backend_kind=store.name)
+                if row["rendition_path"] is None and datetime.fromisoformat(row["bound_at"]) < cutoff]
+        current = _current(snapshot, rows)
+    found = []
+    for row, pin in current:
+        if not pin["usable"] or pin["blob_sha256"] != row["backend_blob_sha256"]:
+            continue
+        try:
+            version = store.get_version(row["backend_version_id"])
+        except DocumentStoreFailure as error:
+            if error.code in (UNKNOWN_VERSION, UNKNOWN_BINDING):
+                continue
+            raise
+        if version.sha256 == pin["blob_sha256"]:
+            found.append({"path": pin["path"], "sha256": pin["blob_sha256"], "bytes": version.size,
+                          "artifact_id": row["artifact_id"], "backend_version_id": row["backend_version_id"]})
+    return sorted(found, key=lambda entry: entry["path"])
 
 
 def _binding(snapshot, store, version_id):

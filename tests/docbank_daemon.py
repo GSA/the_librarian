@@ -67,12 +67,18 @@ def binary():
 
 
 class Daemon:
-    def __init__(self, *, api_only=True, extra_config=""):
+    def __init__(self, *, api_only=True, extra_config="", home=None):
+        """``home``: an existing vault (a restored one) to serve instead of a fresh private vault; it is left in place
+        when the daemon stops, and gets the API-only configuration a restore does not carry."""
         self.directory = Path(tempfile.mkdtemp(prefix="librarian-docbank-"))
-        self.home = self.directory / "vault"
-        self.home.mkdir(mode=0o700)
+        self.home = Path(home) if home is not None else self.directory / "vault"
+        self.kept = home is not None
+        if not self.kept:
+            self.home.mkdir(mode=0o700)
         self.key = secrets.token_hex(16)
-        (self.home / "config.toml").write_text(("[intake]\napi_only = true\n" if api_only else "") + extra_config)
+        config = self.home / "config.toml"
+        if not self.kept or not config.exists():
+            config.write_text(("[intake]\napi_only = true\n" if api_only else "") + extra_config)
         env = {**os.environ, "DOCBANK_HOME": str(self.home), "DOCBANK_API_PORT": "0", "DOCBANK_API_KEY": self.key,
                "DOCBANK_TELEMETRY_ENABLED": "0", "TELEMETRY_ENABLED": "0", "TMPDIR": str(self.directory)}
         self.log = (self.directory / "log").open("wb")

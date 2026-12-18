@@ -71,7 +71,7 @@ class LocalBackupSpecifics(unittest.TestCase):
 
     def test_an_unknown_backend_name_is_refused(self):
         with self.assertRaises(ValueError):
-            registry.backup("docbank")
+            registry.backup("nonexistent")
 
 
 class CommandLinesUseThePort(unittest.TestCase):
