@@ -1,5 +1,4 @@
 """One published-snapshot session shared by every reader (Kata 52v7). All data is synthetic."""
-from contextlib import closing
 import json
 import time
 import unittest
@@ -8,7 +7,6 @@ from unittest import mock
 from tests import test_published_snapshot as published
 from tests.support import WorkspaceCase
 from tests import test_silver_projection as base
-from tests.test_intake_evidence import MANIFEST
 from tests.test_silver_queries import QueryCase, events as silver_events
 from tools.context_index import cli, context_index as index, proof_cache, renditions, silver_queries as queries, snapshot
 from tools.context_index.context_index import IndexError_
