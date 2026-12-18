@@ -1,0 +1,114 @@
+"""The published docbank fence snapshot (Kata ghvn): which exact docbank content versions the Librarian serves.
+
+At publication the Librarian derives, from the published index and ``substrate_identity_map``, one docbank content
+version per selected rendition and writes them as a private, checksummed file beside the index
+(``<index>.docbank-fence.json``, the same atomic ``signed_json`` writer the integrity report uses). It adds no
+docbank table and no metadata filter: a search sends these IDs as the HTTP ``fence``. The file binds the vault
+identity, the index generation (``published_at`` and manifest hash) and, per document, the receipt, artifact, node,
+source hash and index pin it was derived from. A refused publication leaves the previous file in place, so readers
+keep serving the last valid one and report additions as pending.
+
+The two confidence floors of ``confidence-v1`` are stored explicitly: ``include`` (every version) and ``exclude``
+(versions whose published document confidence is normal). Binding problems refuse publication: a selected
+rendition with no docbank binding, a binding whose source hash differs from the one the rendition was extracted
+from, a malformed or duplicated version ID, or two versions of one node.
+"""
+from contextlib import closing
+import json
+from pathlib import Path
+import re
+
+from tools import signed_json
+from tools.context_index import context_index as index
+from tools.substrate import identity_map
+from tools.substrate.errors import NO_SNAPSHOT, SNAPSHOT_REFUSED, RetrieverFailure
+
+FORMAT = 1
+LIMIT = 64 * 1024 * 1024
+MAX_FENCE = 65536  # one search fence (docbank PR 28); the retriever refuses a larger floor at search time
+UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+FLOORS = ("include", "exclude")
+
+
+def location(db):
+    return Path(db).with_name(Path(db).name + ".docbank-fence.json")
+
+
+def _refuse(message):
+    return RetrieverFailure(SNAPSHOT_REFUSED, message)
+
+
+def _floors(documents):
+    return {"include": sorted(d["version_id"] for d in documents),
+            "exclude": sorted(d["version_id"] for d in documents if d["level"] == "normal")}
+
+
+def check(documents):
+    """Refuse ambiguous or incomplete bindings: malformed or repeated IDs, or two versions of one node."""
+    versions, nodes, paths = set(), set(), set()
+    for item in documents:
+        if not isinstance(item.get("version_id"), str) or UUID4.fullmatch(item["version_id"]) is None:
+            raise _refuse("A docbank version ID is not a canonical UUIDv4")
+        if item["version_id"] in versions or item["node_id"] in nodes or item["path"] in paths:
+            raise _refuse("Two selected renditions share a docbank version, node or path")
+        versions.add(item["version_id"]), nodes.add(item["node_id"]), paths.add(item["path"])
+
+
+def derive(root, connection, vault_uid):
+    """The snapshot record of the published index ``connection`` reads."""
+    published = json.loads(connection.execute("SELECT config FROM published_selection").fetchone()[0])
+    renditions = {item["path"]: item for item in published.get("renditions", [])}
+    pins = dict(connection.execute("SELECT path,pin FROM document_pins"))
+    levels = dict(connection.execute("SELECT path,level FROM document_confidence"))
+    hashes = dict(connection.execute("SELECT path,hash FROM documents"))
+    payloads = dict(connection.execute("SELECT path,payload FROM rendition_documents"))
+    rows = [row for row in identity_map.bindings(root, backend_kind="docbank",
+                                                 receipt_ids=[i["receipt_id"] for i in renditions.values()])
+            if row["rendition_path"] is None]
+    by_artifact = {row["artifact_id"]: row for row in rows}
+    documents = []
+    for path, item in sorted(renditions.items()):
+        source = json.loads(payloads[path])["source"]
+        row = by_artifact.get(source["artifact_id"])
+        if row is None or row["receipt_id"] != item["receipt_id"]:
+            raise _refuse("A selected rendition has no docbank binding of its original; bind it first")
+        if row["source_sha256"] != source["sha256"]:
+            raise _refuse("A docbank binding does not hold the bytes the rendition was extracted from")
+        documents.append({"path": path, "receipt_id": item["receipt_id"], "artifact_id": row["artifact_id"],
+                          "source_sha256": row["source_sha256"], "node_id": int(row["backend_document_id"]),
+                          "version_id": row["backend_version_id"], "level": levels[path], "pin": pins[path],
+                          "document_hash": hashes[path]})
+    check(documents)
+    metadata = dict(connection.execute("SELECT key,value FROM metadata"))
+    return {"format": FORMAT, "vault_uid": vault_uid,
+            "generation": {"published_at": metadata["published_at"], "manifest_hash": metadata["manifest_hash"]},
+            "documents": documents, "floors": _floors(documents)}
+
+
+def publish(root, db, client):
+    """Derive and atomically write the snapshot for the index at ``db``; returns the record. The previous snapshot
+    survives any refusal."""
+    vault = client.call("GET", "/api/v1/vault").json().get("vault_id")
+    if not isinstance(vault, str) or UUID4.fullmatch(vault) is None:
+        raise _refuse("docbank did not report a vault identity")
+    with closing(index.readonly(Path(db))) as connection:
+        record = derive(root, connection, vault)
+    signed_json.write(location(db), record)
+    return record
+
+
+def load(db):
+    """The last valid snapshot beside ``db`` or a coded refusal; its floors must match its documents."""
+    try:
+        record = signed_json.read(location(db), FORMAT, LIMIT)
+    except (OSError, ValueError):
+        record = None
+    if record is None:
+        raise RetrieverFailure(NO_SNAPSHOT, "No valid docbank fence snapshot is published for this index")
+    try:
+        if record["floors"] != _floors(record["documents"]) or UUID4.fullmatch(record["vault_uid"]) is None:
+            raise ValueError
+        check(record["documents"])
+    except (KeyError, TypeError, ValueError):
+        raise _refuse("The published docbank fence snapshot is inconsistent") from None
+    return record

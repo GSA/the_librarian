@@ -1,7 +1,7 @@
 """A small HTTP client for a docbank daemon (Kata 34vb): standard library only, body-free errors.
 
 The daemon URL and API key are deployment data. They come from the instance's ignored
-``config/docbank.local.json`` (``{"url": ..., "api_key_file": ..., "vault_root": ..., "extraction_profile": ..., "extraction_layout": ..., "backup_repo": ...}``; ``backup_repo`` is the
+``config/docbank.local.json`` (``{"url": ..., "api_key_file": ..., "vault_root": ..., "extraction_profile": ..., "extraction_layout": ..., "backup_repo": ...}``; ``retrieval_profile`` names the processing profile a search runs under (default: ``extraction_profile``); ``backup_repo`` is the
 daemon-host directory of the vault's backup repository, used only by the ``docbank`` Backup backend) or from explicit
 arguments, never from the repository. ``api_key_file`` is relative to the instance root or absolute and must
 not be readable by group or others. A plain ``http`` URL is accepted only for a loopback host, so the key never
@@ -23,7 +23,8 @@ from tools.substrate.errors import (
     STALE_REVISION)
 
 CONFIG_FILE = "config/docbank.local.json"
-CONFIG_FIELDS = {"url", "api_key_file", "vault_root", "extraction_profile", "extraction_layout", "backup_repo"}
+CONFIG_FIELDS = {"url", "api_key_file", "vault_root", "extraction_profile", "extraction_layout", "backup_repo",
+                 "retrieval_profile"}
 DEFAULT_VAULT_ROOT = "/librarian"
 MAX_CONFIG = 8192
 MAX_LINE = 65536

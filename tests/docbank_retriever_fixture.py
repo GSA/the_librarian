@@ -1,0 +1,104 @@
+"""A synthetic instance whose selected documents are retained, read and bound in a scratch docbank daemon (Kata ghvn).
+
+``Instance`` builds an instance with a catalog and ledger, submits Markdown originals, binds each to docbank,
+selects the local rendition of each, builds the index, has docbank read each version and publishes the fence
+snapshot. ``add`` and ``revise`` model new and re-collected documents; ``publish`` models auto-publication.
+Every byte is synthetic."""
+import hashlib
+import json
+from pathlib import Path
+
+from tests import docbank_daemon
+from tests.support import WorkspaceCase
+from tools.catalog import catalog_store as catalog
+from tools.extraction import extract
+from tools.intake import store as ledger, upload
+from tools.substrate import docbank_snapshot, registry
+
+JSON = {"Content-Type": "application/json"}
+PROFILE = docbank_daemon.RENDITION_PROFILE
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class Instance(WorkspaceCase):
+    def runTest(self):
+        pass
+
+    def start(self, daemon, documents):
+        """``documents``: ``{name: markdown}``. Retain, bind, select, build and publish them all."""
+        self.daemon = daemon
+        ledger.initialize(self.root)
+        catalog.initialize(self.root)
+        self.outside = self.root / "outside-inbox"
+        self.outside.mkdir()
+        self.store = registry.document_store("docbank", root=self.root, url=daemon.url, api_key=daemon.key)
+        self.client = self.store.client
+        self.docs()
+        self.config["renditions"] = []
+        self.numbers, self.versions, self.paths, self.raw = 0, {}, {}, {}
+        self.consent = False
+        for name, text in documents.items():
+            self.add(name, text)
+        self.reindex()
+        return self
+
+    def state(self):
+        return catalog.status(self.root)
+
+    def add(self, name, text, *, correction_of=None):
+        """Submit, bind and select one new original (not yet published: it stays pending)."""
+        self.numbers += 1
+        sid = f"doc-{self.numbers}"
+        path = self.outside / (sid + ".md")
+        raw = text.encode()
+        path.write_bytes(raw)
+        value = upload.descriptor(submission_id=sid, format_name="text", name=name, actor="test-runner",
+                                  reason="Docbank retriever test", correction_of=correction_of)
+        ids = upload.submit(self.root, path, value)["records"]
+        version = self.store.put(raw, expected_sha256=sha(raw), provenance={
+            "artifact_id": ids["artifact_id"], "upstream_key": f"{self.numbers:024x}", "name": name})
+        prepared = extract.run(self.root, "prepare", ids["receipt_id"], "text")
+        extract.run(self.root, "verify", ids["receipt_id"], "text")
+        extract.run(self.root, "register", ids["receipt_id"], "text", "test-runner", self.state()["state_token"])
+        child = next(r for r in catalog.read_records(self.root, receipt=ids["receipt_id"])["records"]
+                     if r["kind"] == "artifact" and r["data"]["role"] == "generated-rendition")
+        child["data"]["coverage"] = "indexed"
+        catalog.submit(self.root, [child], actor="test-runner", request_id="select-" + sid,
+                       expected_state=self.state()["state_token"], reason="Select synthetic rendition")
+        self.config["renditions"].append({"path": prepared["rendition"], "sha256": prepared["rendition_sha256"],
+                                          "receipt_id": ids["receipt_id"], "format": "text",
+                                          "context": ["documents/AGENTS.md"]})
+        self.versions[name], self.paths[name], self.raw[name] = version, prepared["rendition"], raw
+        self.process(version)
+        return ids, version
+
+    def process(self, version):
+        selector = {"node_id": int(version.document_id), "content_version_id": version.version_id, "profile": PROFILE}
+        plan = self.client.call("POST", "/api/v1/processing/plans", headers=JSON,
+                                body=json.dumps({"selector": selector}).encode()).json()
+        if not self.consent:
+            self.client.call("POST", "/api/v1/processing/consent/grants", headers=JSON, body=json.dumps({
+                "selector": selector, "plan_fingerprint": plan["fingerprint"]}).encode())
+            self.consent = True
+        self.client.call("POST", "/api/v1/processing/jobs", headers=JSON, body=json.dumps({
+            "selector": selector, "plan_fingerprint": plan["fingerprint"], "consent": False}).encode())
+
+    def reindex(self):
+        """Publish the index and the fence snapshot (what auto-publication does)."""
+        self.build()
+        return docbank_snapshot.publish(self.root, self.db, self.client)
+
+    def retriever(self, **options):
+        from contextlib import closing
+        from tools.context_index import context_index as index, snapshot as published
+        manifest, config, checksum, db = published.resolve(self.root, self.manifest, self.db)
+        connection = index.readonly(db)
+        self.addCleanup(connection.close)
+        reader = published.Reader(self.root, manifest, db, config, checksum, connection=connection)
+        state = reader.begin()
+        return registry.retriever("docbank", connection=connection, root=self.root, config=state.config, db=db,
+                                  state=state, url=self.daemon.url, api_key=self.daemon.key, profile=PROFILE,
+                                  **options)
