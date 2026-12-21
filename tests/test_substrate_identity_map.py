@@ -101,6 +101,20 @@ class BindTests(MapCase):
                                  (ids["receipt_id"], ids["artifact_id"], ids["source_id"], sha(ONE), sha(ONE), None))
         self.assertEqual(stored["local"]["origin_key"], "receipt:" + ids["receipt_id"])
 
+    def test_a_batch_binds_every_item_in_one_commit_and_a_refusal_writes_none(self):
+        first, second = self.put("sub-1", ONE), self.put("sub-2", TWO)
+        items = [(first["artifact_id"], self.bank.put_unchecked(ONE), None, None),
+                 (second["artifact_id"], self.bank.put_unchecked(TWO), None, None)]
+        rows = identity_map.bind_many(self.root, self.bank, items)
+        self.assertEqual([r["artifact_id"] for r in rows], [first["artifact_id"], second["artifact_id"]])
+        self.assertEqual(len(self.rows()), 2)
+        third, fourth = self.put("sub-3", ONE), self.put("sub-4", TWO)
+        mixed = [(third["artifact_id"], self.bank.put_unchecked(ONE), None, None),
+                 (fourth["artifact_id"], self.bank.put_unchecked(ONE), None, None)]  # the second is the wrong bytes
+        with self.assertRaises(integrity.IntegrityMismatch):
+            identity_map.bind_many(self.root, self.bank, mixed)
+        self.assertEqual(len(self.rows()), 2)
+
     def test_a_blob_whose_hash_is_not_the_pin_is_refused_and_nothing_is_written(self):
         ids = self.put("sub-1", ONE)
         before = (self.state(), self.rows())
