@@ -23,9 +23,10 @@ profile. `registry.extractor("local")` stays the default everywhere; no caller s
   and the envelope's own `body_sha256` and source hash before use. `Rendition.sha256` hashes the canonical payload, as
   in the local backend. `text` is the sanitized Markdown body; `pages` are the page units of the envelope's navigation.
 - **Consent.** A profile that needs processing consent fails `consent-required`; an operator grants it once
-  (`docbank processing build --consent`). The backend never grants consent and never uses a plan whose flow leaves the
-  machine (`non-local-profile`, any trust boundary but `local_process`). A source the daemon will not read keeps its
-  reason as the code (`malformed-input`, `unsupported-media-type`, `empty-source`).
+  (`docbank processing build --consent`). The backend never grants consent. It does not restrict the plan's trust
+  boundary: choosing the profile is the operator's choice of where documents go, and docbank's consent already
+  discloses each flow's boundary, endpoint and deployment, so a consented profile that reaches an operator-run service
+  (for example a Docling Serve) is used. A source the daemon will not read keeps its reason as the code (`malformed-input`, `unsupported-media-type`, `empty-source`).
 - **Media type.** The document store now names a file's media type from its extension when it uploads
   (`media_type`), because a docbank plan refuses `application/octet-stream` (`unsupported_media_type`). A `.doc` that holds
   a MIME archive is `multipart/related`.

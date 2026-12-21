@@ -26,9 +26,10 @@ the formats in ``LAYOUT`` (``pdf``, ``image``) stay with the local Docling worke
 availability, engine identity, extraction and text are the local backend's, and every other format is docbank's.
 
 The processing profile must already hold consent (an operator grants it once, ``docbank processing build
---consent``); a profile that needs consent fails ``consent-required`` and nothing is granted here. A plan whose
-flow leaves the machine (any trust boundary but ``local_process``) is refused ``non-local-profile`` before any byte
-is processed: this backend never sends a document to a hosted or networked provider. A transport or
+--consent``); a profile that needs consent fails ``consent-required`` and nothing is granted here. Choosing the
+profile is the operator's choice of where documents go: docbank's consent already discloses every flow's trust
+boundary, endpoint and deployment, so this backend does not second-guess a profile that holds consent, whether it
+runs in the daemon's process or at an operator-run service. A transport or
 daemon refusal raises ``ExtractionFailure`` with the client's short code; messages never hold document text.
 """
 import hashlib
@@ -193,8 +194,6 @@ class DocbankExtractor:
         if planned.get("rendition_ineligible_reason"):
             raise ExtractionFailure(planned["rendition_ineligible_reason"].replace("_", "-"),
                                     "docbank refused the source: " + planned["rendition_ineligible_reason"])
-        if any(flow.get("trust_boundary") != "local_process" for flow in planned.get("flow", [])) or not planned.get("flow"):
-            raise ExtractionFailure("non-local-profile", "The docbank profile does not run entirely on the daemon host")
         if planned.get("consent_required"):
             raise ExtractionFailure("consent-required", "The docbank profile has no processing consent; an operator grants it once")
         job = self._send("POST", "/api/v1/processing/jobs", headers=JSON, body=json.dumps({
