@@ -41,7 +41,7 @@ from tools.context_index import context_index as index, corrections, snapshot as
 from tools.context_index.integrity import IntegrityMismatch
 from tools.evals import cases as case_file, runner
 from tools.substrate import docbank_snapshot, identity_map, registry
-from tools.substrate.errors import SubstrateFailure
+from tools.substrate.errors import REFUSED, SubstrateFailure
 
 SCHEMA = "librarian-parity/1"
 NOTICE = "Counts and rates only. No document text, path, locator, hash or query is recorded."
@@ -51,11 +51,17 @@ CHECKS = {"identity": "document_store", "anchors": "retriever", "corrections": "
 TOLERANCE = {"mrr": 0.02, "recall_at_k": 0.01, "hit_at_k": 0.01, "absence_accuracy": 0.0, "p95_budget_ms": 2000.0}
 SAMPLE = 25
 BELOW_FLOOR_CASES = 200
-WORDS = re.compile(r"[^0-9a-z]+")
+WORDS = re.compile(r"[\W_]+")  # Unicode-aware: letters and numbers of any script survive
 
 
 def _normal(text):
     return " ".join(WORDS.sub(" ", text.lower().replace("\\", "")).split())
+
+
+def _holds(text, claim):
+    """True when ``text`` contains ``claim``; a claim with nothing left after normalization proves nothing."""
+    wanted = _normal(claim)
+    return bool(wanted) and wanted in _normal(text)
 
 
 def _percentile(values, fraction):
@@ -129,9 +135,13 @@ def _section_text(retriever, locator):
 
 
 def _resolve(retriever, citation):
+    """The backend's resolution. A refusal (``refused``: the locator names nothing indexed) is the fail-closed
+    answer; an outage or an integrity failure is not an answer and propagates, so the check fails."""
     try:
         return retriever.resolve(citation["locator"], claim=citation["claim"])
-    except SubstrateFailure:
+    except SubstrateFailure as error:
+        if error.code != REFUSED:
+            raise
         return {"status": "missing", "tier": None}
 
 
@@ -142,7 +152,7 @@ def _tier(found):
 def anchors(ctx, extra=()):
     citations = _citations(ctx, extra)
     local_tiers, docbank_tiers = Counter(), Counter()
-    same = closed = wrong = checked = 0
+    same = closed = wrong = unverified = checked = 0
     for citation in citations:
         before, after = _resolve(ctx.local, citation), _resolve(ctx.docbank, citation)
         local_tiers[_tier(before)] += 1
@@ -150,20 +160,24 @@ def anchors(ctx, extra=()):
         if after["status"] != "resolved":
             closed += 1
             continue
-        if citation["claim"] is not None:
+        if citation["claim"] is not None:  # the cited text must hold the claim
             checked += 1
             try:
-                holds = _normal(citation["claim"]) in _normal(_section_text(ctx.docbank, after["resolved_locator"]))
-            except SubstrateFailure:
+                holds = _holds(_section_text(ctx.docbank, after["resolved_locator"]), citation["claim"])
+            except SubstrateFailure as error:
+                if error.code != REFUSED:  # an outage is a failed check; a locator that reads nothing is a wrong bind
+                    raise
                 holds = False
-        else:
-            holds = before["status"] != "resolved" or before["content_sha256"] == after["content_sha256"] \
-                or before.get("resolved_anchor") != after.get("resolved_anchor")
-        wrong += not holds
-        same += holds
+            wrong += not holds
+            same += holds
+        elif before["status"] == "resolved" and before["content_sha256"] == after["content_sha256"]:
+            same += 1  # no claim to check: the same section text, by the grammar's own hash
+        else:  # nothing says docbank's section is the one cited, so it is not accepted
+            unverified += 1
     result = {"citations": len(citations), "same_text": same, "failed_closed": closed, "wrong_binds": wrong,
-              "claim_checked": checked, "local_tiers": dict(local_tiers), "docbank_tiers": dict(docbank_tiers)}
-    result["pass"] = wrong == 0 and same + closed == len(citations)
+              "unverified": unverified, "claim_checked": checked, "local_tiers": dict(local_tiers),
+              "docbank_tiers": dict(docbank_tiers)}
+    result["pass"] = wrong == 0 and unverified == 0 and same + closed == len(citations)
     return result
 
 
@@ -206,23 +220,26 @@ def _score(ctx, retriever, cases):
     return outcomes, runner.aggregate(outcomes, cases)
 
 
-def _hits(retriever, case, **filters):
+def _hits(retriever, case, failed, **filters):
+    """The hits of one probe search; a backend refusal is counted in ``failed`` (a probe that could not run proved
+    nothing) and is not an empty result."""
     try:
         return retriever.search(case["query"], limit=case["k"], filters={"path": case.get("path"), **filters}).hits
     except SubstrateFailure:
+        failed.append(case["id"])
         return ()
 
 
-def _below_floor(retriever, cases):
+def _below_floor(retriever, cases, failed):
     """Low-confidence hits that an ``exclude`` search returned."""
-    return sum(hit.record["confidence"]["level"] == "low"
-               for case in cases[:BELOW_FLOOR_CASES] for hit in _hits(retriever, case, confidence="exclude"))
+    return sum(hit.record["confidence"]["level"] == "low" for case in cases[:BELOW_FLOOR_CASES]
+               for hit in _hits(retriever, case, failed, confidence="exclude"))
 
 
-def _leakage(ctx, retriever, cases):
+def _leakage(ctx, retriever, cases, failed):
     """Hits from a document that is not a selected, current member of the published index."""
     allowed = {path for path, *_ in ctx.selected()} - set(ctx.state.stale)
-    return sum(hit.record["path"] not in allowed for case in cases for hit in _hits(retriever, case))
+    return sum(hit.record["path"] not in allowed for case in cases for hit in _hits(retriever, case, failed))
 
 
 def retrieval(ctx, cases, tolerance):
@@ -231,18 +248,21 @@ def retrieval(ctx, cases, tolerance):
     for name, retriever in (("local", ctx.local), ("docbank", ctx.docbank)):
         outcomes, totals = _score(ctx, retriever, cases)
         durations = [outcome["duration_ms"] for outcome in outcomes]
+        failed = []
         side[name] = {"cases": totals["cases"], "errors": totals["errors"], "mrr": totals["mrr"],
                       "hit_at_k": totals["hit_at_k"], "recall_at_k": totals["recall_at_k"],
                       "absence_cases": totals["absence_cases"], "absence_accuracy": totals["absence_accuracy"],
                       "must_not_violations": totals["must_not_violations"],
-                      "leakage": _leakage(ctx, retriever, cases), "below_floor": _below_floor(retriever, cases),
+                      "leakage": _leakage(ctx, retriever, cases, failed),
+                      "below_floor": _below_floor(retriever, cases, failed), "probe_failures": len(failed),
                       "p50_ms": _percentile(durations, 0.5), "p95_ms": _percentile(durations, 0.95)}
     local, docbank = side["local"], side["docbank"]
     failures = []
     for name in ("mrr", "hit_at_k", "recall_at_k", "absence_accuracy"):
         if local[name] is not None and (docbank[name] is None or docbank[name] < local[name] - tolerance[name]):
             failures.append(name)
-    if docbank["leakage"] or docbank["below_floor"] or docbank["must_not_violations"] or docbank["errors"]:
+    if (docbank["leakage"] or docbank["below_floor"] or docbank["must_not_violations"] or docbank["errors"]
+            or docbank["probe_failures"] > local["probe_failures"]):
         failures.append("leakage-or-floor")
     if docbank["p95_ms"] is None or docbank["p95_ms"] > tolerance["p95_budget_ms"]:
         failures.append("p95-budget")
@@ -252,6 +272,12 @@ def retrieval(ctx, cases, tolerance):
 
 
 # -- extraction ---------------------------------------------------------------------------------------------------
+
+def _equivalent(first, second):
+    """Equal normalized text; text with nothing to normalize is equal only when it is identical."""
+    found = _normal(first)
+    return found == _normal(second) if found else first == second
+
 
 def extraction(ctx, sample=SAMPLE, seed=1):
     local, docbank = ctx.extractors
@@ -271,13 +297,13 @@ def extraction(ctx, sample=SAMPLE, seed=1):
         version = ctx.store.get_version(row["backend_version_id"])
         try:
             mine = local.extract(version, raw, format=detected, name=name)
-            theirs = docbank.extract(version, raw, format=detected, name=name)
+            theirs = docbank.published(version, raw, format=detected, name=name)
         except SubstrateFailure:
             unreadable += 1
             continue
         compared += 1
         by_format[detected] += 1
-        equal += _normal(local.text(mine)) == _normal(docbank.text(theirs))
+        equal += _equivalent(local.text(mine), docbank.text(theirs))
         reasons_equal += sorted(mine.confidence_reasons) == sorted(theirs.confidence_reasons)
     result = {"formats_local_runs": len(runnable), "formats_docbank_claims": len(claimed & set(runnable)),
               "formats_not_claimed_by_docbank": unclaimed, "sampled": compared, "unreadable_by_docbank": unreadable,

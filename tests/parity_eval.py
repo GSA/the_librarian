@@ -72,6 +72,9 @@ class Reader:
     def detect(self, content, *, name):
         return Detection("text")
 
+    def published(self, version, content, *, format, name=""):
+        return self.extract(version, content, format=format, name=name)
+
     def extract(self, version, content, *, format, name=""):
         return Rendition(version.version_id, format, self.name, version.sha256, self.reasons,
                          {"text": self.words + content.decode()})
@@ -135,8 +138,9 @@ def summary(report):
     checks = report["checks"]
     return {"decision": report["decision"], "failing": report["failing"],
             "identity": {k: checks["identity"][k] for k in ("qualified_versions", "bound", "hash_mismatches")},
-            "anchors": {k: checks["anchors"][k] for k in ("citations", "same_text", "wrong_binds")},
-            "corrections": {k: checks["corrections"][k] for k in ("active_corrections", "locator_missing_after_flip")},
+            "anchors": {k: checks["anchors"].get(k) for k in ("citations", "same_text", "wrong_binds")},
+            "corrections": {k: checks["corrections"].get(k)
+                            for k in ("active_corrections", "locator_missing_after_flip")},
             "retrieval": {name: {k: checks["retrieval"][name][k] for k in ("mrr", "recall_at_k", "absence_accuracy",
                                                                            "leakage", "below_floor")}
                           for name in ("local", "docbank")}}

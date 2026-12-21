@@ -25,7 +25,10 @@ integrity and backups.
 prints one numbers-only report (`librarian-parity/1`; no path, locator, hash, query or passage). It needs the
 instance's published index, a docbank vault holding the replayed originals bound in `substrate_identity_map`
 (Kata 0ga7 rebind: `(source_sha256, origin_key, rendition_sha256)`), and the docbank fence snapshot
-(`python -m tools.substrate.docbank_snapshot publish`). A check that cannot finish is a failed check.
+(`python -m tools.substrate.docbank_snapshot publish`). A check that cannot finish is a failed check: an outage, an integrity failure or a probe search the backend refuses
+fails its check, and only a refusal to resolve a citation counts as failing closed. Text is compared in any script, and a
+claim with nothing left after normalization proves nothing. A claimless citation passes only when docbank's section
+has the same content hash as the local one.
 
 | Check | Passes when |
 | --- | --- |
@@ -33,7 +36,7 @@ instance's published index, a docbank vault holding the replayed originals bound
 | `anchors` | every correction target and `--citations` pin resolves on docbank to text that holds its claim, or fails closed; 0 wrong binds; tier counts are reported for both backends |
 | `corrections` | the open corrections that resolve locally still resolve (none would become `locator-missing`) |
 | `retrieval` | `tools.evals` cases on both backends: docbank MRR, hit@k, recall@k and absence accuracy within the stated tolerances of local (`parity.TOLERANCE`, overridable with `--tolerance`), 0 leakage, 0 hits below the floor, no errors, p95 inside the budget |
-| `extraction` | every format the local extractor can run here is claimed by docbank, and a seeded sample of retained originals reads to equal normalized text and equal confidence reasons |
+| `extraction` | every format the local extractor can run here is claimed by docbank, and a seeded sample of retained originals reads to equal normalized text and equal confidence reasons. The sample reads the rendition docbank already published (`DocbankExtractor.published`); it never starts processing, so an unprocessed original fails the check |
 | `backup` | the split backup named by `--backup` verifies and its vault part reads back with 0 problems (the [r40f drill](docbank-backup-split.md)) |
 
 Locator expectations are compared by document, because local anchors are line records and docbank's are heading
