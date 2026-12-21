@@ -206,7 +206,8 @@ class Canned:
 
     def send(self, method, path, **options):
         self.calls.append((method, path))
-        status, headers, body = self.answers[(method, path)]
+        answer = self.answers[(method, path)]
+        status, headers, body = answer() if callable(answer) else answer  # a callable answers differently each time
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         return docbank_client.Response(status, headers, body, {})
@@ -341,13 +342,31 @@ class MappingTests(unittest.TestCase):
             backend.extract(self.VERSION, self.CONTENT, format="pdf", name="a.pdf")
         self.assertEqual(raised.exception.code, "version-mismatch")
 
-    def test_a_profile_that_leaves_the_machine_is_never_used(self):
-        plan = {"fingerprint": "a" * 64, "consent_required": False, "flow": [{"trust_boundary": "hosted_provider"}]}
-        backend = self.backend({self.SELECT: (404, {}, b"{}"), ("POST", "/api/v1/processing/plans"): (200, {}, plan)})
-        with self.assertRaises(ExtractionFailure) as raised:
-            backend.extract(self.VERSION, self.CONTENT, format="pdf", name="a.pdf")
-        self.assertEqual(raised.exception.code, "non-local-profile")
-        self.assertNotIn(("POST", "/api/v1/processing/jobs"), backend.client.calls)
+    def test_a_consented_profile_whose_flow_leaves_the_machine_is_run(self):
+        raw, headers = markdown("Synthetic text\n", source=self.VERSION.sha256)
+        headers["X-Docbank-Content-Version"] = self.VERSION.version_id
+        plan = {"fingerprint": "a" * 64, "consent_required": False, "flow": [{"trust_boundary": "operator_network"}]}
+        job = {"type": "status", "terminal": True, "status": {"state": "completed"}}
+        backend = self.backend({("POST", "/api/v1/processing/plans"): (200, {}, plan),
+                                ("POST", "/api/v1/processing/jobs"): (200, {}, job)})
+        selects = iter([(404, {}, b"{}"), (200, headers, raw)])
+        backend.client.answers[self.SELECT] = lambda: next(selects)
+        original = backend.client.send
+        backend.client.send = lambda *a, **k: setattr(r := original(*a, **k), "trailers", {
+            "content-digest": "sha-256=:" + base64.b64encode(hashlib.sha256(r.body).digest()).decode() + ":"}) or r
+        rendition = backend.extract(self.VERSION, self.CONTENT, format="pdf", name="a.pdf")
+        self.assertEqual(rendition.payload["markdown"], "Synthetic text\n")
+        self.assertIn(("POST", "/api/v1/processing/jobs"), backend.client.calls)
+
+    def test_a_profile_needing_consent_is_refused_whatever_its_trust_boundary(self):
+        for boundary in ("local_process", "operator_network", "hosted_provider"):
+            with self.subTest(boundary=boundary):
+                plan = {"fingerprint": "a" * 64, "consent_required": True, "flow": [{"trust_boundary": boundary}]}
+                backend = self.backend({self.SELECT: (404, {}, b"{}"), ("POST", "/api/v1/processing/plans"): (200, {}, plan)})
+                with self.assertRaises(ExtractionFailure) as raised:
+                    backend.extract(self.VERSION, self.CONTENT, format="pdf", name="a.pdf")
+                self.assertEqual(raised.exception.code, "consent-required")
+                self.assertNotIn(("POST", "/api/v1/processing/jobs"), backend.client.calls)
 
     def test_a_profile_without_consent_is_refused_and_no_consent_is_granted(self):
         plan = {"fingerprint": "a" * 64, "consent_required": True, "flow": [{"trust_boundary": "local_process"}]}
