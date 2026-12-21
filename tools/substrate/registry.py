@@ -1,7 +1,9 @@
 """Named backends per port. Callers ask for a port by name instead of importing a backend module.
 
 Every factory has the shape ``registry.<port>(name, *, root=...)``."""
+import json
 from pathlib import Path
+import stat
 
 from tools.substrate.errors import BACKEND_CONFIG, BackupFailure, DocumentStoreFailure, ExtractionFailure, RetrieverFailure, SubstrateFailure
 from tools.substrate.ports import Backup, DocumentStore, Extractor, FileIntake, Retriever
@@ -111,6 +113,44 @@ def _docbank_backup(root=None, *, url=None, api_key=None, api_key_file=None, vau
     return DocbankBackup(client, root=root, repo=repo if repo is not None else settings.get("backup_repo"),
                          vault_root=vault_root if vault_root is not None
                          else settings.get("vault_root", docbank_client.DEFAULT_VAULT_ROOT))
+
+
+SUBSTRATE_FILE = "config/substrate.local.json"
+PORTS = ("backup", "document_store", "extractor", "retriever")
+MAX_SUBSTRATE = 4096
+
+
+def settings(root):
+    """The instance's backend choice from the ignored ``config/substrate.local.json``: ``{"backend": "local" |
+    "docbank", "local_capabilities": [port, ...]}``. Without the file every port is ``local``. ``backend`` flips
+    every port to docbank in one edit; ``local_capabilities`` names at most one port that stays ``local`` (the one
+    per-capability exception). Anything else is a ``ValueError``; nothing is guessed."""
+    path = Path(root) / SUBSTRATE_FILE
+    if not path.exists() and not path.is_symlink():
+        return {"backend": "local", "local_capabilities": []}
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SUBSTRATE:
+            raise ValueError
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{SUBSTRATE_FILE} must be a regular JSON file of at most {MAX_SUBSTRATE} bytes") from error
+    kept = value.get("local_capabilities", []) if isinstance(value, dict) else None
+    if (not isinstance(value, dict) or set(value) - {"backend", "local_capabilities"}
+            or value.get("backend") not in ("local", "docbank") or not isinstance(kept, list)
+            or len(kept) > 1 or any(item not in PORTS for item in kept)
+            or (kept and value["backend"] != "docbank")):
+        raise ValueError(f"{SUBSTRATE_FILE} holds backend (local or docbank) and at most one local_capabilities "
+                         f"port of: {', '.join(PORTS)}")
+    return {"backend": value["backend"], "local_capabilities": kept}
+
+
+def configured(port, root):
+    """The backend name the instance at ``root`` runs ``port`` on (see ``settings``)."""
+    if port not in PORTS:
+        raise ValueError(f"Unknown port: {port}")
+    found = settings(root)
+    return "local" if port in found["local_capabilities"] else found["backend"]
 
 
 _BACKUPS = {"local": _local_backup, "docbank": _docbank_backup}

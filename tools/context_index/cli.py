@@ -272,10 +272,18 @@ def _status_packet(connection, root, db, state, as_of):
                     stale_documents=len(state.stale), stale_paths=state.listed())
 
 
+def _retriever(connection, root, db, state, args):
+    """The instance's configured Retriever (``config/substrate.local.json``; ``local`` without it). The docbank
+    one is fenced to the snapshot published with this index."""
+    if registry.configured("retriever", root) == "local":
+        return registry.retriever("local", connection=connection, root=root, config=state.config,
+                                  as_of=getattr(args, "as_of", None))
+    return registry.retriever("docbank", connection=connection, root=root, config=state.config, db=db, state=state,
+                              as_of=getattr(args, "as_of", None))
+
+
 def _dispatch_query(connection, root, db, state, args, preflight):
-    retriever = (registry.retriever("local", connection=connection, root=root, config=state.config,
-                                    as_of=getattr(args, "as_of", None))
-                 if args.command in RETRIEVER_COMMANDS else None)
+    retriever = _retriever(connection, root, db, state, args) if args.command in RETRIEVER_COMMANDS else None
     command = args.command
     if command == "status":
         return _status_packet(connection, root, db, state, args.as_of)
