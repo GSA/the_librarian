@@ -855,7 +855,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         from tools.substrate import registry
-        backend = registry.backup("local")
+        name = registry.configured("backup", args.root)
+        backend = registry.backup(name, root=args.root) if name != "local" else registry.backup("local")
         if args.command == "create":
             result = {"command": "create", **backend.create(args.root, args.output,
                                                             exclude_archive_members=args.exclude_archive_members)}

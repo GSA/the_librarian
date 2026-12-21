@@ -281,7 +281,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         from tools.substrate import registry
-        backup = registry.backup("local")
+        name = registry.configured("backup", args.root)
+        backup = registry.backup(name, root=args.root) if name != "local" else registry.backup("local")
         if args.command == "status":
             result = backup.inventory(args.root)
         else:

@@ -170,6 +170,23 @@ class DocbankExtractor:
             raise ExtractionFailure(EXTRACTION_REFUSED, "docbank published no rendition")
         return self._rendition(version, format, found)
 
+    def published(self, version, content, *, format, name=""):
+        """``extract`` that never starts processing: the rendition the daemon already published for the version
+        under the configured profile, else ``no-rendition``. For read-only checks (the parity gate)."""
+        self._claimed(format)
+        if self._delegated(format):
+            return self.local.extract(version, content, format=format, name=name)
+        if hashlib.sha256(content).hexdigest() != version.sha256:
+            raise ExtractionFailure(VERSION_MISMATCH, "Content differs from the retained version")
+        refusal = self.available(format)
+        if refusal is not None:
+            raise ExtractionFailure(refusal, "docbank cannot read this format here: " + refusal)
+        found = self._select({"node_id": int(version.document_id), "content_version_id": version.version_id,
+                              "profile": self.profile})
+        if found is None:
+            raise ExtractionFailure("no-rendition", "docbank has published no rendition of this version")
+        return self._rendition(version, format, found)
+
     def _select(self, selector):
         """The verified rendition ``(headers, markdown bytes)`` of the selector, or None when none is published."""
         response = self._send("POST", "/api/v1/renditions/select", headers=JSON,
