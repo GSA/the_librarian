@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import stat
 import tempfile
-import time
 
 from tools.context_index import context_index as index
 from tools.context_index import proof_cache, renditions

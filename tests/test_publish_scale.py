@@ -155,18 +155,21 @@ class PublishScaleTests(unittest.TestCase):
                 temp, root = self.build(6)
                 self.addCleanup(temp.cleanup)
                 config, _ = index.load_manifest(root / bench.MANIFEST, root)
-                item = config["renditions"][0]
-                target = root / (item["path"] if name == "extraction" else f"sources/intake/bench-1/note.md")
-                real_store = renditions.store
-
-                def store_then_tamper(*args, **kwargs):
-                    real_store(*args, **kwargs)
-                    target.write_bytes(target.read_bytes() + b" ")
-                with aged_stores(), mock.patch.object(renditions, "store", store_then_tamper):
-                    report = cohort.publish(root, policy_path=bench.POLICY, manifest=bench.MANIFEST)
-                self.assertEqual(report["counts"]["published"], 0)
+                target = root / (config["renditions"][0]["path"] if name == "extraction"
+                                 else "sources/intake/bench-1/note.md")
+                self.publish_tampering_after_store(root, target)
                 self.assertFalse((root / cohort.DEFAULT_INDEX).exists())
                 self.assertFalse(list((root / cohort.DEFAULT_INDEX).parent.glob(".*.build-*")))
+
+    def publish_tampering_after_store(self, root, target):
+        real_store = renditions.store
+
+        def store_then_tamper(*args, **kwargs):
+            real_store(*args, **kwargs)
+            target.write_bytes(target.read_bytes() + b" ")
+        with aged_stores(), mock.patch.object(renditions, "store", store_then_tamper):
+            report = cohort.publish(root, policy_path=bench.POLICY, manifest=bench.MANIFEST)
+        self.assertEqual(report["counts"]["published"], 0)
 
     def test_a_retained_file_changed_after_publishing_refuses_the_next_publication_and_keeps_the_index(self):
         # Same size, mtime restored: only ctime moves. The reused verification must not survive it.
