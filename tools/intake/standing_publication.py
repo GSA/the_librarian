@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 
 from tools.context_index import context_index as index
-from tools.context_index import renditions
+from tools.context_index import proof_cache, renditions
 from tools.durable import fsync_directory
 from tools.review_events import event_reader
 from tools.review_events import event_store as events
@@ -46,10 +47,36 @@ def authorize_publication(root, manifest_name, standing, pinned):
                 raise Refusal("blocked", "standing-selection-unauthorized")
 
 
+_AUDIENCES = {}
+_RACY_NS = 2_000_000_000
+
+
 def _audience(root, name):
+    """The audience a retained extraction names for its source, or None when it cannot be read.
+
+    One publication asks for every selected extraction at each of its guards, and each answer meant
+    opening and parsing the file (up to 64 MiB; Kata 09np). The answer is kept for this process while the
+    file keeps the exact device, inode, size, mtime and ctime it had when read, and was not so new
+    that a same-tick rewrite could keep them; any other state reads the file again."""
     try:
+        path = Path(root) / name
+        info = os.lstat(path)
+        signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        key = str(path)
+        kept = _AUDIENCES.get(key)
+        if kept is not None and kept[0] == signature:
+            return kept[1]
+        started = proof_cache._now_ns()
         raw = read_private(root, name, 64 * 1024 * 1024)
-        return json.loads(raw.decode("utf-8"))["source"]["audience"]
+        audience = json.loads(raw.decode("utf-8"))["source"]["audience"]
+        after = os.lstat(path)
+        if (stat.S_ISREG(info.st_mode) and signature == (after.st_dev, after.st_ino, after.st_size,
+                                                         after.st_mtime_ns, after.st_ctime_ns)
+                and signature[4] < started - _RACY_NS):
+            if len(_AUDIENCES) >= 200_000:
+                _AUDIENCES.clear()
+            _AUDIENCES[key] = (signature, audience)
+        return audience
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, Refusal):
         return None
 

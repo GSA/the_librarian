@@ -9,7 +9,7 @@ import stat
 from bisect import bisect_right
 from pathlib import Path, PurePosixPath
 
-from tools.context_index import confidence, forked, inline_data, qualification
+from tools.context_index import confidence, forked, inline_data, qualification, proof_cache
 
 
 # One instance publishes a reviewed cohort (tens of thousands of files), not a hand-picked handful.
@@ -106,12 +106,16 @@ def _validate_context(context, engine, valid_contexts):
         valid_contexts.add(key)
 
 
-def _checker(root, engine):
+def _checker(root, engine, stamps=None):
     """A ``no_symlinks`` that looks only at the components below ``root``.
 
     The instance root's own ancestors are checked once per call, not once per selected file; every
     component below it (the extraction directories and the file) is checked each time. A path that
     is not below the root takes the full check.
+
+    With ``stamps`` (``proof_cache.Stamps``) the stat of each file returned is recorded just before the
+    caller reads it, so a later reuse of the verification can prove the file unchanged; a path the
+    checker cannot stamp marks the record incomplete.
     """
     top = str(engine.no_symlinks(root))
     prefix = top.rstrip(os.sep) + os.sep
@@ -119,15 +123,24 @@ def _checker(root, engine):
     def check(path):
         name = os.path.abspath(path)
         if not name.startswith(prefix) or ".." in Path(path).parts:
+            if stamps is not None:
+                stamps.incomplete = True
             return engine.no_symlinks(path)
-        current = top
+        current, info = top, None
         for part in name[len(prefix):].split(os.sep):
             current = current + os.sep + part
             try:
-                if stat.S_ISLNK(os.lstat(current).st_mode):
+                info = os.lstat(current)
+                if stat.S_ISLNK(info.st_mode):
+                    if stamps is not None:
+                        stamps.incomplete = True
                     return engine.no_symlinks(path)
             except OSError:
+                if stamps is not None:
+                    stamps.incomplete = True
                 break  # nothing at or below a missing component can be a symlink; the read fails next
+        if stamps is not None and info is not None:
+            stamps.add(name, info)
         return Path(name)
     return check
 
@@ -168,18 +181,19 @@ PAYLOAD_METADATA = ("precedence", "xml_sha256", "unrendered_features", "bom_byte
                     "method", "parts", "source_format", "conversion", "page_count", "unread_pages")
 
 
-def inputs(root, config, engine, review_snapshot=None, *, keep=True):
+def inputs(root, config, engine, review_snapshot=None, *, keep=True, stamps=None):
     """Verify every selected extraction, original and sidecar in full; return ``(kept, identity)``.
 
     This is the publication check: it opens and re-hashes each file. Without ``keep`` only the
     identity is returned, so one extraction is held at a time instead of every payload. The identity
     is a function of what the catalog pinned (``pin_identity``), the same value ``pinned_identity``
-    computes without opening any file.
+    computes without opening any file. ``stamps`` (``proof_cache.Stamps``) records the stat identity of each
+    file read, so the verification can be reused while none of them changes (Kata 09np).
     """
     selections = config.get("renditions", [])
     if not selections:
         return [], ""
-    no_symlinks = _checker(root, engine)
+    no_symlinks = _checker(root, engine, stamps)
     catalog = engine.load_catalog()
     reviewed = any(item["format"] == "docling" or "review_event_ids" in item for item in selections)
     if reviewed and review_snapshot is None:
@@ -191,7 +205,7 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True):
     review_state = review_snapshot.state["state_token"] if reviewed else None
     superseded_rows = superseded(root, config, engine)
     if not keep and len(selections) >= PARALLEL_MIN:
-        found = _parallel_identity(work, selections)
+        found = _parallel_identity(work, selections, stamps)
         if found is not None:
             return [], engine.digest(_combine(found, review_state, superseded_rows).encode("utf-8"))
     result, pieces = [], []
@@ -551,18 +565,29 @@ PARALLEL_WORKERS = 4
 
 def _identity_chunk(bounds):
     """The identity JSON of selections ``bounds[0]:bounds[1]``, or None on any failure."""
-    work, selections = forked.JOB
+    work, selections, stamps = forked.JOB
     try:
-        return ", ".join(_check_selection(work, item)[0] for item in selections[bounds[0]:bounds[1]])
+        # A worker's stamps travel back with its pieces: the parent never saw these files opened.
+        taken = proof_cache.Stamps() if stamps is not None else None
+        work.no_symlinks = _checker(work.root, work.engine, taken)
+        pieces = ", ".join(_check_selection(work, item)[0] for item in selections[bounds[0]:bounds[1]])
+        return pieces, (None if taken is None else (taken.files, taken.incomplete))
     except Exception:  # whatever it was, the sequential run reproduces and reports it
         return None
 
 
-def _parallel_identity(work, selections):
-    """Each worker's identity JSON of ``selections``, in order, or None to run sequentially."""
-    outcomes = forked.run((work, selections), _identity_chunk, len(selections),
+def _parallel_identity(work, selections, stamps=None):
+    """Each worker's identity JSON of ``selections``, in order, or None to run sequentially.
+
+    With ``stamps`` the workers' stamps are merged into it."""
+    outcomes = forked.run((work, selections, stamps), _identity_chunk, len(selections),
                           min(PARALLEL_WORKERS, os.cpu_count() or 1))
-    return None if outcomes is None or any(outcome is None for outcome in outcomes) else outcomes
+    if outcomes is None or any(outcome is None for outcome in outcomes):
+        return None
+    if stamps is not None:
+        for _, taken in outcomes:
+            stamps.merge(*taken)
+    return [pieces for pieces, _ in outcomes]
 
 
 def _load_extraction(item, raw, engine):

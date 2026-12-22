@@ -34,6 +34,7 @@ Each capability added after this file was split out has its own file in
 - [Section anchors and citation resolution](section-anchor-resolution.md)
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
 - [Silver bounded queries](silver-queries.md): `context`, `work-items` and `graph` over the projection, CLI and MCP (Kata dj9f).
+- [Small cohort updates: publication cost](small-update-publication.md): where a publication spends its time and which repeated verifications it no longer pays (Kata 09np).
 - [Snapshot reader](published-snapshot-reader.md): one open, assess, recheck and stamp session for published reads, and the shared version boundary (Kata 52v7).
 - [Snapshot reads](published-snapshot-reads.md)
 - [Substrate identity map](substrate-identity-map.md)

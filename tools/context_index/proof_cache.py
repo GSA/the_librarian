@@ -171,3 +171,95 @@ def identity(root, config, db, compute, kind="freshness", extra=""):
     value = compute()
     computation.store(db, value, kind)
     return value
+
+
+class Stamps:
+    """The stat identity each file had just before ``renditions.inputs`` read it (Kata 09np).
+
+    A publication verifies every selected file in full, and used to do so again for the intent, the
+    guards around the build, the freshness check and the availability report: seven passes that each
+    re-read and re-hash every byte. A verification is now reused while every file it read still has the
+    exact device, inode, size, mtime and ctime it had before it was read, and was not "racily" new
+    (a write always moves ctime, which cannot be set, so a file whose ctime is older than the stamp by
+    ``RACY_NS`` cannot have been rewritten into the same stamp). Anything else, including a path that
+    could not be stamped, is not unchanged, and the caller verifies in full again as it always did.
+    """
+
+    def __init__(self):
+        self.files, self.incomplete = {}, False
+
+    def add(self, name, info):
+        self.files.setdefault(name, ([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns],
+                                     _now_ns()))
+
+    def merge(self, files, incomplete):
+        for name, value in files.items():
+            self.files.setdefault(name, value)
+        self.incomplete = self.incomplete or incomplete
+
+    def unchanged(self):
+        """True only when at least one file was stamped, all were, and each is as stamped and not racy."""
+        if self.incomplete or not self.files:
+            return False
+        try:
+            for name, (signature, stamped) in self.files.items():
+                info = os.lstat(name)
+                if (not stat.S_ISREG(info.st_mode)
+                        or [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns] != signature
+                        or signature[4] >= stamped - RACY_NS):
+                    return False
+        except OSError:
+            return False
+        return True
+
+
+_VERIFIED = {}
+
+
+def verified(root, config, compute, *, bypass=False):
+    """``compute(stamps)``'s identity, reusing this process's earlier result for the very same inputs.
+
+    ``compute`` is a full verification that records what it read in ``stamps``. The result is reused
+    while the toolkit code, runtime, policy, selections and both stores are as they were, no store was
+    racily new and every verified file keeps the stamp it had (``Stamps``); otherwise it is computed
+    again. Within one process only: a new process verifies in full once, as every publication does.
+    ``bypass`` verifies in full without reading or keeping a result (a caller that supplies its own
+    review snapshot is checking that very state).
+    """
+    if bypass or not config.get("renditions"):
+        return compute(Stamps())
+    key = None
+    try:
+        key = _key(root, config, "verified")
+        entry = _VERIFIED.get(key)
+        if entry is not None:
+            identity, stamps, stores = entry
+            now = {name: _signature(os.path.join(str(root), name)) for name in stores}
+            if (now == stores and _sidecar_free(_stores(root, config)) and stamps.unchanged()):
+                return identity
+    except _MISSES:
+        pass
+    computation = Computation(root, config, "verified")
+    stamps = Stamps()
+    identity = compute(stamps)
+    remember(computation, identity, stamps)
+    return identity
+
+
+def remember(computation, identity, stamps):
+    """Keep a verified ``identity`` for ``verified`` when nothing it was computed from changed meanwhile."""
+    if computation.key is None or not isinstance(identity, str) or not identity:
+        return False
+    try:
+        stores = _stores(computation.root, computation.config)
+        now = {name: _signature(os.path.join(computation.root, name)) for name in computation.stores}
+        if (now != computation.stores or any(sig[5] >= computation.started - RACY_NS for sig in now.values())
+                or not _sidecar_free(stores) or _key(computation.root, computation.config, computation.extra) != computation.key
+                or not stamps.unchanged()):
+            return False
+        if len(_VERIFIED) >= 4:
+            _VERIFIED.clear()
+        _VERIFIED[computation.key] = (identity, stamps, now)
+        return True
+    except _MISSES:
+        return False
