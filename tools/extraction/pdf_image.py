@@ -1,12 +1,11 @@
-"""PDF and image text renditions: the embedded PDF text layer first, Docling OCR/layout otherwise.
+"""Image text renditions: Docling OCR/layout of one image, plus the lifecycle ``pdf_pages`` shares.
 
 One file is converted in one limited child process (``child`` below), never in the toolkit process:
 the child caps its own address space, CPU time and file size, holds a wall-clock alarm, and launches
-the pinned-environment readers inside ``unshare -Urn``. A PDF's text layer is read by
-``pdf_text_worker.py`` (pypdfium2 from the Docling lock); when every page has enough real text it is
-the rendition (``payload.format == "pdf-text"``). Otherwise, and for every image, the pinned Docling
-worker converts the file (``payload.format == "ocr"``). A crash, hang or limit fails that file alone
-with an explicit code; a transient failure is retried once.
+the pinned Docling worker inside ``unshare -Urn``, which converts the image (``payload.format ==
+"ocr"``). A crash, hang or limit fails that file alone with an explicit code; a transient failure is
+retried once. PDFs are read page by page by ``pdf_pages``; this module keeps the helpers, limits and
+prepare/register lifecycle both use.
 
 Renditions use the ordinary extraction envelope and lifecycle (``prepare`` publishes, ``register``
 commits the catalog records) so cohort intake drives them through ``extract-prepare`` and
@@ -39,10 +38,9 @@ from tools.extraction import extract
 
 VERSION = 1
 HOME = extract.HOME
-FORMATS = ("pdf", "image")
+FORMATS = ("image",)
 HERE = Path(__file__).resolve().parent
 TOOLKIT = HERE.parents[1]
-TEXT_WORKER = HERE / "pdf_text_worker.py"
 LOCK = HERE / "requirements-docling.txt"
 DOCLING_FILES = (HERE / "docling_adapter.py", HERE / "docling_bridge.py", HERE / "docling_worker.py")
 MAX_SOURCE = bridge.MAX_SOURCE
@@ -55,7 +53,7 @@ MIB = 1024**2
 # are at least ``min_alnum_ratio`` of its non-space characters (garbled or missing-font layers fail the
 # ratio). A page below that is still fine when it holds no image object: OCR has nothing more to read
 # on a blank or vector page. The whole document needs ``min_document_chars`` letters or digits.
-# Every page must pass, or the whole file goes to Docling OCR (which handles mixed pages).
+# ``pdf_pages`` applies these thresholds to each page.
 TEXT_LAYER = {"min_page_chars": 200, "min_alnum_ratio": 0.5, "min_document_chars": 200}
 LIMITS = {
     "source_bytes": MAX_SOURCE, "pages": renditions.DOCLING_MAX_PAGES,
@@ -63,7 +61,6 @@ LIMITS = {
     "result_bytes": MAX_RESULT, "wall_seconds": 900, "cpu_seconds": 1800,
     "address_space_bytes": docling_worker.LIMITS["address_space_bytes"], "attempts": 2,
 }
-TEXT_WALL_SECONDS = 150
 GRACE_SECONDS = 2
 # Failures a second attempt may not repeat: a hang, a killed worker, or a lost result.
 TRANSIENT = frozenset({"timeout", "worker_crashed", "worker_failed", "no_result"})
@@ -71,8 +68,6 @@ DEFAULT_CONCURRENCY = 2
 NOT_PROVISIONED = "docling-not-provisioned"
 PYTHON_ENV, ARTIFACTS_ENV = "LIBRARIAN_DOCLING_PYTHON", "LIBRARIAN_DOCLING_ARTIFACTS"
 RUNTIME = Path("tools/extraction/.local")
-TEXT_SCOPE = ("Embedded PDF text layer of every page (pypdfium2), one record per non-blank line in "
-              "PDFium text order; layout, tables and images are flattened or not read.")
 OCR_SCOPE = ("Machine OCR/layout text of every page (pinned Docling), one record per non-blank line in "
              "reading order; table rows are ' | '-joined cells; geometry and images are not retained.")
 TEXT_WARNING = ("Embedded PDF text layer only: reading order follows the PDF and tables, layout and "
@@ -243,14 +238,12 @@ def _with_jpeg_dpi(raw, dpi):
     return bytes(data)
 
 
-def ocr_source(raw, format_name):
-    """``(bytes for Docling, dpi or None)``: images get DPI metadata so the OCR raster fits the cap.
+def ocr_source(raw):
+    """``(bytes for Docling, dpi or None)``: an image gets DPI metadata so the OCR raster fits the cap.
 
     Only the declared DPI changes; pixel data is untouched and the rendition still names the
-    original bytes. PDFs pass through unchanged.
+    original bytes.
     """
-    if format_name != "image":
-        return raw, None
     size = image_size(raw)
     if size is None:
         return raw, None
@@ -265,23 +258,6 @@ def page_chars(text):
     return alnum, sum(not c.isspace() for c in text)
 
 
-def text_layer_decision(pages):
-    """(use the text layer, reason) for the worker's per-page ``text``/``image_objects`` report."""
-    weak, total = [], 0
-    for page in pages:
-        alnum, visible = page_chars(page["text"])
-        total += alnum
-        real = alnum >= TEXT_LAYER["min_page_chars"] and alnum >= TEXT_LAYER["min_alnum_ratio"] * visible
-        if not real and page["image_objects"]:
-            weak.append(page["page"])
-    if total < TEXT_LAYER["min_document_chars"]:
-        return False, "PDF text layer has fewer than %d letters or digits" % TEXT_LAYER["min_document_chars"]
-    if weak:
-        shown = ", ".join(str(p) for p in weak[:20]) + (", ..." if len(weak) > 20 else "")
-        return False, "PDF text layer is insufficient on image-bearing page(s) " + shown
-    return True, None
-
-
 def _lines(items):
     """Numbered non-blank line records from ``(page, text)`` pairs; refuses past the record cap."""
     lines = []
@@ -293,19 +269,6 @@ def _lines(items):
                     raise ConversionFailed("record_limit", "rendition exceeds the line record limit")
                 lines.append({"line": len(lines) + 1, "page": page, "text": line})
     return lines
-
-
-def text_payload(report, format_name="pdf"):
-    pages = report["pages"]
-    return {
-        "format": "pdf-text", "source_format": format_name, "scope": TEXT_SCOPE,
-        "warnings": [TEXT_WARNING],
-        "lines": _lines((page["page"], page["text"]) for page in pages),
-        "pages": [{"page": page["page"], "text_chars": page_chars(page["text"])[0],
-                   "image_objects": page["image_objects"]} for page in pages],
-        "method": {"kind": "pdf-text-layer", "reader": report["reader"], "version": report["version"],
-                   "threshold": dict(TEXT_LAYER)},
-    }
 
 
 def _page_spans(text, prov):
@@ -396,7 +359,7 @@ def _confidence_warnings(warnings):
     return notes
 
 
-def ocr_payload(report, format_name, fallback=None):
+def ocr_payload(report, format_name):
     conversion = report["conversion"]
     notes = _confidence_warnings(conversion.get("warnings", []))
     spanning = []
@@ -406,10 +369,10 @@ def ocr_payload(report, format_name, fallback=None):
                      "its first page" % len(spanning))
     return {
         "format": "ocr", "source_format": format_name, "scope": OCR_SCOPE,
-        "warnings": [OCR_WARNING] + ([fallback] if fallback else []) + notes,
+        "warnings": [OCR_WARNING] + notes,
         "lines": lines,
         "pages": [{"page": page["page_no"], "textless": page["textless"]} for page in conversion["pages"]],
-        "method": {"kind": "docling-ocr", "fallback": fallback, "runtime": report["runtime"],
+        "method": {"kind": "docling-ocr", "runtime": report["runtime"],
                    "profile_version": report["profile"]["version"],
                    "assets_sha256": digest(docling_worker.canonical_bytes(report["assets"])),
                    "confidence": conversion["confidence"]},
@@ -467,62 +430,18 @@ def _read_result(path):
         raise ConversionFailed("invalid_result", "conversion result is not JSON") from error
 
 
-def _text_layer(home, raw, python):
-    """The text worker's report for ``raw``, run in the pinned interpreter inside a network namespace."""
-    work = home / "text"
-    work.mkdir(mode=0o700)
-    worker = work / TEXT_WORKER.name
-    worker.write_bytes(TEXT_WORKER.read_bytes())
-    (work / LOCK.name).write_bytes(LOCK.read_bytes())
-    source = work / "source.pdf"
-    source.write_bytes(raw)
-    job = work / "job.json"
-    job.write_text(json.dumps({"schema": "pdf-text-job-v1", "source_path": str(source)}))
-    for path in (worker, work / LOCK.name, source, job):
-        path.chmod(0o600)
-    result = work / "result.json"
-    env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
-    try:
-        process = subprocess.Popen(["unshare", "-Urn", str(python), "-I", str(worker), str(job), str(result)],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, start_new_session=True, env=env)
-    except OSError as error:
-        raise ConversionFailed("isolation_unavailable", "text-layer worker launch unavailable") from error
-    try:
-        process.wait(timeout=TEXT_WALL_SECONDS)
-    except subprocess.TimeoutExpired as error:
-        raise ConversionFailed("timeout", "text-layer worker exceeded wall timeout") from error
-    finally:
-        _kill(process)
-    envelope = _read_result(result)
-    if envelope is None:
-        if process.returncode == -signal.SIGXCPU:
-            raise ConversionFailed("cpu_limit", "text-layer worker exceeded CPU time")
-        raise ConversionFailed("worker_crashed", "text-layer worker produced no result")
-    if not envelope.get("ok"):
-        error = envelope.get("error") or {}
-        raise ConversionFailed(str(error.get("code") or "worker_failed"), error.get("message"))
-    return envelope["payload"]
-
-
-def extract_file(home, raw, name, format_name, python, artifacts):
-    """The rendition payload of one file: the PDF text layer when it suffices, else Docling OCR."""
+def extract_file(raw, name, format_name, python, artifacts):
+    """The rendition payload of one image: Docling OCR/layout."""
     from tools.extraction import docling_adapter
     refusal = pixel_refusal(raw, format_name)
     if refusal:
         raise ConversionFailed(refusal, "image header declares more pixels than the limit")
-    fallback = None
-    if format_name == "pdf":
-        report = _text_layer(home, raw, python)
-        use, fallback = text_layer_decision(report["pages"])
-        if use:
-            return text_payload(report)
-    source, dpi = ocr_source(raw, format_name)
+    source, dpi = ocr_source(raw)
     try:
         report = docling_adapter.convert(source, name, format_name, Path(artifacts), Path(python))
     except docling_adapter.AdapterError as error:
         raise ConversionFailed(error.code, str(error)) from error
-    payload = ocr_payload(report, format_name, fallback)
+    payload = ocr_payload(report, format_name)
     payload["method"]["ocr_dpi"] = dpi
     return payload
 
@@ -540,7 +459,7 @@ def child(home):
         signal.signal(signal.SIGALRM, _alarm)
         signal.alarm(job["wall_seconds"])
         raw = (home / "source").read_bytes()
-        payload = extract_file(home, raw, job["name"], job["format"], job["python"], job["artifacts"])
+        payload = extract_file(raw, job["name"], job["format"], job["python"], job["artifacts"])
         signal.alarm(0)
         result = {"ok": True, "payload": payload}
     except ConversionFailed as error:
@@ -624,14 +543,14 @@ def convert(raw, name, format_name, paths, work, limits=None):
 # Identity and lifecycle: the ordinary extraction envelope, registered as ``A-extract-<run>``.
 
 def extractor(root):
-    """The extraction identity: this code, the text worker, the lock, the Docling code and profile,
-    the routing thresholds and limits, and the instance policy. Computed without converting."""
+    """The extraction identity: this code, the lock, the Docling code and profile, the routing
+    thresholds and limits, and the instance policy. Computed without converting."""
     parts = {
-        "code": digest(Path(__file__).read_bytes() + b"\0" + TEXT_WORKER.read_bytes()),
+        "code": digest(Path(__file__).read_bytes()),
         "lock": digest(LOCK.read_bytes()),
         "docling": {"code": digest(b"\0".join(path.read_bytes() for path in DOCLING_FILES)),
                     "profile": docling_worker.profile()},
-        "profile": {"text_layer": TEXT_LAYER, "limits": LIMITS},
+        "profile": {"limits": LIMITS},
         "policy": policy.fingerprint(root),
     }
     return {"version": VERSION, "sha256": digest(extract.encoded(parts))}
@@ -663,7 +582,7 @@ def _published(path, expected):
     require(isinstance(value, dict) and {k: v for k, v in value.items() if k != "payload"}
             == {k: v for k, v in expected.items() if k != "payload"}
             and isinstance(value.get("payload"), dict)
-            and value["payload"].get("format") in ("pdf-text", "ocr")
+            and value["payload"].get("format") == "ocr"
             and extract.encoded(value) == raw,
             "Existing extraction differs from this source and extractor; preserve it and investigate")
     return value
@@ -780,8 +699,7 @@ def forget_failures():
     _FAILED.clear()
 
 
-RENDITION_WHAT = {"pdf-text": "embedded PDF text layer",
-                  "pdf-pages": "PDF text layer and machine OCR, page by page"}
+RENDITION_WHAT = {"pdf-pages": "PDF text layer and machine OCR, page by page"}
 
 
 def registration_records(root, original, path, value):
@@ -965,11 +883,10 @@ def main(argv=None):
         return 0
     paths = runtime(args.root)
     for path in args.files:
-        fmt = "pdf" if path.suffix.lower() == ".pdf" else "image"
         started = time.monotonic()
-        record = {"file": path.name, "format": fmt, "bytes": path.stat().st_size}
+        record = {"file": path.name, "format": "image", "bytes": path.stat().st_size}
         try:
-            payload, stats = convert(path.read_bytes(), path.name, fmt, paths, args.work)
+            payload, stats = convert(path.read_bytes(), path.name, "image", paths, args.work)
             record.update(ok=True, kind=payload["method"]["kind"], lines=len(payload["lines"]),
                           pages=len(payload["pages"]), stats=stats)
         except ConversionFailed as error:

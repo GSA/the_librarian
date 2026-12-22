@@ -16,9 +16,9 @@ import time
 import unittest
 from unittest import mock
 
-from tests.pdf_fixtures import encrypted_pdf, image_pdf, jpeg_header, png, png_header, text_pdf
+from tests.pdf_fixtures import encrypted_pdf, jpeg_header, png, png_header, text_pdf
 from tools.catalog import catalog_store as catalog
-from tools.context_index import confidence, context_index as index, renditions
+from tools.context_index import context_index as index, renditions
 from tools.extraction import docling_worker, pdf_image, pdf_pages
 from tools.intake import adapters, cohort, cohort_runtime, standing, store
 
@@ -36,50 +36,10 @@ def report(pages):
 
 
 class RoutingTests(unittest.TestCase):
-    def test_a_real_text_layer_is_used_and_documented(self):
-        use, reason = pdf_image.text_layer_decision([page(1, " ".join([SENTENCE % i for i in range(6)]), 1)])
-        self.assertEqual((use, reason), (True, None))
-
-    def test_short_text_pages_without_images_still_use_the_text_layer(self):
-        pages = [page(i, SENTENCE % i) for i in range(1, 6)]
-        self.assertEqual(pdf_image.text_layer_decision(pages), (True, None))
-
-    def test_scanned_or_low_text_files_fall_back_to_ocr(self):
-        cases = {
-            "fewer than": [page(1, "", 1)],
-            "fewer than ": [page(1, "Title only", 0)],
-            "image-bearing page(s) 2": [page(1, "x " * 300 + SENTENCE * 5, 0), page(2, "Scan 1", 1)],
-            "image-bearing page(s) 1": [page(1, "#$%^&*" * 100 + "abc" * 70, 2)],
-        }
-        for expected, pages in cases.items():
-            with self.subTest(expected=expected):
-                use, reason = pdf_image.text_layer_decision(pages)
-                self.assertFalse(use)
-                self.assertIn(expected.strip(), reason)
-
-    def test_text_payload_numbers_lines_by_page_and_marks_its_kind(self):
-        payload = pdf_image.text_payload(report([page(1, "first\n\n  second  \n"), page(2, "third")]))
-        self.assertEqual(payload["lines"], [{"line": 1, "page": 1, "text": "first"},
-                                            {"line": 2, "page": 1, "text": "  second"},
-                                            {"line": 3, "page": 2, "text": "third"}])
-        self.assertEqual((payload["format"], payload["source_format"], payload["method"]["kind"]),
-                         ("pdf-text", "pdf", "pdf-text-layer"))
-
-    def test_pages_count_against_the_standing_page_budget(self):
-        payload = pdf_image.text_payload(report([page(1, "first"), page(2, "second")]))
-        _, pages, _, _ = standing._expected_inspection({"payload": payload}, [])
-        self.assertEqual(pages, 2)  # a max_pages 1 policy refuses this two-page PDF
-
-    def test_ocr_is_low_confidence_machine_ocr_and_a_text_layer_converted_format(self):
-        text = pdf_image.text_payload(report([page(1, "first")]))
-        ocr = {**text, "format": "ocr"}
-        for payload, code in ((ocr, "machine-ocr"), (text, "converted-format")):
-            label = confidence.for_rendition({"payload": payload}, None, None)
-            self.assertEqual(label["reasons"], [{"code": code, "details": [payload["format"]]}])
-
     def test_line_records_are_capped(self):
+        document = {"body": {"children": [{"$ref": "#/texts/0"}]}, "texts": [{"text": "a\nb\nc", "prov": []}]}
         with mock.patch.dict(pdf_image.LIMITS, lines=2), self.assertRaises(pdf_image.ConversionFailed) as caught:
-            pdf_image.text_payload(report([page(1, "a\nb\nc")]))
+            pdf_image._lines(pdf_image._flatten(document))
         self.assertEqual(caught.exception.code, "extract-record-limit")
 
     def test_docling_document_is_flattened_in_reading_order_with_tables_and_unreached_items(self):
@@ -132,7 +92,7 @@ class ImageLimitTests(unittest.TestCase):
         width, height = 2560, 1440
         self.assertFalse(pdf_image._fits(width, height, 72))
         raw = png(width, height)
-        adjusted, dpi = pdf_image.ocr_source(raw, "image")
+        adjusted, dpi = pdf_image.ocr_source(raw)
         self.assertGreater(dpi, 72)
         self.assertEqual(pdf_image.image_size(adjusted), (width, height))
         index = adjusted.index(b"pHYs")
@@ -140,23 +100,19 @@ class ImageLimitTests(unittest.TestCase):
         self.assertTrue(pdf_image._fits(width, height, ppm * 0.0254))
         self.assertEqual(adjusted.count(b"pHYs"), 1)
         self.assertIn(raw[raw.index(b"IDAT") - 4:], adjusted)  # pixel data untouched
-        again, _ = pdf_image.ocr_source(adjusted, "image")
+        again, _ = pdf_image.ocr_source(adjusted)
         self.assertEqual(again, adjusted)
 
     def test_jpeg_density_is_set_in_jfif_or_inserted(self):
         with_jfif = jpeg_header(4000, 3000)
         without = with_jfif[:2] + with_jfif[20:]
         for raw in (with_jfif, without):
-            adjusted, dpi = pdf_image.ocr_source(raw, "image")
+            adjusted, dpi = pdf_image.ocr_source(raw)
             self.assertEqual(pdf_image.image_size(adjusted), (4000, 3000))
             start = adjusted.index(b"JFIF\x00")
             unit, x, y = struct.unpack(">BHH", adjusted[start + 7:start + 12])
             self.assertEqual((unit, x, y), (1, dpi, dpi))
             self.assertTrue(pdf_image._fits(4000, 3000, dpi))
-
-    def test_pdfs_pass_through_unchanged(self):
-        raw = text_pdf(["x"])
-        self.assertEqual(pdf_image.ocr_source(raw, "pdf"), (raw, None))
 
 
 class HardeningTests(unittest.TestCase):
@@ -170,7 +126,7 @@ class HardeningTests(unittest.TestCase):
         with mock.patch.object(pdf_image, "_child_argv", lambda home: argv):
             started = time.monotonic()
             with self.assertRaises(pdf_image.ConversionFailed) as caught:
-                pdf_image.convert(b"%PDF-1.4\n", "a.pdf", "pdf", RUNTIME, self.work, limits)
+                pdf_image.convert(b"\x89PNG\r\n", "a.png", "image", RUNTIME, self.work, limits)
         return caught.exception, time.monotonic() - started
 
     def test_a_hanging_child_is_killed_retried_once_and_refused(self):
@@ -195,7 +151,7 @@ class HardeningTests(unittest.TestCase):
         with mock.patch.object(pdf_image, "MAX_RESULT", 10), \
                 mock.patch.object(pdf_image, "_child_argv", lambda home: [*argv, str(home)]), \
                 self.assertRaises(pdf_image.ConversionFailed) as caught:
-            pdf_image.convert(b"%PDF-1.4\n", "a.pdf", "pdf", RUNTIME, self.work)
+            pdf_image.convert(b"\x89PNG\r\n", "a.png", "image", RUNTIME, self.work)
         self.assertEqual(caught.exception.code, "extract-output-limit")
 
     def test_conversion_children_can_write_the_largest_pinned_model_asset(self):
@@ -206,7 +162,7 @@ class HardeningTests(unittest.TestCase):
                  "        stream.seek(pdf_image.LARGEST_ASSET - 1)\n"
                  "        stream.write(b'\\0')\n"
                  "    return {'method': {}}\n")
-        entries = {"child": "pdf_image.extract_file = write\nsys.exit(pdf_image.child(sys.argv[1]))",
+        entries = {"child": "pdf_image.extract_file = lambda *_: write(sys.argv[1])\nsys.exit(pdf_image.child(sys.argv[1]))",
                    "unit": "pdf_pages.read_unit = write\nsys.exit(pdf_pages.unit(sys.argv[1]))"}
         self.assertGreater(pdf_image.LARGEST_ASSET, pdf_image.MAX_RESULT * 2)
         for entry, call in entries.items():
@@ -228,7 +184,7 @@ class HardeningTests(unittest.TestCase):
             calls.append(1)
             raise pdf_image.ConversionFailed("encrypted")
         with mock.patch.object(pdf_image, "_attempt", refuse), self.assertRaises(pdf_image.ConversionFailed):
-            pdf_image.convert(b"%PDF-1.4\n", "a.pdf", "pdf", RUNTIME, self.work)
+            pdf_image.convert(b"\x89PNG\r\n", "a.png", "image", RUNTIME, self.work)
         self.assertEqual(len(calls), 1)
 
     def test_a_refusal_is_a_blocked_stage_with_its_own_code(self):
@@ -394,7 +350,7 @@ class CohortTests(unittest.TestCase):
         records = {r["id"]: r for r in catalog.read_records(self.root, limit=200)["records"]}
         formats = set()
         for entry in report_["entries"]:
-            if entry.get("outcome") != "extracted" or entry["format"] not in pdf_image.FORMATS:
+            if entry.get("outcome") != "extracted" or entry["format"] not in cohort_runtime.SUFFIXES.values():
                 continue
             raw = (self.root / entry["rendition"]).read_bytes()
             value = json.loads(raw)
@@ -442,35 +398,12 @@ class RuntimeTests(unittest.TestCase):
     def convert(self, raw, name, fmt):
         return pdf_image.convert(raw, name, fmt, RUNTIME, self.work)
 
-    def refused(self, raw, name):
-        with self.assertRaises(pdf_image.ConversionFailed) as caught:
-            self.convert(raw, name, "pdf")
-        return caught.exception.code
-
-    def test_a_text_layer_pdf_is_read_without_ocr(self):
-        payload, stats = self.convert(text_pdf([[SENTENCE % i for i in range(8)], "Second page"]), "a.pdf", "pdf")
-        self.assertEqual((payload["format"], payload["method"]["kind"], stats["kind"]),
-                         ("pdf-text", "pdf-text-layer", "pdf-text-layer"))
-        self.assertEqual(payload["lines"][0], {"line": 1, "page": 1, "text": SENTENCE % 0})
-        self.assertEqual(payload["lines"][-1], {"line": 9, "page": 2, "text": "Second page"})
-
-    def test_a_scanned_pdf_falls_back_to_ocr(self):
-        payload, _ = self.convert(self.scan.read_bytes(), "scan.pdf", "pdf")
-        self.assertEqual((payload["format"], payload["source_format"]), ("ocr", "pdf"))
-        self.assertIn("fewer than", payload["method"]["fallback"])
-        self.assertIn("quick brown fox", " ".join(line["text"] for line in payload["lines"]))
-
     def test_images_are_read_by_ocr(self):
         for path in (self.png, self.jpg):
             with self.subTest(path=path.name):
                 payload, _ = self.convert(path.read_bytes(), path.name, "image")
                 self.assertEqual((payload["format"], payload["method"]["kind"]), ("ocr", "docling-ocr"))
                 self.assertIn("quick brown fox", " ".join(line["text"] for line in payload["lines"]))
-
-    def test_encrypted_malformed_and_textless_pdfs_are_refused_with_codes(self):
-        self.assertEqual(self.refused(encrypted_pdf(), "locked.pdf"), "extract-encrypted")
-        self.assertEqual(self.refused(b"%PDF-1.4\nnot a pdf\n", "bad.pdf"), "extract-malformed-source")
-        self.assertEqual(self.refused(image_pdf(), "grey.pdf"), "extract-empty-conversion")
 
     def test_cohort_ingest_reads_pdfs_and_images_end_to_end(self):
         root, inbox = Path(self.temp.name) / "instance", Path(self.temp.name) / "inbox"

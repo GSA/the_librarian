@@ -66,7 +66,7 @@ def convert_ahead(root, entries, heads, concurrency, prepare_name):
     """
     requests = []
     for entry in entries:
-        if entry["format"] not in pdf_image.FORMATS:
+        if entry["format"] not in SUFFIXES.values():
             continue
         try:
             current = store.find_head(root, prepare_name(entry), heads)
