@@ -23,7 +23,7 @@ import zipfile
 from tools import policy
 from tools.catalog import catalog_store as catalog
 from tools.durable import batched_directory_syncs, batching, fsync_directory_later
-from tools.extraction import convert, extract, mhtml
+from tools.extraction import convert, extract, mhtml, pdf_image
 from tools.extraction.extract import TEXT_SUFFIXES
 from . import runner, store
 from .contracts import IntakeError, canonical, decode, digest, fields, identifier, relative, require, sha, text
@@ -283,11 +283,9 @@ def read_file(path, limit):
 def check_type(raw, format_name, name):
     suffix = Path(name).suffix.lower()
     require(len(raw) > 0, "unsupported_type")
-    if format_name == "pdf":
-        require(raw.startswith(b"%PDF-"), "type_mismatch")
-    elif format_name == "image":
-        magic = b"\x89PNG\r\n\x1a\n" if suffix == ".png" else b"\xff\xd8\xff"
-        require(raw.startswith(magic), "type_mismatch")
+    if format_name in pdf_image.FORMATS:
+        code = pdf_image.type_refusal(raw, format_name, suffix)
+        require(code is None, code)
     elif format_name == "odt":
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
