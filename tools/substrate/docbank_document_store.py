@@ -55,6 +55,7 @@ MEDIA_TYPES = {
     ".ppt": "application/vnd.ms-powerpoint",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".vsd": "application/vnd.visio", ".vsdx": "application/vnd.ms-visio.drawing.main+xml",
+    ".json": "application/json", ".csv": "text/csv", ".yaml": "application/yaml", ".yml": "application/yaml",
 }
 
 

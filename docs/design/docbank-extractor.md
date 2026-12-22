@@ -29,7 +29,7 @@ profile. `registry.extractor("local")` stays the default everywhere; no caller s
   (for example a Docling Serve) is used. A source the daemon will not read keeps its reason as the code (`malformed-input`, `unsupported-media-type`, `empty-source`).
 - **Media type.** The document store now names a file's media type from its extension when it uploads
   (`media_type`), because a docbank plan refuses `application/octet-stream` (`unsupported_media_type`). A `.doc` that holds
-  a MIME archive is `multipart/related`.
+  a MIME archive is `multipart/related`. Json, csv and yaml/yml go as `application/json`, `text/csv` and `application/yaml`.
 - **Confidence reasons.** `converted_format` -> `converted-format`, `machine_ocr` -> `machine-ocr`, `partial_ocr_failure`
   or a `partial` rendition -> `incomplete-rendition` (the low-confidence reason for pages that could not be read).
   `degraded_provenance` and `external_references_blocked` add none. A PDF text layer carries no docbank warning, so it is
