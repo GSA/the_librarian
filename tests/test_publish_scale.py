@@ -186,6 +186,25 @@ class PublishScaleTests(unittest.TestCase):
                 self.assertEqual(report["counts"]["published"], 0)
                 self.assertEqual((root / cohort.DEFAULT_INDEX).read_bytes(), published)
 
+    def test_a_directory_swapped_for_a_symlink_to_itself_refuses_the_next_publication(self):
+        # Every file keeps its device, inode, size and times; only the path to it changed.
+        for label, directory in (("original", lambda root, item: root / "sources/intake/bench-1"),
+                                 ("extraction", lambda root, item: (root / item["path"]).parent)):
+            with self.subTest(directory=label):
+                temp, root = self.build(6)
+                self.addCleanup(temp.cleanup)
+                with aged_stores():
+                    cohort.publish(root, policy_path=bench.POLICY, manifest=bench.MANIFEST)
+                    published = (root / cohort.DEFAULT_INDEX).read_bytes()
+                    config, _ = index.load_manifest(root / bench.MANIFEST, root)
+                    folder = directory(root, config["renditions"][0])
+                    moved = folder.with_name(folder.name + "-moved")
+                    folder.rename(moved)
+                    folder.symlink_to(moved)
+                    report = cohort.publish(root, policy_path=bench.POLICY, manifest=bench.MANIFEST)
+                self.assertEqual(report["counts"]["published"], 0)
+                self.assertEqual((root / cohort.DEFAULT_INDEX).read_bytes(), published)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,8 +126,10 @@ def _checker(root, engine, stamps=None):
             if stamps is not None:
                 stamps.incomplete = True
             return engine.no_symlinks(path)
-        current, info = top, None
+        current, info, walked = top, None, []
         for part in name[len(prefix):].split(os.sep):
+            if info is not None:
+                walked.append((current, [info.st_dev, info.st_ino]))
             current = current + os.sep + part
             try:
                 info = os.lstat(current)
@@ -140,7 +142,7 @@ def _checker(root, engine, stamps=None):
                     stamps.incomplete = True
                 break  # nothing at or below a missing component can be a symlink; the read fails next
         if stamps is not None and info is not None:
-            stamps.add(name, info)
+            stamps.add(name, info, walked)
         return Path(name)
     return check
 
@@ -571,7 +573,7 @@ def _identity_chunk(bounds):
         taken = proof_cache.Stamps() if stamps is not None else None
         work.no_symlinks = _checker(work.root, work.engine, taken)
         pieces = ", ".join(_check_selection(work, item)[0] for item in selections[bounds[0]:bounds[1]])
-        return pieces, (None if taken is None else (taken.files, taken.incomplete))
+        return pieces, (None if taken is None else (taken.files, taken.dirs, taken.incomplete))
     except Exception:  # whatever it was, the sequential run reproduces and reports it
         return None
 

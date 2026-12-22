@@ -34,6 +34,9 @@ the 888 MB result took 1.6 s.
   file, or a new process verifies in full as before. The post-build "did anything change while the
   index built" check uses it (its other inputs, including the catalog pins and review state, are
   still re-read). A reader's freshness path still never opens a file.
+* **The directories above each file are part of the stamp.** A directory renamed away and replaced by a
+  symlink to it leaves every file in it exactly as stamped, so each stamp also records the device and
+  inode of every directory walked to reach the file, and a symlinked or replaced directory misses.
 * **A guard's per-file audience read is kept the same way** (`standing_publication._audience`), keyed
   by the file's stat identity and never kept for a racily new file.
 
@@ -44,7 +47,7 @@ publication performs; atomic replace, `fsync`, the publication lock and the pres
 
 Evidence: `tests/test_publish_scale.py` (a publication verifies the selected files twice, not seven
 times; an unchanged re-publish verifies once; a file appended to, or rewritten in place with its mtime
-restored, refuses the next publication and leaves the published index byte-identical; a file changed
+restored, or a directory swapped for a symlink to itself, refuses the next publication and leaves the published index byte-identical; a file changed
 while the index builds leaves no index and no partial file).
 
 ## Measurements

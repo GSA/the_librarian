@@ -186,15 +186,23 @@ class Stamps:
     """
 
     def __init__(self):
-        self.files, self.incomplete = {}, False
+        self.files, self.dirs, self.incomplete = {}, {}, False
 
-    def add(self, name, info):
+    def add(self, name, info, directories=()):
+        """Stamp file ``name`` and the identity of each directory above it that was walked to reach it.
+
+        A directory renamed away and replaced by a symlink to it leaves every file in it exactly as
+        stamped, so the directories are part of the record (the no-symlink rule covers the whole path)."""
         self.files.setdefault(name, ([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns],
                                      _now_ns()))
+        for directory, key in directories:
+            self.dirs.setdefault(directory, key)
 
-    def merge(self, files, incomplete):
+    def merge(self, files, dirs, incomplete):
         for name, value in files.items():
             self.files.setdefault(name, value)
+        for name, value in dirs.items():
+            self.dirs.setdefault(name, value)
         self.incomplete = self.incomplete or incomplete
 
     def unchanged(self):
@@ -202,6 +210,10 @@ class Stamps:
         if self.incomplete or not self.files:
             return False
         try:
+            for name, key in self.dirs.items():
+                info = os.lstat(name)
+                if not stat.S_ISDIR(info.st_mode) or [info.st_dev, info.st_ino] != key:
+                    return False
             for name, (signature, stamped) in self.files.items():
                 info = os.lstat(name)
                 if (not stat.S_ISREG(info.st_mode)
