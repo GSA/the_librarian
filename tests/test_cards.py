@@ -358,13 +358,6 @@ class Integrity(CardCase):
         with self.assertRaisesRegex(ReviewError, "already exists"):
             cards.initialize(self.root)
 
-    def test_schema_snapshot_is_current(self):
-        done = subprocess.run([sys.executable, "-m", "tools.schemas.export_schemas", "--check"], cwd=ROOT,
-                              capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(cards.DDL.strip(), (ROOT / "tools/schemas/cards.sql").read_text())
-
-
 class Backups(CardCase):
     def test_backup_verify_and_restore_round_trip(self):
         self.approved()

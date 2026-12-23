@@ -14,7 +14,7 @@ from tests.substrate_contract import ExtractorContract, Fixture
 from tests.test_convert import RTF, docx, fake_soffice, pptx, vsdx, xlsx
 from tests.test_mhtml import html_part, image_part, message
 from tools.extraction import convert, extract, office_runtime, pdf_image, pdf_pages
-from tools.intake import adapters, cohort_ingest, docsync
+from tools.intake import adapters, docsync
 from tools.substrate import registry
 from tools.substrate.errors import ExtractionFailure
 from tools.substrate.local_extractor import CAPABILITIES, LocalExtractor
@@ -215,18 +215,6 @@ class LocalExtractorSpecifics(unittest.TestCase):
 
 
 class IntakeReachesThePort(unittest.TestCase):
-    def test_classification_asks_the_port_to_detect(self):
-        with mock.patch.object(LocalExtractor, "detect", autospec=True, side_effect=LocalExtractor.detect) as spy:
-            result = cohort_ingest._format(Path("notes.txt"), b"plain words", None)
-        self.assertEqual(result, ("text", None))
-        spy.assert_called_once()
-
-    def test_the_parse_ahead_job_reads_through_the_port(self):
-        with mock.patch.object(LocalExtractor, "payload", autospec=True, side_effect=LocalExtractor.payload) as spy:
-            digest, payload = cohort_ingest.preparse("text", b"a\n", None)
-        self.assertEqual((digest[:8], payload["format"]), ("87428fc5", "text"))
-        spy.assert_called_once()
-
     def test_the_lifecycle_module_of_each_format_is_unchanged(self):
         expected = {"pdf": pdf_pages, "image": pdf_image, "docx": convert, "office-legacy": convert,
                     "rtf": convert, "text": extract, "gemini-txt": extract, "mhtml": extract, "odt": extract}

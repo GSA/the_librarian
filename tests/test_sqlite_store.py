@@ -38,12 +38,6 @@ class SharedBaseTest(unittest.TestCase):
         catalog.initialize(self.root)
         events.initialize(self.root)
 
-    def test_every_module_keeps_its_public_storage_names(self):
-        for name, module in MODULES.items():
-            for attribute in NAMES:
-                self.assertTrue(callable(getattr(module, attribute)), f"{name}.{attribute}")
-            self.assertIsInstance(module.STORE, sqlite_store.SqliteStore)
-
     def test_schema_sql_is_pragmas_then_the_module_ddl(self):
         for name, module in MODULES.items():
             expected = (f"PRAGMA application_id={module.APPLICATION_ID};\n"

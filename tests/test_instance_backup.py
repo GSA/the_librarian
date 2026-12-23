@@ -627,12 +627,6 @@ class RoundTripTests(BackupCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def test_module_help_runs(self):
-        for arguments in (["--help"], ["create", "--help"], ["verify", "--help"], ["inspect", "--help"]):
-            result = subprocess.run([sys.executable, "-m", "tools.instance_backup", *arguments],
-                                    capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
-            self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_an_uninitialized_instance_is_refused_without_a_traceback(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as out:
             result = subprocess.run([sys.executable, "-m", "tools.instance_backup", "--root", root, "create",

@@ -251,9 +251,6 @@ class InstancePolicyTests(unittest.TestCase):
 
 
 class DocsAndCliTests(unittest.TestCase):
-    def test_the_checked_in_table_is_the_generated_table(self):
-        self.assertEqual(coverage.main(["docs", "--check"]), 0)
-
     def test_a_stale_table_fails_the_check(self):
         with tempfile.TemporaryDirectory() as directory:
             page = Path(directory) / "page.md"

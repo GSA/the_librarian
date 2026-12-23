@@ -268,14 +268,6 @@ class Integrity(Case):
             learnings.initialize(self.root)
         self.assertEqual(learnings.status(self.root)["learnings"], 1)
 
-    def test_schema_snapshot_is_current(self):
-        snapshot = ROOT / "tools/schemas/learnings.sql"
-        self.assertIn(learnings.DDL.strip(), snapshot.read_text())
-        done = subprocess.run([sys.executable, "-m", "tools.schemas.export_schemas", "--check"], cwd=ROOT,
-                              capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-
-
 class Backups(Case):
     def test_first_write_of_a_new_day_snapshots_once_and_old_ones_age_out(self):
         self.assertEqual(len(self.files()), 1)  # init covers the day

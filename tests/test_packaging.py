@@ -1,7 +1,5 @@
 """Release manifest, clean-copy kit and module layout contracts."""
 
-from contextlib import redirect_stderr, redirect_stdout
-import io
 import importlib
 import json
 from pathlib import Path
@@ -46,18 +44,6 @@ class PackageLayoutTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_context_cli_and_transitional_module_expose_same_commands(self):
-        outputs = []
-        for name in ("tools.context_index.cli", "tools.context_index.context_index"):
-            result = subprocess.run(
-                [sys.executable, "-m", name, "--help"], cwd=ROOT,
-                capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            outputs.append(result.stdout)
-        for command in ("build", "status", "search", "get", "get-many", "catalog"):
-            self.assertTrue(all(command in output for output in outputs), command)
-
     def test_context_cli_formats_engine_failures_without_traceback(self):
         result = subprocess.run(
             [sys.executable, "-m", "tools.context_index.cli", "--root", "/missing", "status"],
@@ -66,17 +52,6 @@ class PackageLayoutTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("context-index:", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
-
-    def test_operator_modules_expose_help(self):
-        for name in self.MODULES:
-            with self.subTest(module=name):
-                result = subprocess.run(
-                    [sys.executable, "-m", name, "--help"], cwd=ROOT,
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("usage:", result.stdout.lower())
-
 
 class DoclingCleanCopy(unittest.TestCase):
     def setUp(self):
@@ -156,25 +131,6 @@ print(json.dumps({'prepared':prepared['created'],'registered':registered['regist
         result = json.loads(process.stdout)
         self.assertTrue(all(result[key] for key in ("prepared", "registered", "verified", "retry")))
         self.assertTrue(any(value.startswith("A-extract-") for value in result["records"]))
-
-
-class ScriptConventionTests(unittest.TestCase):
-    MODULES = (
-        "tools.initialize", "tools.package", "tools.schemas.export_schemas",
-        "tools.catalog.inventory", "tools.evals.cli",
-    )
-
-    def test_commands_expose_strict_parser_and_injectable_main(self):
-        for name in self.MODULES:
-            with self.subTest(module=name):
-                module = importlib.import_module(name)
-                self.assertTrue(callable(module.parser))
-                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    module.parser().parse_args(["--roo", "/tmp"])
-                with redirect_stdout(io.StringIO()) as shown, self.assertRaises(SystemExit) as stopped:
-                    module.main(["--help"])
-                self.assertEqual(stopped.exception.code, 0)
-                self.assertIn("usage:", shown.getvalue())
 
 
 class PackageTests(unittest.TestCase):

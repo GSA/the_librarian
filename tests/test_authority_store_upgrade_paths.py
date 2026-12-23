@@ -12,6 +12,7 @@ from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -87,29 +88,41 @@ MODULES = {"catalog": catalog, "review": events, "corrections": corrections}
 
 
 class AuthorityStoreUpgradePaths(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """One populated release copy per class; each case copies it, so no case sees another's tampering."""
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.template = Path(scratch.name) / "instance"
+        cls.template.mkdir()
+        clone_release(cls.template)
+        cls.run_cli(cls.template, "tools/initialize.py", check=True)
+        state = catalog.status(cls.template)
+        catalog.submit(cls.template, [{"id": "S1", "kind": "source", "data": {"category": "artifact", "provenance": []}}],
+                       actor="test-runner", request_id="req-populate", expected_state=state["state_token"],
+                       reason="Populate the synthetic catalog")
+        cls.pending = WorkspaceCase.pending(type("Stub", (), {"root": cls.template})())
+        review = events.status(cls.template)
+        events.append(cls.template, event_history.bundle([cls.pending]), "test-runner", "req-populate",
+                      review["revision"], review["state_token"])
+        corrections.initialize(cls.template)
+        assert (catalog.status(cls.template)["revision"], events.status(cls.template)["events"]) == (1, 1)
+
     def build(self, *, roots=None):
-        """A populated release copy; returns (root, aux) after catalog and review events hold data."""
+        """A copy of the populated release; returns (root, aux)."""
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         base = Path(scratch.name)
         root, aux = base / "instance", base / "aux"
-        root.mkdir()
+        shutil.copytree(self.template, root, symlinks=True)
         aux.mkdir()
-        clone_release(root)
+        # A copy has new file identities, so the stores' read-validation receipts are re-bound by one read each,
+        # exactly as after the original population; cases then compare trees against that settled state.
+        catalog.status(root)
+        events.status(root)
+        corrections.status(root)
         if roots is not None:
             (root / "config/policy.local.json").write_text(json.dumps({"storage_roots": roots}))
-        self.run_cli(root, "tools/initialize.py", check=True)
-        state = catalog.status(root)
-        catalog.submit(root, [{"id": "S1", "kind": "source", "data": {"category": "artifact", "provenance": []}}],
-                       actor="test-runner", request_id="req-populate", expected_state=state["state_token"],
-                       reason="Populate the synthetic catalog")
-        pending = WorkspaceCase.pending(type("Stub", (), {"root": root})())
-        review = events.status(root)
-        events.append(root, event_history.bundle([pending]), "test-runner", "req-populate",
-                      review["revision"], review["state_token"])
-        corrections.initialize(root)
-        self.assertEqual((catalog.status(root)["revision"], events.status(root)["events"]), (1, 1))
-        self.pending = pending
         return root, aux
 
     @staticmethod

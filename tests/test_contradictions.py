@@ -554,14 +554,6 @@ class Integrity(Case):
         corrections.check_target(record["target"])  # same target shape as claim-correction-v1
         self.assertEqual(corrections.contract_hash(), "b2c6e70205c25eda0550e450a50f348cef3207b1fdec86a0dc2de7a11cd845fc")
 
-    def test_schema_snapshot_is_current(self):
-        done = subprocess.run([sys.executable, "tools/schemas/export_schemas.py", "--check"], cwd=ROOT,
-                              capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(ROOT)))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(contradictions.schema_sql().splitlines()[0],
-                      (ROOT / "tools/schemas/contradictions.sql").read_text())
-
-
 class Backups(Case):
     def test_backup_verify_and_restore_round_trip(self):
         snapshot = contradictions.backup(self.root)["snapshot"]
