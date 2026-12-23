@@ -4,7 +4,7 @@
   `the_librarian_mcp`, commands `librarian-mcp`, `librarian-preflight`,
   `librarian-audit`, MCP server name `the-librarian`. The earlier
   `qualified-context-*` names have no aliases. Evidence:
-  `tools/context-mcp/pyproject.toml`; `tests/test_documentation.py::test_librarian_identity_and_role_documents_are_packaged`.
+  `tools/context-mcp/pyproject.toml`.
 - **Three kinds of store**, all SQLite under a per-instance data root:
 
   | Kind | Stores | Rule of thumb |

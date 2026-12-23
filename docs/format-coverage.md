@@ -48,7 +48,7 @@ no fixture: it reports which runtimes are `unsupported` and leaves the rest
 Fixtures live in `tools/format_coverage_fixtures.py` and the registry in
 `tools/format_coverage.py`. This table lists the fixture each claim
 rests on. It does not depend on the host, so CI checks it
-(`tests/test_format_coverage.py::DocsAndCliTests::test_the_checked_in_table_is_the_generated_table`)
+(the `lint` job runs `python -m tools.format_coverage docs --check`)
 and regenerates with `docs --write`. A change to a claim changes this table in
 the same pull request.
 

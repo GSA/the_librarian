@@ -27,7 +27,7 @@
   `license = "CC0-1.0"` and ships an identical `tools/context-mcp/LICENSE.md`
   (setuptools cannot read above the package directory). The repository vendors no
   third-party code; licenses of the fetched Docling environment and model assets
-  are listed in `tools/extraction/README.md`. Evidence: `tests/test_license.py`.
+  are listed in `tools/extraction/README.md`.
 - **Runtime checks.** `librarian-preflight` probes Python >= 3.14, `mcp==2.2.0`
   and SQLite FTS5 in the interpreter the adapter runs on, and the adapter refuses
   to start on an incomplete clone or a symlinked toolkit path
@@ -123,7 +123,7 @@
   (`Gate`, `Startup`, `LiveServer`: probes, auth, no write to the instance; `PublishedIndex`: stale index is 503 and refuses reads,
   a republished index is served without a restart, concurrent `build` against readers never returns a torn index),
   `tests/test_container.py` (`Bootstrap`: modes, idempotence, config copy, toolkit pinning; `Workers`: audit job, lock, step
-  order; `Deployment`: image and example definitions). The images were also built and run with the reader on a read-only
+  order). The images were also built and run with the reader on a read-only
   volume (`docker run -v ...:ro --read-only --cap-drop ALL`); that check is manual, not in CI.
 - The first proof-of-concept installation is closed; this repository does not
   maintain or port from it. Its clean-copy tests only prove this repository's

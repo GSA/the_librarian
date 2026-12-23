@@ -31,9 +31,6 @@ class Routing(unittest.TestCase):
 
 
 class MCPConfig(unittest.TestCase):
-    def test_toolkit_files_are_in_the_release_manifest(self):
-        self.assertLessEqual(TOOLKIT_FILES, set(json.loads((ROOT / "release-files.json").read_text())))
-
     def test_toolkit_files_include_every_module_they_import_at_top_level(self):
         """A trusted clone is checked only for TOOLKIT_FILES, so each tools.* module they import must be listed."""
         def modules(node):

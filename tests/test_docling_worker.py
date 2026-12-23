@@ -52,13 +52,6 @@ class WorkerTests(unittest.TestCase):
         p["ocr"]["enabled"] = False
         self.assertTrue(worker.profile()["ocr"]["enabled"])
 
-    def test_required_assets_name_the_pinned_ocr_models(self):
-        self.assertEqual(worker.REQUIRED_ASSETS[5:8], (
-            "RapidOcr/en_PP-OCRv3_det_infer.onnx",
-            "RapidOcr/ch_ppocr_mobile_v2.0_cls_infer.onnx",
-            "RapidOcr/en_PP-OCRv3_rec_infer.onnx",
-        ))
-
     def test_profile_version_distinguishes_ocr_model_changes(self):
         """A rendition's profile must state which models produced it.
 

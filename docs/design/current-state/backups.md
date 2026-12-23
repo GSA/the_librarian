@@ -124,8 +124,7 @@
   backup and refuses an output inside the instance; `inventory` lists every initialized store; `prune` changes
   nothing unless applied and honors `store`. A new backend subclasses it the same way.
   Evidence: `tests/test_substrate_local_backup.py` (the local backend passes the contract; both command lines
-  reach the port; error codes and text are preserved), `tests/test_substrate_ports.py` (the four ports and the
-  value types are declared; `backup` and `retriever` have backends), and the existing `tests/test_backups.py`,
+  reach the port; error codes and text are preserved), and the existing `tests/test_backups.py`,
   `tests/test_corrections_backups.py` and `tests/test_instance_backup.py`.
 - **MCP toolkit check.** The `tools/substrate/` files are in `release-files.json` and in the MCP adapter's
   `TOOLKIT_FILES`, because `tools/backups.py` now imports `tools.substrate.errors`.
@@ -250,6 +249,6 @@
   `version-mismatch`), coded refusals and unsupported formats. A declared format without a fixture fails.
   Evidence: `tests/test_substrate_local_extractor.py` (the local backend passes the contract for all twelve
   formats, with stand-ins only for the pinned Docling runtime and LibreOffice; intake reaches the port; each
-  format's lifecycle module and request-name suffix are unchanged), `tests/test_substrate_ports.py`, and the
+  format's lifecycle module and request-name suffix are unchanged), and the
   existing `test_convert.py`, `test_pdf_image.py`, `test_pdf_pages.py`, `test_mhtml.py`, `test_hostile_input.py`.
   Real-runtime accuracy is not claimed here; the fixture-qualified coverage matrix is Kata efa2.
