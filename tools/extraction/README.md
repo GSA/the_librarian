@@ -349,6 +349,8 @@ virtual environment, pins or lock. Cohort intake picks the format from content (
 members through count, size and ratio caps and refuses unsafe, duplicate or encrypted
 members. It parses XML with expat and refuses any DTD or entity. Output is capped at 100,000
 lines, 10,000 rows, 64 columns and 1,000 characters per sheet cell.
+`convert` prepares and registers through the `extract` lifecycle (`run`, `register_batch`, with the
+record wording per rendition module), so text and converted renditions write the same records, paths and hashes.
 
 - DOCX: the Title style as `#` and Heading N as N+1 `#` (capped at six), numbered and bulleted lists, tables as Markdown tables,
   text boxes as `>` quotes, then footnotes, endnotes and comments. Headers, footers, tracked
