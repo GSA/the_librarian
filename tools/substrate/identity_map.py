@@ -88,6 +88,39 @@ def pin_of(root, artifact_id):
         return _pin(snapshot.connection, artifact_id)
 
 
+def _check_collector(upstream_key, collector_receipt_id):
+    from tools.intake import upload
+    for name, value in (("upstream_key", upstream_key), ("collector_receipt_id", collector_receipt_id)):
+        pattern = upload.COLLECTOR_ROOT[name]
+        if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+            raise DocumentStoreFailure(BINDING_REFUSED, "Malformed " + name)
+
+
+def _bind_in(connection, state, store, artifact_id, version, upstream_key, collector_receipt_id):
+    """One binding inside the caller's identity-map transaction (see ``bind``)."""
+    pin = _pin(connection, artifact_id)
+    if version.sha256 != pin["blob_sha256"]:
+        raise _mismatch(pin, version.sha256)
+    wanted = {**{key: pin[key] for key in ("receipt_id", "artifact_id", "source_id", "rendition_path",
+                                          "source_sha256", "rendition_sha256")},
+              "collector_receipt_id": collector_receipt_id, "backend_kind": store.name,
+              "origin_key": origin_key(pin["receipt_id"], upstream_key),
+              "backend_document_id": version.document_id, "backend_version_id": version.version_id,
+              "backend_blob_sha256": version.sha256, "bound_at_revision": state["revision"],
+              "bound_at": now()}
+    found = connection.execute(
+        "SELECT * FROM substrate_identity_map WHERE receipt_id=? AND backend_kind=? AND artifact_id=?",
+        (wanted["receipt_id"], store.name, artifact_id)).fetchone()
+    if found is not None:
+        if not _same(dict(found), wanted):
+            raise DocumentStoreFailure(BINDING_REFUSED, "Artifact is bound to another handle: " + artifact_id)
+        return dict(found)
+    connection.execute(
+        f"INSERT INTO substrate_identity_map({','.join(wanted)}) VALUES ({','.join('?' * len(wanted))})",
+        tuple(wanted.values()))
+    return wanted
+
+
 def bind(root, store, artifact_id, version, *, upstream_key=None, collector_receipt_id=None):
     """Bind ``artifact_id`` (an original or a generated rendition) to the handle ``version`` of ``store``.
 
@@ -95,40 +128,25 @@ def bind(root, store, artifact_id, version, *, upstream_key=None, collector_rece
     ``IntegrityMismatch`` is raised and nothing is written. Binding the same handle again returns the same
     row; binding a different handle to a bound artifact is refused (use ``rebind``). With a supersession
     already in the catalog the backend is told (``propagate_supersession``). Returns the row."""
-    from tools.intake import upload
-    for name, value in (("upstream_key", upstream_key), ("collector_receipt_id", collector_receipt_id)):
-        pattern = upload.COLLECTOR_ROOT[name]
-        if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
-            raise DocumentStoreFailure(BINDING_REFUSED, "Malformed " + name)
+    return bind_many(root, store, [(artifact_id, version, upstream_key, collector_receipt_id)])[0]
+
+
+def bind_many(root, store, items):
+    """``bind`` for ``[(artifact_id, version, upstream_key, collector_receipt_id)]`` in one writer transaction
+    (one verified snapshot, one seal, one attestation): a backfill of many originals pays the catalog's commit
+    checks once. All or nothing: a refusal for any item writes none. Returns the rows in order."""
+    for _, _, upstream_key, collector_receipt_id in items:
+        _check_collector(upstream_key, collector_receipt_id)
 
     def apply(connection, state):
-        pin = _pin(connection, artifact_id)
-        if version.sha256 != pin["blob_sha256"]:
-            raise _mismatch(pin, version.sha256)
-        wanted = {**{key: pin[key] for key in ("receipt_id", "artifact_id", "source_id", "rendition_path",
-                                              "source_sha256", "rendition_sha256")},
-                  "collector_receipt_id": collector_receipt_id, "backend_kind": store.name,
-                  "origin_key": origin_key(pin["receipt_id"], upstream_key),
-                  "backend_document_id": version.document_id, "backend_version_id": version.version_id,
-                  "backend_blob_sha256": version.sha256, "bound_at_revision": state["revision"],
-                  "bound_at": now()}
-        found = connection.execute(
-            "SELECT * FROM substrate_identity_map WHERE receipt_id=? AND backend_kind=? AND artifact_id=?",
-            (wanted["receipt_id"], store.name, artifact_id)).fetchone()
-        if found is not None:
-            if not _same(dict(found), wanted):
-                raise DocumentStoreFailure(BINDING_REFUSED, "Artifact is bound to another handle: " + artifact_id)
-            return dict(found)
-        connection.execute(
-            f"INSERT INTO substrate_identity_map({','.join(wanted)}) VALUES ({','.join('?' * len(wanted))})",
-            tuple(wanted.values()))
-        return wanted
+        return [_bind_in(connection, state, store, artifact, version, upstream, collector)
+                for artifact, version, upstream, collector in items]
     try:
-        row = catalog_store.commit_identity_map(root, apply)
+        rows = catalog_store.commit_identity_map(root, apply)
     except CatalogError as error:
         raise DocumentStoreFailure(BINDING_REFUSED, str(error)) from error
-    propagate_supersession(root, store, [artifact_id])
-    return row
+    propagate_supersession(root, store, [item[0] for item in items])
+    return rows
 
 
 def rebind(root, store, candidates, *, propagate=True):
