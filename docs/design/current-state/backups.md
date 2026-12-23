@@ -249,6 +249,6 @@
   `version-mismatch`), coded refusals and unsupported formats. A declared format without a fixture fails.
   Evidence: `tests/test_substrate_local_extractor.py` (the local backend passes the contract for all twelve
   formats, with stand-ins only for the pinned Docling runtime and LibreOffice; intake reaches the port; each
-  format's lifecycle module and request-name suffix are unchanged), and the
+  format's request-name suffix is unchanged), and the
   existing `test_convert.py`, `test_pdf_image.py`, `test_pdf_pages.py`, `test_mhtml.py`, `test_hostile_input.py`.
   Real-runtime accuracy is not claimed here; the fixture-qualified coverage matrix is Kata efa2.

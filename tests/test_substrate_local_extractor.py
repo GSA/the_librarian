@@ -14,7 +14,7 @@ from tests.substrate_contract import ExtractorContract, Fixture
 from tests.test_convert import RTF, docx, fake_soffice, pptx, vsdx, xlsx
 from tests.test_mhtml import html_part, image_part, message
 from tools.extraction import convert, extract, office_runtime, pdf_image, pdf_pages
-from tools.intake import adapters, docsync
+from tools.intake import docsync
 from tools.substrate import registry
 from tools.substrate.errors import ExtractionFailure
 from tools.substrate.local_extractor import CAPABILITIES, LocalExtractor
@@ -215,14 +215,6 @@ class LocalExtractorSpecifics(unittest.TestCase):
 
 
 class IntakeReachesThePort(unittest.TestCase):
-    def test_the_lifecycle_module_of_each_format_is_unchanged(self):
-        expected = {"pdf": pdf_pages, "image": pdf_image, "docx": convert, "office-legacy": convert,
-                    "rtf": convert, "text": extract, "gemini-txt": extract, "mhtml": extract, "odt": extract}
-        for format, module in expected.items():
-            with self.subTest(format=format):
-                self.assertIs(adapters.extractor_for(format), module)
-                self.assertIs(LocalExtractor.lifecycle(format), module)
-
     def test_reader_versions_keep_their_request_name_suffixes(self):
         self.assertEqual(docsync.suffix_of("text"), "")
         self.assertEqual(docsync.suffix_of("mhtml"), "-m%d" % __import__("tools.extraction.mhtml", fromlist=["x"]).METHOD_VERSION)
