@@ -8,8 +8,10 @@ runs on a deliberately different platform, such as a SQLite without ``sqlite_dbp
 only, so it also runs under the Docling interpreter.
 """
 import argparse
+import collections
 from pathlib import Path
 import sys
+import time
 import unittest
 
 
@@ -20,6 +22,34 @@ def expected(path):
     return {line for line in lines if line and not line.startswith("#")}
 
 
+class TimedResult(unittest.TextTestResult):
+    """Adds each test's wall time to its module's total, so a slow stage is visible in the log."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.module_seconds = collections.Counter()
+        self.module_tests = collections.Counter()
+        self._started = 0.0
+
+    def startTest(self, test):
+        self._started = time.perf_counter()
+        super().startTest(test)
+
+    def stopTest(self, test):
+        module = test.id().rsplit(".", 2)[0]
+        self.module_seconds[module] += time.perf_counter() - self._started
+        self.module_tests[module] += 1
+        super().stopTest(test)
+
+
+def report_modules(result, count, stream):
+    """Print the slowest modules with their share of the run (the total is what the CI job budget is spent on)."""
+    total = sum(result.module_seconds.values()) or 1.0
+    print(f"\nSlowest test modules (of {len(result.module_seconds)}; {total:.0f}s in tests)", file=stream)
+    for module, seconds in result.module_seconds.most_common(count):
+        print(f"{seconds:8.1f}s {seconds / total:5.1%} {result.module_tests[module]:4d} tests  {module}", file=stream)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", default="tests", help="discovery directory (default: tests)")
@@ -28,12 +58,14 @@ def main(argv=None):
     parser.add_argument("--allow-skip-reason", action="append", metavar="PREFIX",
                         help="also accept (never require) skips whose reason starts with PREFIX; repeatable")
     parser.add_argument("--durations", type=int, default=15, help="report the N slowest tests")
+    parser.add_argument("--module-durations", type=int, default=15, help="report the N slowest test modules")
     arguments = parser.parse_args(argv)
 
     sys.path.insert(0, str(Path.cwd()))
     suite = unittest.TestLoader().discover(arguments.start, pattern=arguments.pattern)
-    runner = unittest.TextTestRunner(verbosity=2, durations=arguments.durations)
+    runner = unittest.TextTestRunner(verbosity=2, durations=arguments.durations, resultclass=TimedResult)
     result = runner.run(suite)
+    report_modules(result, arguments.module_durations, sys.stderr)
     if not result.wasSuccessful():
         return 1
 

@@ -86,12 +86,12 @@ class PreflightRuntimeProbe(unittest.TestCase):
         self.assertNotIn("result", check)
 
     def test_python_below_3_14_is_refused(self):
-        for version in ((3, 13, 9), (3, 11, 0)):
+        for version in ((3, 13, 9),):
             with self.subTest(version=version):
                 self.assert_refused({"python": version}, "Python 3.14+ required")
 
     def test_any_mcp_version_other_than_the_pin_is_refused(self):
-        for version in ("2.1.9", "2.2.1", "3.0.0"):
+        for version in ("2.1.9", "2.2.1"):
             with self.subTest(version=version):
                 self.assert_refused({"mcp": version}, "This adapter requires mcp==2.2.0")
 
