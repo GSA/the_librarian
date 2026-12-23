@@ -34,6 +34,7 @@
   "docs/design/docbank-extractor.md",
   "docs/design/docbank-parity-gate.md",
   "docs/design/docbank-retriever.md",
+  "docs/design/focused-test-loop.md",
   "docs/design/legacy-docling-retirement.md",
   "docs/design/markdown-preamble-index.md",
   "docs/design/published-snapshot-reader.md",

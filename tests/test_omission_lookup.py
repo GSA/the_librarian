@@ -2,18 +2,16 @@
 import contextlib
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from tests import test_mcp
-from tests.support import clone_release
+from tests.support import clone_release, seeded_instance
 from tests.test_intake_exclusions import ExcludedCase, MANIFEST, RULES, exclusions
 from tools.intake import cohort, cohort_ingest, deselect, omissions, store
 from tools.intake.contracts import IntakeError
@@ -253,17 +251,20 @@ class CommandTests(OmissionCase):
 class McpOmissionTools(unittest.IsolatedAsyncioTestCase):
     """The MCP tool answers inside the published selection and withholds unselected detail by default."""
 
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        base = Path(self.directory.name).resolve()
-        self.root, inbox = base / "kit", base / "inbox"
-        clone_release(self.root)
-        subprocess.run([sys.executable, str(self.root / "tools/initialize.py"), "--root", str(self.root)],
+    @classmethod
+    def setUpClass(cls):
+        """The cohort is qualified and indexed once; each test gets its own writable copy (tests/support.py)."""
+        cls.fresh = staticmethod(seeded_instance(cls, cls.seed))
+
+    @classmethod
+    def seed(cls, base):
+        root, inbox = base / "kit", base / "inbox"
+        clone_release(root)
+        subprocess.run([sys.executable, str(root / "tools/initialize.py"), "--root", str(root)],
                        capture_output=True, text=True, check=True)
-        store.initialize(self.root)
-        (self.root / "documents").mkdir(exist_ok=True)
-        (self.root / "documents/context.md").write_text("# Context\n\nMaintained cohort context.\n")
+        store.initialize(root)
+        (root / "documents").mkdir(exist_ok=True)
+        (root / "documents/context.md").write_text("# Context\n\nMaintained cohort context.\n")
         inbox.mkdir()
         (inbox / "kept.md").write_text("# kept\n\nSynthetic kept text.\n")
         (inbox / "rejected.md").write_text("# rejected\n\n%s\n" % SECRET)
@@ -271,19 +272,24 @@ class McpOmissionTools(unittest.IsolatedAsyncioTestCase):
         (inbox / "legacy.docx").write_bytes(b"PK\x03\x04")
         (inbox / "node_modules").mkdir()
         (inbox / "node_modules/dep.md").write_text("# dep\n\nSynthetic dependency text.\n")
-        (self.root / "config/intake-exclusions.local.json").write_text(json.dumps(
+        (root / "config/intake-exclusions.local.json").write_text(json.dumps(
             {"version": 1, "rules": [{"id": "node-modules", "globs": ["**/node_modules/**"]}]}))
         test_mcp.MCPSupersession._seal(inbox)
-        self.addCleanup(test_mcp.MCPSupersession._writable, inbox)
+        cls.addClassCleanup(test_mcp.MCPSupersession._writable, inbox)
         report = cohort.qualify(
-            self.root, inbox, system="collector", actor="cohort-runner",
+            root, inbox, system="collector", actor="cohort-runner",
             policy_path="config/standing-policy.local.json", manifest="config/selection.local.json",
             model="gpt-5.6-terra", transport=reject_transport(SECRET), context=["documents/context.md"],
-            exclusions=exclusions.discover(self.root))
-        self.receipt = {e["relative"]: e.get("receipt_id") for e in report["entries"]}
-        subprocess.run([sys.executable, "-B", "-m", "tools.context_index.cli", "--root", str(self.root),
+            exclusions=exclusions.discover(root))
+        cls.receipt = {e["relative"]: e.get("receipt_id") for e in report["entries"]}
+        subprocess.run([sys.executable, "-B", "-m", "tools.context_index.cli", "--root", str(root),
                         "--manifest", "config/selection.local.json", "build"],
-                       cwd=self.root, capture_output=True, text=True, check=True)
+                       cwd=root, capture_output=True, text=True, check=True)
+
+    def setUp(self):
+        base = self.fresh(self)
+        self.addCleanup(test_mcp.MCPSupersession._writable, base / "inbox")
+        self.root = base / "kit"
 
     def session(self, *extra):
         return stdio_client(StdioServerParameters(
