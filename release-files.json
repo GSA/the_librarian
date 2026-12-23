@@ -42,6 +42,7 @@
   "docs/design/section-anchor-resolution.md",
   "docs/design/silver-projection.md",
   "docs/design/silver-queries.md",
+  "docs/design/small-update-publication.md",
   "docs/design/substrate-identity-map.md",
   "release-files.json",
   "tests/test_workspace.py",

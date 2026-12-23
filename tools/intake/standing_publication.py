@@ -7,7 +7,7 @@ import stat
 import tempfile
 
 from tools.context_index import context_index as index
-from tools.context_index import renditions
+from tools.context_index import proof_cache, renditions
 from tools.durable import fsync_directory
 from tools.review_events import event_reader
 from tools.review_events import event_store as events
@@ -46,10 +46,66 @@ def authorize_publication(root, manifest_name, standing, pinned):
                 raise Refusal("blocked", "standing-selection-unauthorized")
 
 
-def _audience(root, name):
+_AUDIENCES = {}
+
+
+def _directories(root, path):
+    """``[(directory, (device, inode))]`` of every directory from ``root`` down to ``path``'s parent.
+
+    ``None`` when any of them (``root`` itself is the instance's own, trusted as given) is not a plain
+    directory: such a path is read and refused by ``read_private`` every time, never kept."""
     try:
+        below = Path(path).relative_to(root).parents
+    except ValueError:
+        return None
+    found = []
+    for relative in reversed(below):
+        directory = Path(root) / relative
+        info = os.lstat(directory)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            return None
+        found.append((str(directory), (info.st_dev, info.st_ino)))
+    return found
+
+
+def _same_directories(path, directories):
+    try:
+        return all(stat.S_ISDIR((info := os.lstat(directory)).st_mode)
+                   and (info.st_dev, info.st_ino) == key for directory, key in directories)
+    except OSError:
+        return False
+
+
+_RACY_NS = 2_000_000_000
+
+
+def _audience(root, name):
+    """The audience a retained extraction names for its source, or None when it cannot be read.
+
+    One publication asks for every selected extraction at each of its guards, and each answer meant
+    opening and parsing the file (up to 64 MiB; Kata 09np). The answer is kept for this process while the
+    file keeps the exact device, inode, size, mtime and ctime it had when read, and was not so new
+    that a same-tick rewrite could keep them; any other state reads the file again."""
+    try:
+        path = Path(root) / name
+        info = os.lstat(path)
+        signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        key = str(path)
+        kept = _AUDIENCES.get(key)
+        if kept is not None and kept[0] == signature and _same_directories(path, kept[2]):
+            return kept[1]
+        directories = _directories(root, path)
+        started = proof_cache._now_ns()
         raw = read_private(root, name, 64 * 1024 * 1024)
-        return json.loads(raw.decode("utf-8"))["source"]["audience"]
+        audience = json.loads(raw.decode("utf-8"))["source"]["audience"]
+        after = os.lstat(path)
+        if (directories is not None and stat.S_ISREG(info.st_mode)
+                and signature == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                and signature[4] < started - _RACY_NS):
+            if len(_AUDIENCES) >= 200_000:
+                _AUDIENCES.clear()
+            _AUDIENCES[key] = (signature, audience, directories)
+        return audience
     except (OSError, UnicodeError, ValueError, KeyError, TypeError, Refusal):
         return None
 

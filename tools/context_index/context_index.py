@@ -488,8 +488,10 @@ def metadata_expected(root, manifest_hash, config=None, rendition_identity=None,
             rendition_identity = (compute() if cache_db is None
                                   else proof_cache.identity(root, config or {}, cache_db, compute))
         else:
-            rendition_identity = renditions.inputs(
-                root, config or {}, rendition_api(root), review_snapshot=review_snapshot, keep=False)[1]
+            rendition_identity = proof_cache.verified(
+                root, config or {}, lambda stamps: renditions.inputs(
+                    root, config or {}, rendition_api(root), review_snapshot=review_snapshot, keep=False,
+                    stamps=stamps)[1], bypass=review_snapshot is not None)
     return {
         "schema_version": str(SCHEMA), "engine_fingerprint": engine_fingerprint(),
         "manifest_hash": manifest_hash, "corpus_root": corpus_root,
@@ -583,9 +585,14 @@ def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
                        if any(item["format"] == "docling" for item in config.get("renditions", []))
                        else None)
     computation = proof_cache.Computation(root, config)
+    # This is the one full verification of the selected files; what it read is stamped so the checks
+    # around the build can prove nothing changed without reading every file again (Kata 09np).
+    verification = proof_cache.Computation(root, config, "verified")
+    stamps = proof_cache.Stamps()
     try:
         selected, rendition_identity = renditions.inputs(
-            root, config, rendition_api(root), review_snapshot=review_snapshot)
+            root, config, rendition_api(root), review_snapshot=review_snapshot, stamps=stamps)
+        proof_cache.remember(verification, rendition_identity, stamps)
     except (IndexError_, ValueError, OSError):
         # A missing or non-private extraction is a ValueError from the catalog's private-file check.
         refuse_changed_files(root, config)

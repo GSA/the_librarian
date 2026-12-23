@@ -40,8 +40,11 @@ def policy_file(root):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(root, count):
-    """Write ``count`` selections (receipts D1..Dcount) directly; return the manifest path."""
+def build(root, count, lines=0):
+    """Write ``count`` selections (receipts D1..Dcount) directly; return the manifest path.
+
+    ``lines`` adds that many filler lines (about 70 bytes each) to every document, so a size
+    comparison keeps the selection count and varies only the bytes verified and indexed."""
     from tools.catalog import catalog_store as catalog
     from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
     from tools.extraction import extract
@@ -62,7 +65,8 @@ def build(root, count):
     settings = toolkit_policy.for_root(root)[0]
     plans, selections, event_rows = {}, [], []
     for n in range(1, count + 1):
-        raw = f"# Note {n}\nSynthetic line {n}.\nSecond line.\n".encode()
+        raw = (f"# Note {n}\nSynthetic line {n}.\nSecond line.\n" + "".join(
+            f"Filler {n}-{i} {'abcdefgh' * 7}\n" for i in range(lines))).encode()
         sid = f"bench-{n}"
         original = f"sources/intake/{sid}/note.md"
         (root / original).parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +169,12 @@ from tools.context_index import context_index as index, renditions
 from tools.intake import cohort
 root = Path(sys.argv[2]); policy_path, manifest = sys.argv[3], sys.argv[4]
 calls = [0]
+opens = [0, 0]  # opens of retained extractions, opens of originals, by every route (audit hook)
+def audit(event, args):
+    if event == "open" and isinstance(args[0], str):
+        opens[0] += args[0].endswith("/extraction.json")
+        opens[1] += "/sources/intake/" in args[0] and args[0].endswith("/note.md")
+sys.addaudithook(audit)
 real = renditions.inputs
 def counted(*a, **k):
     calls[0] += 1
@@ -177,12 +187,15 @@ out = {}
 out["load_manifest_s"], (config, _) = timed(lambda: index.load_manifest(root / manifest, root))
 out["inputs_s"], _ = timed(lambda: real(root, config, index.rendition_api(root)))
 calls[0] = 0
+before = list(opens)  # opens by the standalone inputs call above are not the publication's
 out["publish_s"], report = timed(lambda: cohort.publish(root, policy_path=policy_path, manifest=manifest))
 out["inputs_calls"] = calls[0]
+out["extraction_opens"], out["original_opens"] = opens[0] - before[0], opens[1] - before[1]
 out["published"] = report["counts"]["published"]
 calls[0] = 0
 out["republish_s"], again = timed(lambda: cohort.publish(root, policy_path=policy_path, manifest=manifest))
 out["republish_inputs_calls"] = calls[0]
+out["republish_extraction_opens"] = opens[0] - before[0] - out["extraction_opens"]
 from tools.intake import standing, standing_publication
 last = dict(config["renditions"][-1])
 last["path"] = last["path"].rsplit("/", 2)[0] + "/" + "f" * 64 + "/extraction.json"
@@ -203,6 +216,7 @@ def main(argv=None):
     parser.add_argument("--tree", type=Path, default=Path(__file__).resolve().parents[2],
                         help="checkout whose tools package is measured (fixtures are always built by this one)")
     parser.add_argument("--sizes", default="5000,10000,15000")
+    parser.add_argument("--lines", type=int, default=0, help="filler lines per document (about 70 bytes each)")
     parser.add_argument("--label", default="")
     args = parser.parse_args(argv)
     tree = args.tree.resolve()
@@ -213,8 +227,9 @@ def main(argv=None):
             root = Path(temp) / "instance"
             root.mkdir()
             start = time.perf_counter()
-            build(root, size)
+            build(root, size, args.lines)
             built = time.perf_counter() - start
+            time.sleep(2.5)  # files younger than the freshness proofs' racy window are never reused
             done = subprocess.run([sys.executable, "-c", CHILD, str(tree), str(root), POLICY, MANIFEST],
                                   capture_output=True, text=True)
             if done.returncode:

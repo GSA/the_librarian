@@ -1561,7 +1561,9 @@ class WorkspaceTests(WorkspaceCase):
             with redirect_stdout(stdout):
                 self.assertEqual(index.main(["--root", str(self.root), "search", "last"]), 0)
             self.assertTrue(json.loads(stdout.getvalue())["hits"])
-            # Publication never reuses the memo.
+            # Publication never reuses the memo, and a new process has no verification of its own to
+            # reuse (the build's is kept in memory only, Kata 09np).
+            proof_cache._VERIFIED.clear()
             config, checksum = index.load_manifest(self.manifest, self.root)
             with closing(index.readonly(self.db)) as db, self.assertRaises(AssertionError):
                 index.freshness(db, self.root, self.manifest, self.db, config, checksum)
