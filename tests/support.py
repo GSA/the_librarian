@@ -42,6 +42,29 @@ def clone_release(destination: Path) -> None:
         shutil.copyfile(source, target)
 
 
+def seeded_instance(case, build):
+    """Build an immutable seed once per test class; return ``fresh(test)`` giving each test a private copy.
+
+    ``build(base)`` populates the seed directory (the instance under ``base / "kit"``). Every test then gets its
+    own writable copy under its own temporary directory, removed after that test, so a test may change policy,
+    manifest or documents without affecting another; the seed itself is never handed to a test. Use only for
+    read-mostly stdio-server tests whose seed costs seconds. A test of the build or of crash recovery must
+    build its own instance. The caller makes sealed (read-only) seed paths writable again in ``build`` cleanups.
+    """
+    seed_directory = tempfile.TemporaryDirectory()
+    case.addClassCleanup(seed_directory.cleanup)
+    seed = Path(seed_directory.name).resolve()
+    build(seed)
+
+    def fresh(test):
+        directory = tempfile.TemporaryDirectory()
+        test.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        shutil.copytree(seed, base, symlinks=True, dirs_exist_ok=True)
+        return base
+    return fresh
+
+
 def default_policy_hash():
     """Policy hash a temporary workspace without its own policy files resolves to."""
     with tempfile.TemporaryDirectory() as directory:
