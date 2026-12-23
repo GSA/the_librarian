@@ -40,9 +40,8 @@ the 888 MB result took 1.6 s.
 * **A guard's per-file audience read is kept the same way** (`standing_publication._audience`), keyed
   by the file's stat identity and never kept for a racily new file.
 
-Not changed: the full rebuild is still the only way to publish (no incremental or per-section index
-writer: reusing rows of unchanged documents would need the same stamps plus a copy of the previous
-index and was not needed to remove the repeated verifications); the full review-history replay that
+Not changed: a clean rebuild remains the way to publish when the index cannot be updated in place
+(`incremental-publication.md` covers the in-place path); the full review-history replay that
 publication performs; atomic replace, `fsync`, the publication lock and the preserved last good index.
 
 Evidence: `tests/test_publish_scale.py` (a publication verifies the selected files twice, not seven

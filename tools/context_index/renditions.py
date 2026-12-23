@@ -229,37 +229,62 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True, stamps=None
 
 
 def _stamp_record(root, taken):
-    """JSON of ``{file name relative to root: stat identity}`` of the files one selection's check read, or ``""``.
+    """JSON of the stat identity of the files (and the directories walked to reach them) one selection's check
+    read, names relative to ``root``, or ``""``.
 
     Empty when a path could not be stamped or any file was too new to trust (``proof_cache``'s racy rule:
     a rewrite could have kept the same coarse stamp); the document is then verified in full next time."""
     if taken is None or taken.incomplete or not taken.files:
         return ""
     top = os.path.abspath(root) + os.sep
-    found = {}
+    files = {}
     for name, (signature, stamped) in taken.files.items():
         if signature[4] >= stamped - proof_cache.RACY_NS or not name.startswith(top):
             return ""
-        found[name[len(top):]] = signature
-    return json.dumps(found, sort_keys=True)
+        files[name[len(top):]] = signature
+    dirs = {}
+    for name, key in taken.dirs.items():
+        if not (name + os.sep).startswith(top):
+            return ""
+        dirs[name[len(top):]] = key
+    return json.dumps({"files": files, "dirs": dirs}, sort_keys=True)
 
 
-def _stamped_unchanged(check, root, record):
-    """Whether every file ``record`` (see ``_stamp_record``) names still has its recorded stat identity and
-    is reached without a symlink; any doubt, or an absent record, is a change."""
-    if not record:
+def _parsed(record):
+    """``(files, dirs)`` of a stamp record, or None for an absent or malformed one."""
+    try:
+        found = json.loads(record) if record else None
+        return found["files"], found["dirs"]
+    except Exception:  # malformed: treated as a change
+        return None
+
+
+def _all_unchanged(root, parsed):
+    """Whether every file and directory in ``parsed`` (a list of ``_parsed`` results) still has its recorded
+    stat identity (a symlink in place of either differs); any doubt is a change. Each distinct directory
+    and file is looked at once however many documents share it."""
+    if any(item is None for item in parsed):
         return False
     try:
-        for name, signature in json.loads(record).items():
-            full = os.path.join(root, name)
-            check(full)
-            info = os.lstat(full)
-            if (not stat.S_ISREG(info.st_mode) or [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-                                                  info.st_ctime_ns] != signature):
+        dirs = {(name, tuple(key)) for _, found in parsed for name, key in found.items()}
+        for name, key in dirs:
+            info = os.lstat(os.path.join(root, name) if name else root)
+            if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != key:
                 return False
-    except Exception:  # a symlinked, missing or unreadable path: the full check refuses it with its own message
+        for files, _ in parsed:
+            for name, signature in files.items():
+                info = os.lstat(os.path.join(root, name))
+                if (not stat.S_ISREG(info.st_mode) or [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                                                      info.st_ctime_ns] != signature):
+                    return False
+    except Exception:  # missing, unreadable or malformed: the full check decides, with its own message
         return False
     return True
+
+
+def _stamped_unchanged(root, record):
+    """Whether one document's recorded files and directories are unchanged (see ``_all_unchanged``)."""
+    return _all_unchanged(root, [_parsed(record)])
 
 
 STASH = {}  # the last Delta computed ({"delta": (identity, Delta)}): a build takes what its verification found
@@ -288,9 +313,10 @@ class Delta:
     """What an incremental publication must write: ``kept`` (the changed selections, verified in full),
     the selection ``identity`` a clean build would compute, the ``superseded`` rows and ``removed`` paths."""
 
-    def __init__(self, kept, identity, superseded, removed, trusted, check, root):
+    def __init__(self, kept, identity, superseded, removed, trusted, root):
         self.kept, self.identity, self.superseded = kept, identity, superseded
-        self.removed, self.trusted, self._check, self._root = removed, trusted, check, root
+        self.removed, self.trusted, self._root = removed, trusted, root
+        self._parsed = [_parsed(record) for record in trusted.values()]
 
     @property
     def unchanged(self):
@@ -298,7 +324,7 @@ class Delta:
 
     def still_trusted(self):
         """Whether every file an unchanged selection was trusted by still has its recorded stat identity."""
-        return all(_stamped_unchanged(self._check, self._root, record) for record in self.trusted.values())
+        return _all_unchanged(self._root, self._parsed)
 
     @property
     def changed(self):
@@ -331,11 +357,15 @@ def delta_inputs(root, config, engine, published, recorded, review_snapshot=None
         # What the pins contradict is for the full verification to name, with its own message.
         raise NotIncremental("catalog pins contradict a selection") from error
     old = {item["path"]: item for item in published.get("renditions", [])}
-    check = _checker(root, engine, None)
     todo = [index for index, (item, piece) in enumerate(zip(selections, pieces))
             if old.get(item["path"]) != item or recorded.get(item["path"], ("",))[0] != _pin(piece)
-            or (reviewed and not events_active(item, review_snapshot))
-            or not _stamped_unchanged(check, root, recorded[item["path"]][1])]
+            or (reviewed and not events_active(item, review_snapshot))]
+    # Stat the recorded files of every other selection once, sharing each directory (one pass, not one per file).
+    already = set(todo)
+    rest = [index for index in range(len(selections)) if index not in already]
+    parsed = {index: _parsed(recorded[selections[index]["path"]][1]) for index in rest}
+    if not _all_unchanged(root, list(parsed.values())):
+        todo = sorted({*todo, *(index for index in rest if not _all_unchanged(root, [parsed[index]]))})
     changed = set(todo)
     trusted = {item["path"]: recorded[item["path"]][1] for index, item in enumerate(selections)
                if index not in changed}
@@ -364,12 +394,12 @@ def delta_inputs(root, config, engine, published, recorded, review_snapshot=None
             if stamps is not None:
                 stamps.merge(taken.files, taken.dirs, taken.incomplete)
     identity = engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
-    delta = Delta(kept, identity, superseded_rows, removed, trusted, check, root)
+    delta = Delta(kept, identity, superseded_rows, removed, trusted, root)
     # A retained extraction trusted by its stamp names the audience the catalog pins for its original (the
     # check above proved the extraction equals that registration), so the publication guards need not parse it.
     for path, record in trusted.items():
         try:
-            signature = json.loads(record)[path]
+            signature = json.loads(record)["files"][path]
             proof_cache.TRUSTED_AUDIENCES[str(Path(root) / path)] = (tuple(signature), audiences[path])
         except (KeyError, ValueError, TypeError):
             pass
