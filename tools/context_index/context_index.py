@@ -204,9 +204,31 @@ def rendition_api(root=None):
     return types.SimpleNamespace(**api)
 
 
+_MANIFESTS = {}  # {(manifest sha256, root, policy hash): validated manifest as JSON text}
+
+
 def load_manifest(path, root=None):
+    """The validated manifest and its SHA-256. A manifest of tens of thousands of selections is validated
+    once per distinct (bytes, instance root, policy) in a process; a later load of the same bytes under the
+    same policy returns a fresh copy of that validated result (Kata e284: one publication loads it ~20 times)."""
     path = no_symlinks(path)
     raw = path.read_bytes()
+    try:
+        key = (digest(raw), str(root), policy.for_root(root)[1]) if root is not None else None
+    except ValueError:
+        key = None
+    kept = _MANIFESTS.get(key) if key is not None else None
+    if kept is not None:
+        return json.loads(kept), key[0]
+    config = _validated_manifest(raw, root)
+    if key is not None and len(raw) > 1024 * 1024:  # only the large ones are worth keeping
+        if len(_MANIFESTS) >= 4:
+            _MANIFESTS.clear()
+        _MANIFESTS[key] = json.dumps(config)
+    return config, digest(raw)
+
+
+def _validated_manifest(raw, root):
     config = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     fields(config, ("schema_version", "audience", "documents", "context_rules"),
            "Manifest", optional=("renditions",))
@@ -240,7 +262,7 @@ def load_manifest(path, root=None):
         validate_context(contexts, root=root)
         normalized[locator] = contexts
     config["context_rules"] = normalized
-    return config, digest(raw)
+    return config
 
 
 def validate_context(context, root=None):
