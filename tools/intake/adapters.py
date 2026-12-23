@@ -187,6 +187,10 @@ def _prepare_standing(root, stage):
     return intent
 
 
+def _db(root, args):
+    return root / args["db"]
+
+
 def _prepare_index_build(root, args, operation):
     manifest = index.no_symlinks(root / args["manifest"])
     config, manifest_hash = index.load_manifest(manifest, root)
@@ -194,7 +198,7 @@ def _prepare_index_build(root, args, operation):
     return {"operation": operation, "manifest_sha256": manifest_hash,
             "manifest_bytes_sha256": index.digest(manifest.read_bytes()),
             "sources": index.snapshot_hashes(root, config),
-            "metadata": index.metadata_expected(root, manifest_hash, config),
+            "metadata": index.metadata_expected(root, manifest_hash, config, incremental_db=_db(root, args)),
             "selection_validated": True}
 
 
@@ -205,9 +209,10 @@ def _prepare(root, stage):
         if operation in {"standing-review", "standing-select"}:
             return _prepare_standing(root, stage)
         if operation == "standing-publish":
-            pinned = standing_publish_guard(root, args)
-            return {**_prepare(root, {**stage, "operation": "index-build"}),
-                    "operation": operation, "standing_policy": pinned}
+            # The index intent first: an incremental verification of the selection leaves the audiences of the
+            # files it trusts, so the guard's per-file audience reads need not open them (Kata e284).
+            intent = _prepare(root, {**stage, "operation": "index-build"})
+            return {**intent, "operation": operation, "standing_policy": standing_publish_guard(root, args)}
         if operation == "await-ack":
             path = catalog.safe_path(root / args["disposition_path"])
             raw = docling_bridge._read_source(path)
@@ -317,6 +322,7 @@ def _execute_index_build(root, stage, intent, _previous, extra_guard):
     expected = pinned_metadata(intent, checksum)
     with index.publication_lock(db):
         fresh = False
+        publication = {"mode": "unchanged", "fallback": None}
         if db.exists():
             with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
                 fresh = not stale()
@@ -327,12 +333,13 @@ def _execute_index_build(root, stage, intent, _previous, extra_guard):
                 extra_guard()
 
         if not fresh:
-            index.build(root, manifest, db, config, checksum, publication_guard=guard)
+            publication = index.build(root, manifest, db, config, checksum, publication_guard=guard)["publication"]
         require(prepare(root, stage) == intent, "changed_publication_inputs")
         with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
             require(not stale(), "stale_publication")
     return {"boundary": "publication-confirmed", "selection_validated": True,
-            "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"]}
+            "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"],
+            "publication": publication}  # how the index was published: incremental, clean (and why), or unchanged
 
 
 def _execute_catalog_submit(root, stage, _intent, _previous, _extra_guard):
@@ -600,7 +607,7 @@ def availability(root, stage, evidence):
         config, checksum = index.load_manifest(manifest, root)
         db = index.validate_db_path(root, root / stage["arguments"]["db"])
         # One validation of the selection serves both the freshness check and the comparison.
-        expected = index.metadata_expected(root, checksum, config)
+        expected = index.metadata_expected(root, checksum, config, incremental_db=db)
         with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
             fresh = not stale()
         return {"available": fresh and checksum == evidence["manifest_sha256"]

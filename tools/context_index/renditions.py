@@ -123,8 +123,8 @@ def _checker(root, engine, stamps=None):
     def check(path):
         name = os.path.abspath(path)
         if not name.startswith(prefix) or ".." in Path(path).parts:
-            if stamps is not None:
-                stamps.incomplete = True
+            if check.stamps is not None:
+                check.stamps.incomplete = True
             return engine.no_symlinks(path)
         current, info, walked = top, None, []
         for part in name[len(prefix):].split(os.sep):
@@ -134,16 +134,17 @@ def _checker(root, engine, stamps=None):
             try:
                 info = os.lstat(current)
                 if stat.S_ISLNK(info.st_mode):
-                    if stamps is not None:
-                        stamps.incomplete = True
+                    if check.stamps is not None:
+                        check.stamps.incomplete = True
                     return engine.no_symlinks(path)
             except OSError:
-                if stamps is not None:
-                    stamps.incomplete = True
+                if check.stamps is not None:
+                    check.stamps.incomplete = True
                 break  # nothing at or below a missing component can be a symlink; the read fails next
-        if stamps is not None and info is not None:
-            stamps.add(name, info, walked)
+        if check.stamps is not None and info is not None:
+            check.stamps.add(name, info, walked)
         return Path(name)
+    check.stamps = stamps  # swappable: one selection's files are stamped on their own (see ``inputs``)
     return check
 
 
@@ -212,11 +213,173 @@ def inputs(root, config, engine, review_snapshot=None, *, keep=True, stamps=None
             return [], engine.digest(_combine(found, review_state, superseded_rows).encode("utf-8"))
     result, pieces = [], []
     for item in selections:
+        taken = None
+        if stamps is not None and keep:
+            # Each selection's files are stamped on their own, so the index can record, per document, what
+            # an incremental publication later compares by stat instead of reading the file again.
+            taken = proof_cache.Stamps()
+            no_symlinks.stamps = taken
         piece, kept = _check_selection(work, item)
         if keep:
-            result.append((*kept, _pin(piece)))
+            result.append((*kept, _pin(piece), _stamp_record(root, taken)))
+        if taken is not None:
+            stamps.merge(taken.files, taken.dirs, taken.incomplete)
         pieces.append(piece)
     return result, engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+
+
+def _stamp_record(root, taken):
+    """JSON of ``{file name relative to root: stat identity}`` of the files one selection's check read, or ``""``.
+
+    Empty when a path could not be stamped or any file was too new to trust (``proof_cache``'s racy rule:
+    a rewrite could have kept the same coarse stamp); the document is then verified in full next time."""
+    if taken is None or taken.incomplete or not taken.files:
+        return ""
+    top = os.path.abspath(root) + os.sep
+    found = {}
+    for name, (signature, stamped) in taken.files.items():
+        if signature[4] >= stamped - proof_cache.RACY_NS or not name.startswith(top):
+            return ""
+        found[name[len(top):]] = signature
+    return json.dumps(found, sort_keys=True)
+
+
+def _stamped_unchanged(check, root, record):
+    """Whether every file ``record`` (see ``_stamp_record``) names still has its recorded stat identity and
+    is reached without a symlink; any doubt, or an absent record, is a change."""
+    if not record:
+        return False
+    try:
+        for name, signature in json.loads(record).items():
+            full = os.path.join(root, name)
+            check(full)
+            info = os.lstat(full)
+            if (not stat.S_ISREG(info.st_mode) or [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                                                  info.st_ctime_ns] != signature):
+                return False
+    except Exception:  # a symlinked, missing or unreadable path: the full check refuses it with its own message
+        return False
+    return True
+
+
+STASH = {}  # the last Delta computed ({"delta": (identity, Delta)}): a build takes what its verification found
+
+
+def take_delta(identity):
+    """The Delta whose clean-build identity is ``identity``, if the last verification was incremental."""
+    found = STASH.get("delta")
+    return found[1] if found is not None and found[0] == identity else None
+
+
+class NotIncremental(Exception):
+    """The published index cannot be updated in place; the message is the visible fallback reason."""
+
+
+MAX_DELTA = 2000
+
+
+def events_active(item, snapshot):
+    """Whether every review event ``item`` cites still exists and is not corrected (what a clean build requires)."""
+    return all(snapshot.event(event_id) is not None and snapshot.superseded_by(event_id) is None
+               for event_id in item.get("review_event_ids") or ())
+
+
+class Delta:
+    """What an incremental publication must write: ``kept`` (the changed selections, verified in full),
+    the selection ``identity`` a clean build would compute, the ``superseded`` rows and ``removed`` paths."""
+
+    def __init__(self, kept, identity, superseded, removed, trusted, check, root):
+        self.kept, self.identity, self.superseded = kept, identity, superseded
+        self.removed, self.trusted, self._check, self._root = removed, trusted, check, root
+
+    @property
+    def unchanged(self):
+        return len(self.trusted)
+
+    def still_trusted(self):
+        """Whether every file an unchanged selection was trusted by still has its recorded stat identity."""
+        return all(_stamped_unchanged(self._check, self._root, record) for record in self.trusted.values())
+
+    @property
+    def changed(self):
+        return [item["path"] for item, *_ in self.kept]
+
+
+def delta_inputs(root, config, engine, published, recorded, review_snapshot=None, *, stamps=None):
+    """Verify only the selections that differ from the published index; return a ``Delta``.
+
+    ``recorded`` is ``{path: (pin, stamp record)}`` from the published index. A selection is unchanged when
+    its manifest entry equals the published one, the catalog's pins give the same per-document pin, every
+    review event it cites is still active, and each retained file it read at publication still has the
+    exact device, inode, size, mtime and ctime then recorded (a write always moves ctime), so none is
+    opened. A file without a recorded stamp, or whose stamp differs, is verified in full. Every other
+    selection (added, edited, re-pinned, or citing a corrected review) gets the full check ``inputs``
+    gives, so an unreadable or altered file refuses here as it does in a clean build. The identity is
+    the one ``inputs`` returns for the same selections. Raises ``NotIncremental`` when the delta is
+    too large for an in-place update to pay.
+    """
+    selections = config.get("renditions", [])
+    if not selections:
+        raise NotIncremental("no renditions selected")
+    reviewed = any(item["format"] == "docling" or "review_event_ids" in item for item in selections)
+    if reviewed and review_snapshot is None:
+        review_snapshot = engine.load_event_reader().read_snapshot(root, full=True)
+    audiences = {}
+    try:
+        pieces, review_state, superseded_rows = _pinned(root, config, engine, review_snapshot, audiences=audiences)
+    except engine.IndexError_ as error:
+        # What the pins contradict is for the full verification to name, with its own message.
+        raise NotIncremental("catalog pins contradict a selection") from error
+    old = {item["path"]: item for item in published.get("renditions", [])}
+    check = _checker(root, engine, None)
+    todo = [index for index, (item, piece) in enumerate(zip(selections, pieces))
+            if old.get(item["path"]) != item or recorded.get(item["path"], ("",))[0] != _pin(piece)
+            or (reviewed and not events_active(item, review_snapshot))
+            or not _stamped_unchanged(check, root, recorded[item["path"]][1])]
+    changed = set(todo)
+    trusted = {item["path"]: recorded[item["path"]][1] for index, item in enumerate(selections)
+               if index not in changed}
+    live = {item["path"] for item in selections}
+    removed = sorted(path for path in old if path not in live)
+    if len(todo) + len(removed) > MAX_DELTA or (len(selections) >= 50 and len(todo) * 2 > len(selections)):
+        raise NotIncremental("delta too large for an in-place update")
+    kept = []
+    if todo:
+        chosen = [selections[index] for index in todo]
+        no_symlinks = _checker(root, engine, None)
+        catalog = engine.load_catalog()
+        from tools.catalog import pins
+        with pins.snapshot(root) as keyed:
+            if not keyed.indexed:
+                raise NotIncremental("catalog lookup structures missing")
+            snapshot, receipt_records = keyed.receipt_scope([item["receipt_id"] for item in chosen], limit=100)
+        work = _Work(root, engine, catalog, snapshot, receipt_records, review_snapshot, no_symlinks)
+        for index, item in zip(todo, chosen):
+            taken = proof_cache.Stamps()
+            no_symlinks.stamps = taken
+            piece, found = _check_selection(work, item)
+            if piece != pieces[index]:
+                raise NotIncremental("verified record differs from its catalog pin")
+            kept.append((*found, _pin(piece), _stamp_record(root, taken)))
+            if stamps is not None:
+                stamps.merge(taken.files, taken.dirs, taken.incomplete)
+    identity = engine.digest(_combine(pieces, review_state, superseded_rows).encode("utf-8"))
+    delta = Delta(kept, identity, superseded_rows, removed, trusted, check, root)
+    # A retained extraction trusted by its stamp names the audience the catalog pins for its original (the
+    # check above proved the extraction equals that registration), so the publication guards need not parse it.
+    for path, record in trusted.items():
+        try:
+            signature = json.loads(record)[path]
+            proof_cache.TRUSTED_AUDIENCES[str(Path(root) / path)] = (tuple(signature), audiences[path])
+        except (KeyError, ValueError, TypeError):
+            pass
+    if stamps is not None:
+        # The files trusted by their recorded stamps stay under watch: the verification is reused only
+        # while each still has the stat identity it was trusted by (as a file this process read would).
+        stamps.allow_empty = True
+        stamps.verifiers.append(delta.still_trusted)
+    STASH["delta"] = (identity, delta)
+    return delta
 
 
 def _combine(pieces, review_state, superseded_rows=()):
@@ -314,7 +477,7 @@ def selected_successors(root, published, live, engine, paths):
     return found
 
 
-def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=False):
+def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=False, audiences=None):
     """``(pieces, review state, superseded rows)`` of ``config``'s selections from the catalog pins.
 
     With ``tolerant`` a selection the pins contradict yields its exception in place of its piece, so one
@@ -338,6 +501,9 @@ def _pinned(root, config, engine, review_snapshot, supersession=True, tolerant=F
             for item in part:
                 try:
                     pieces.append(_pinned_piece(item, receipts, heads, originals, sidecars, related, engine))
+                    if audiences is not None:
+                        audiences[item["path"]] = json.loads(
+                            originals[heads[item["receipt_id"]]["data"]["artifact_id"]])["data"]["audience"]
                 except engine.IndexError_ as error:
                     if not tolerant:
                         raise
@@ -691,7 +857,10 @@ def _metadata(item, value, run, review, inline=None):
         if payload is not None and key in payload:
             metadata[key] = payload[key]
     if review is not None:
-        metadata["qualification"] = review
+        # The review store's state token changes with every review anywhere in the instance; it is bound
+        # by the index's rendition identity, not copied into each document (Kata e284: a document's row
+        # then depends only on that document, so an incremental publication equals a clean build).
+        metadata["qualification"] = {key: value for key, value in review.items() if key != "review_state"}
     if inline:
         metadata["inline_data"] = inline
     if docling:
@@ -1099,40 +1268,78 @@ def heading_sections(value, rows, lines):
 
 
 def store(connection, selected, engine, superseded_rows=()):
-    for item, raw, value, metadata, label, pin in selected:
-        path = item["path"]
-        connection.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (
-            path, item["sha256"], "machine-rendition-not-independent-evidence", "[]", "{}",
-        ))
-        connection.execute("INSERT INTO document_confidence VALUES (?,?,?)",
-                           (path, label["level"], json.dumps(label, ensure_ascii=False)))
-        connection.execute("INSERT INTO document_pins VALUES (?,?)", (path, pin))
-        connection.execute("INSERT INTO rendition_documents VALUES (?,?)",
-                           (path, json.dumps(metadata, ensure_ascii=False)))
-        ids = {}
-        rows = list(records(raw, value, engine))
-        lines = raw.decode("utf-8").split("\n") if _markdown(value) else None
-        lines = lines and [part + "\n" for part in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
-        spans = [dict(item, kind="rendition-heading", parent=None) for item in heading_sections(value, rows, lines)]
-        for record in rows + spans:
-            locator = path + "#" + record["anchor"]
-            cursor = connection.execute(
-                "INSERT INTO sections (path,locator,title,kind,line_start,line_end,parent_id,"
-                "lead_end,text,lead_text,table_header) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (path, locator, record["title"], record.get("kind", "extraction-record"), record["start"],
-                 record["end"], ids.get(record["parent"]), record["end"], record["text"], record["text"], "null"),
-            )
-            ids[record["anchor"]] = cursor.lastrowid
-            connection.execute("INSERT INTO aliases VALUES (?,?)", (locator, cursor.lastrowid))
-            connection.execute("INSERT INTO rendition_locations VALUES (?,?)",
-                               (locator, json.dumps(record["source_location"], ensure_ascii=False)))
-            connection.execute("INSERT INTO search_fts(rowid,title,text) VALUES (?,?,?)",
-                               (cursor.lastrowid, record["title"], record["search_text"]))
-        if not ids:
-            engine.fail("Selected rendition has no retrievable records: " + path)
-    for row in superseded_rows:
-        connection.execute(
-            "INSERT INTO superseded_receipts (receipt_id, superseded_by_receipt, replacement_path, published_at) "
-            "VALUES (?,?,?,?)",
-            (row["receipt_id"], row["superseded_by_receipt"], row["replacement_path"], row["published_at"]),
+    for entry in selected:
+        store_document(connection, entry, engine)
+    store_superseded(connection, superseded_rows)
+
+
+def store_document(connection, entry, engine):
+    """Insert one verified selection's document, confidence, pin, metadata, sections, aliases, locations and
+    full-text rows (a clean build inserts every selection this way; an incremental update, only the changed ones)."""
+    item, raw, value, metadata, label, pin, record = entry
+    path = item["path"]
+    connection.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (
+        path, item["sha256"], "machine-rendition-not-independent-evidence", "[]", "{}",
+    ))
+    connection.execute("INSERT INTO document_confidence VALUES (?,?,?)",
+                       (path, label["level"], json.dumps(label, ensure_ascii=False)))
+    connection.execute("INSERT INTO document_pins VALUES (?,?)", (path, pin))
+    connection.execute("INSERT INTO document_stamps VALUES (?,?)", (path, record))
+    connection.execute("INSERT INTO rendition_documents VALUES (?,?)",
+                       (path, json.dumps(metadata, ensure_ascii=False)))
+    ids = {}
+    rows = list(records(raw, value, engine))
+    lines = raw.decode("utf-8").split("\n") if _markdown(value) else None
+    lines = lines and [part + "\n" for part in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
+    spans = [dict(item, kind="rendition-heading", parent=None) for item in heading_sections(value, rows, lines)]
+    for record in rows + spans:
+        locator = path + "#" + record["anchor"]
+        cursor = connection.execute(
+            "INSERT INTO sections (path,locator,title,kind,line_start,line_end,parent_id,"
+            "lead_end,text,lead_text,table_header) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (path, locator, record["title"], record.get("kind", "extraction-record"), record["start"],
+             record["end"], ids.get(record["parent"]), record["end"], record["text"], record["text"], "null"),
         )
+        ids[record["anchor"]] = cursor.lastrowid
+        connection.execute("INSERT INTO aliases VALUES (?,?)", (locator, cursor.lastrowid))
+        connection.execute("INSERT INTO rendition_locations VALUES (?,?)",
+                           (locator, json.dumps(record["source_location"], ensure_ascii=False)))
+        connection.execute("INSERT INTO search_fts(rowid,title,text) VALUES (?,?,?)",
+                           (cursor.lastrowid, record["title"], record["search_text"]))
+    if not ids:
+        engine.fail("Selected rendition has no retrievable records: " + path)
+
+
+SUPERSEDED_INSERT = ("INSERT INTO superseded_receipts (receipt_id, superseded_by_receipt, replacement_path, "
+                     "published_at) VALUES (?,?,?,?)")
+
+
+def store_superseded(connection, superseded_rows):
+    for row in superseded_rows:
+        connection.execute(SUPERSEDED_INSERT, (
+            row["receipt_id"], row["superseded_by_receipt"], row["replacement_path"], row["published_at"]))
+
+
+def remove_documents(connection, paths):
+    """Delete every row of the documents at ``paths`` (children first), as an incremental update drops a
+    changed or deselected rendition; touches only those documents' rows."""
+    for path in paths:
+        connection.execute("DELETE FROM search_fts WHERE rowid IN (SELECT id FROM sections WHERE path=?)", (path,))
+        connection.execute("DELETE FROM rendition_locations WHERE locator IN "
+                           "(SELECT locator FROM sections WHERE path=?)", (path,))
+        connection.execute("DELETE FROM aliases WHERE section_id IN (SELECT id FROM sections WHERE path=?)", (path,))
+        connection.execute("DELETE FROM sections WHERE path=?", (path,))
+        for table in ("document_stamps", "document_pins", "rendition_documents", "document_confidence", "documents"):
+            connection.execute(f"DELETE FROM {table} WHERE path=?", (path,))
+
+
+def plan_superseded(connection, rows, dropped):
+    """``(keys to delete, rows to insert)`` that bring ``superseded_receipts`` to ``rows`` writing only the
+    differences; a held row naming a document in ``dropped`` is deleted first (its foreign key)."""
+    wanted = {row["receipt_id"]: (row["superseded_by_receipt"], row["replacement_path"], row["published_at"])
+              for row in rows}
+    held = {row[0]: tuple(row[1:]) for row in connection.execute(
+        "SELECT receipt_id,superseded_by_receipt,replacement_path,published_at FROM superseded_receipts")}
+    drop = [key for key, value in held.items() if wanted.get(key) != value or value[1] in dropped]
+    add = [(key, *wanted[key]) for key in wanted if key not in held or key in drop]
+    return drop, add
