@@ -167,10 +167,11 @@ class RegistryTests(unittest.TestCase):
                     else:
                         self.assertIn(result["state"], {"qualified", "unqualified"})
 
-    def test_pdf_pages_are_a_capability_of_the_pdf_extractors_only(self):
-        for name, item in self.by_name.items():
-            applicable = item["capabilities"]["pages"]["state"] != "not_applicable"
-            self.assertEqual(applicable, item["format"] == "pdf", name)
+    def test_the_matrix_declares_exactly_what_the_local_extractor_claims(self):
+        from tools.substrate.local_extractor import LocalExtractor
+        for format_name, claimed in LocalExtractor().capabilities().items():
+            declared = set().union(*(item.capabilities for item in coverage.REGISTRY if item.format == format_name))
+            self.assertEqual(declared, set(claimed), format_name)
 
     def test_fingerprints_are_the_extractors_own_identity_hashes(self):
         self.assertEqual(self.by_name["text-reader"]["fingerprint"], extract.fingerprint(ROOT, "text"))

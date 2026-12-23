@@ -347,6 +347,7 @@ def extract_image_ocr(scratch):
     payload, _ = pdf_image.convert(png, "sample.png", "image", pdf_image.runtime(scratch.root), scratch.work)
     check((payload["format"], payload["method"]["kind"]) == ("ocr", "docling-ocr"), "not read by Docling OCR")
     check("quick brown fox" in joined(payload) and payload["method"]["ocr_dpi"], "OCR text or DPI missing")
+    check([entry["page"] for entry in payload["pages"]] == [1], "page inventory missing")
 
 
 # Archive expansion.
