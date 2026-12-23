@@ -473,28 +473,49 @@ def reference(path, sha):
     return {"path": path, "sha256": sha, "line_start": None, "line_end": None}
 
 
-def registration_records(root, original, path, value):
+def format_of(value):
+    return value["payload"]["format"]
+
+
+def check_size(raw):
+    require(len(raw) <= MAX_EXPANDED, "Complete rendition exceeds output limit")
+
+
+_TEXT_ALL = "All supplied UTF-8 lines preserved in a machine rendition; review/indexing remain separate."
+# The registration wording of this module's renditions. ``convert`` defines the same names for its own;
+# ``parent`` maps a payload format to (coverage becomes "deferred", the reason set on the original).
+REGISTRATION = {
+    "reason": "Explicit machine-extraction registration; no review, index or intake-stage change.",
+    "child": "Machine text rendition; inherits source restrictions; not reviewed, indexed or independent evidence.",
+    "scope": "Machine text-only rendition; not visual equivalence, independent evidence, review or acceptance.",
+    "parent": {
+        "mhtml": (True, "Plain text converted from MIME HTML in a machine rendition; review/indexing remain separate."),
+        "gemini-txt": (True, _TEXT_ALL), "text": (True, _TEXT_ALL),
+        "odt": (False, "Text-only ODT rendition exists; visual/layout extraction remains outside scope. "
+                       "No review or indexing."),
+    },
+}
+
+
+def registration_records(root, original, path, value, module=None):
+    """The original updated, the rendition artifact and their ``rendition-of`` relation, worded by ``module``."""
+    wording = (module or sys.modules[__name__]).REGISTRATION
     relative = path.relative_to(root).as_posix()
     ref = reference(relative, digest(encoded(value)))
     parent = deepcopy(original)
     data = parent["data"]
     data.update(sha256=value["source"]["sha256"], hash_basis="observed",
                 bytes=value["source"]["bytes"], extraction="existing-rendition")
-    if value["payload"]["format"] == "mhtml":
+    deferred, data["reason"] = wording["parent"][value["payload"]["format"]]
+    if deferred:
         data["coverage"] = "deferred"
-        data["reason"] = "Plain text converted from MIME HTML in a machine rendition; review/indexing remain separate."
-    elif value["payload"]["format"] in {"gemini-txt", "text"}:
-        data["coverage"] = "deferred"
-        data["reason"] = "All supplied UTF-8 lines preserved in a machine rendition; review/indexing remain separate."
-    else:
-        data["reason"] = "Text-only ODT rendition exists; visual/layout extraction remains outside scope. No review or indexing."
     if ref not in data["provenance"]:
         data["provenance"].append(ref)
     identifier = "A-extract-" + value["run_id"]
     child = {"id": identifier, "kind": "artifact", "data": {
         "path": relative, "parent_id": original["id"], "receipt_id": value["source"]["receipt_id"],
         "role": "generated-rendition", "audience": data["audience"], "coverage": "deferred",
-        "reason": "Machine text rendition; inherits source restrictions; not reviewed, indexed or independent evidence.",
+        "reason": wording["child"],
         "presence": "present", "sha256": ref["sha256"], "hash_basis": "observed",
         "bytes": len(encoded(value)), "extraction": "not-required",
         "handling_refs": deepcopy(data["handling_refs"]),
@@ -502,7 +523,7 @@ def registration_records(root, original, path, value):
     }}
     relation = {"id": "R-extract-" + value["run_id"], "kind": "relationship", "data": {
         "from_id": identifier, "to_id": original["id"], "relation": "rendition-of",
-        "scope": "Machine text-only rendition; not visual equivalence, independent evidence, review or acceptance.",
+        "scope": wording["scope"],
         "basis": "reported", "provenance": [ref],
     }}
     return [parent, child, relation]
@@ -513,7 +534,7 @@ def registration_marker(value):
     return "A-extract-" + value["run_id"]
 
 
-def registration_recipe(root, original, path, value, state, actor, registered=lambda: False):
+def registration_recipe(root, original, path, value, state, actor, registered=lambda: False, module=None):
     """The registration to submit: freshly built, or the one an earlier attempt saved beside the rendition.
 
     ``registered()`` says whether the catalog already holds this registration (a batch committed it), which
@@ -521,8 +542,8 @@ def registration_recipe(root, original, path, value, state, actor, registered=la
     """
     recipe = {
         "actor": actor, "request_id": "extract-" + value["source"]["receipt_id"] + "-" + value["run_id"],
-        "reason": "Explicit machine-extraction registration; no review, index or intake-stage change.",
-        "records": registration_records(root, original, path, value),
+        "reason": (module or sys.modules[__name__]).REGISTRATION["reason"],
+        "records": registration_records(root, original, path, value, module),
     }
     catalog.validate_records(recipe["records"])
     saved_path = path.parent / "registration.json"
@@ -549,7 +570,7 @@ def registration_recipe(root, original, path, value, state, actor, registered=la
     return recipe
 
 
-def finish_registration(root, path, value, recipe, outcome):
+def finish_registration(root, path, value, recipe, outcome, module=None):
     """Record (or check) the completion file of a committed registration, then re-check the source."""
     try:
         completion = path.parent / "completion.json"
@@ -562,7 +583,7 @@ def finish_registration(root, path, value, recipe, outcome):
                     "Committed registration differs from saved completion")
             # An earlier run may have linked the file and died before syncing its directory.
             durable.fsync_directory_later(completion.parent, catalog.fsync_directory)
-        unchanged(root, value)
+        (module or sys.modules[__name__]).unchanged(root, value)
     except (ExtractionError, catalog.CatalogError, OSError, ValueError, KeyError) as error:
         raise ExtractionError("Catalog registration committed, but completion/final check failed; "
                               "preserve registration.json and retry the same request: " + str(error)) from error
@@ -572,7 +593,7 @@ REGISTER_ERRORS = (ExtractionError, catalog.CatalogError, OSError, sqlite3.Error
                    ET.ParseError)
 
 
-def register_batch(root, items, *, rebase=True):
+def register_batch(root, items, *, rebase=True, module=None):
     """``run(..., "register")`` for many receipts, committing their registrations as ONE catalog revision.
 
     ``items`` are ``{"receipt", "format_name", "actor", "expected_state", "prepared"}`` (``prepared`` is
@@ -581,8 +602,11 @@ def register_batch(root, items, *, rebase=True):
     made here for each item: the rendition on disk, the source and extractor re-read and re-hashed
     twice under the extraction lock, the saved registration (``registration.json``) and the completion
     check. Items whose registration is already in the catalog (a batch committed it before a crash)
-    are reported as committed at that revision without being written again.
+    are reported as committed at that revision without being written again. ``module`` is the rendition
+    flavor (default this module; ``convert`` for converted renditions): it supplies ``unchanged``,
+    ``format_of``, ``check_size`` and ``REGISTRATION``, so every flavor shares this path.
     """
+    module = module or sys.modules[__name__]
     root = catalog.safe_path(root)
     outcomes = [None] * len(items)
     with catalog.writer_lock(root / HOME):
@@ -593,24 +617,24 @@ def register_batch(root, items, *, rebase=True):
                 try:
                     receipt, format_name = item["receipt"], item["format_name"]
                     state, original, path, value = item["prepared"]
-                    require(value["source"]["receipt_id"] == receipt and value["payload"]["format"] == format_name
+                    require(value["source"]["receipt_id"] == receipt and module.format_of(value) == format_name
                             and path.is_relative_to(root), "Prepared bundle is for a different receipt, format or root")
                     raw = encoded(value)
-                    require(len(raw) <= MAX_EXPANDED, "Complete rendition exceeds output limit")
+                    module.check_size(raw)
                     require(item["actor"] is not None and item["expected_state"] is not None,
                             "Registration requires actor and explicit expected catalog state")
                     require(path.exists(), "Prepared rendition missing; run prepare for this source/extractor version")
                     require(catalog.private_file(path).read_bytes() == raw,
                             "Rendition differs from repeat extraction; preserve it and investigate")
-                    unchanged(root, value)
+                    module.unchanged(root, value)
                     result = {"command": "register", "receipt_id": receipt, "run_id": value["run_id"],
                               "rendition": path.relative_to(root).as_posix(), "created": False,
                               "source_sha256": value["source"]["sha256"], "rendition_sha256": digest(raw),
                               "catalog_state": state, "boundary": BOUNDARY, "warnings": value["payload"]["warnings"]}
                     marker = registration_marker(value)
                     recipe = registration_recipe(root, original, path, value, state, item["actor"],
-                                                 registered=lambda marker=marker: catalog.marker_present(root, marker))
-                    unchanged(root, value)
+                                                 lambda marker=marker: catalog.marker_present(root, marker), module)
+                    module.unchanged(root, value)
                 except REGISTER_ERRORS as error:
                     outcomes[index] = error
                     continue
@@ -639,7 +663,7 @@ def register_batch(root, items, *, rebase=True):
                                "request_id": recipe["request_id"], "committed_revision": member["committed_revision"],
                                "committed_state": member["committed_state"], "backup": None, "retention": None}
                     try:
-                        finish_registration(root, path, value, recipe, outcome)
+                        finish_registration(root, path, value, recipe, outcome, module)
                     except REGISTER_ERRORS as error:
                         outcomes[index] = error
                         continue
@@ -651,22 +675,23 @@ def register_batch(root, items, *, rebase=True):
 
 
 def run(root, command, receipt, format_name, actor=None, expected_state=None, rebase=False,
-        prepared=None):
-    """Run one lifecycle command.
+        prepared=None, module=None):
+    """Run one lifecycle command. ``module`` is the rendition flavor, as for ``register_batch``.
 
     ``prepared`` is a ``bundle`` result the caller has just read for this receipt and format (the
     intake adapters' changed-identity guard); it replaces the bundle ``run`` would read first.
     Everything ``run`` does under the writer lock still re-reads and re-hashes the source and
     recomputes the extractor identity (``unchanged``), so a reused bundle never stands in for them.
     """
+    module = module or sys.modules[__name__]
     root = catalog.safe_path(root)
     if prepared is None:
-        prepared = bundle(root, receipt, format_name)
+        prepared = module.bundle(root, receipt, format_name)
     state, original, path, value = prepared
-    require(value["source"]["receipt_id"] == receipt and value["payload"]["format"] == format_name
+    require(value["source"]["receipt_id"] == receipt and module.format_of(value) == format_name
             and path.is_relative_to(root), "Prepared bundle is for a different receipt, format or root")
     raw = encoded(value)
-    require(len(raw) <= MAX_EXPANDED, "Complete rendition exceeds output limit")
+    module.check_size(raw)
     home = root / HOME
     with catalog.writer_lock(home):
         if command == "prepare":
@@ -674,14 +699,14 @@ def run(root, command, receipt, format_name, actor=None, expected_state=None, re
             catalog.private_directory(path.parent)
             # A rerun finds directories a killed run made; their entries are synced with this batch's.
             durable.fsync_chain_later(path.parent, root, catalog.fsync_directory)
-            unchanged(root, value)
+            module.unchanged(root, value)
             created = publish(path, raw)
         else:
             require(path.exists(), "Prepared rendition missing; run prepare for this source/extractor version")
             require(catalog.private_file(path).read_bytes() == raw,
                     "Rendition differs from repeat extraction; preserve it and investigate")
             created = False
-        unchanged(root, value)
+        module.unchanged(root, value)
         result = {"command": command, "receipt_id": receipt, "run_id": value["run_id"],
                   "rendition": path.relative_to(root).as_posix(), "created": created,
                   "source_sha256": value["source"]["sha256"], "rendition_sha256": digest(raw),
@@ -691,11 +716,11 @@ def run(root, command, receipt, format_name, actor=None, expected_state=None, re
             require(actor is not None and expected_state is not None,
                     "Registration requires actor and explicit expected catalog state")
             recipe = registration_recipe(root, original, path, value, state, actor,
-                                         registered=lambda: catalog.marker_present(root, registration_marker(value)))
-            unchanged(root, value)
+                                         lambda: catalog.marker_present(root, registration_marker(value)), module)
+            module.unchanged(root, value)
             outcome = catalog.submit(root, expected_state=expected_state, rebase=rebase,
                                      marker=registration_marker(value), **recipe)
-            finish_registration(root, path, value, recipe, outcome)
+            finish_registration(root, path, value, recipe, outcome, module)
             result.update(catalog_state=outcome["state"], registered=True,
                           idempotent=outcome["idempotent"], request_id=recipe["request_id"])
         return result

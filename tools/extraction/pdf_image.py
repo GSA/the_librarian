@@ -39,6 +39,7 @@ from tools.extraction import extract
 VERSION = 1
 HOME = extract.HOME
 FORMATS = ("image",)
+PNG, JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
 HERE = Path(__file__).resolve().parent
 TOOLKIT = HERE.parents[1]
 LOCK = HERE / "requirements-docling.txt"
@@ -134,7 +135,7 @@ def provisioned(root):
 
 def image_size(raw):
     """(width, height) from a PNG IHDR or JPEG SOF header, or None when the header cannot be read."""
-    if raw.startswith(b"\x89PNG\r\n\x1a\n") and raw[12:16] == b"IHDR" and len(raw) >= 24:
+    if raw.startswith(PNG) and raw[12:16] == b"IHDR" and len(raw) >= 24:
         return struct.unpack(">II", raw[16:24])
     if not raw.startswith(b"\xff\xd8"):
         return None
@@ -158,6 +159,16 @@ def image_size(raw):
             return width, height
         index += size
     return None
+
+
+def type_refusal(raw, format_name, suffix):
+    """The refusal code of PDF or image bytes that are empty (``unsupported_type``) or lack the magic their
+    format and suffix claim (``type_mismatch``); None otherwise. Upload, cohort intake and the local
+    extractor's ``detect`` share this one rule set; ``pixel_refusal`` is the size rule that follows it."""
+    if not raw:
+        return "unsupported_type"
+    magic = b"%PDF-" if format_name == "pdf" else PNG if suffix == ".png" else JPEG
+    return None if raw.startswith(magic) else "type_mismatch"
 
 
 def pixel_refusal(raw, format_name):

@@ -13,7 +13,7 @@ import warnings
 import zipfile
 
 from tools.catalog import catalog_store as catalog
-from tools.extraction import convert, convert_worker as worker, office_runtime
+from tools.extraction import convert, convert_worker as worker, extract, office_runtime
 from tools.intake import adapters, cohort, cohort_ingest, upload
 from tools.intake.contracts import IntakeError
 
@@ -368,6 +368,31 @@ def fake_soffice(directory, produced):
         'cp "%s" "$out/source.$target"\n' % (directory / "produced.bin"))
     script.chmod(stat.S_IRWXU)
     return script
+
+
+class SharedRegistrationTests(unittest.TestCase):
+    """Converted renditions register through the one ``extract`` path; only the module hooks differ."""
+
+    def test_converted_renditions_use_the_shared_lifecycle(self):
+        for name in ("registration_records", "registration_recipe", "finish_registration", "_checked", "_result"):
+            self.assertFalse(hasattr(convert, name), name)
+        with unittest.mock.patch.object(extract, "register_batch", return_value=["done"]) as shared:
+            self.assertEqual(convert.register_batch("root", [], rebase=False), ["done"])
+        shared.assert_called_once_with("root", [], rebase=False, module=convert.MODULE)
+
+    def test_records_are_worded_by_rendition_module(self):
+        original = {"id": "A-1", "kind": "artifact", "data": {
+            "audience": "a", "handling_refs": [], "provenance": [], "coverage": "indexed"}}
+        value = {"run_id": "r1", "payload": {"format": "converted"},
+                 "source": {"receipt_id": "D1", "path": "o/x.docx", "sha256": "ab", "bytes": 5}}
+        root = Path("/r")
+        parent, child, relation = extract.registration_records(root, original, root / "e/extraction.json",
+                                                               value, convert)
+        self.assertEqual((parent["data"]["coverage"], parent["data"]["reason"]),
+                         ("deferred", convert.REGISTRATION["parent"]["converted"][1]))
+        self.assertEqual((child["data"]["reason"], relation["data"]["scope"]),
+                         (convert.REGISTRATION["child"], convert.REGISTRATION["scope"]))
+        self.assertTrue(child["data"]["reason"].startswith("Machine-converted Markdown rendition"))
 
 
 class CohortConversionTests(QualifyCase):

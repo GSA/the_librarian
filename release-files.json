@@ -75,6 +75,7 @@
   "tests/docbank_daemon.py",
   "tests/test_substrate_docbank_document_store.py",
 "tests/test_substrate_docbank_extractor.py",
+  "tests/test_substrate_docbank_media_types.py",
   "tests/docbank_backend_eval.py",
   "tests/test_docbank_backend_eval.py",
 "tests/docbank_extractor_eval.py",

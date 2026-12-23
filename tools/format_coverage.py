@@ -7,6 +7,8 @@ is not an accuracy measurement (OCR accuracy on real scans stays unmeasured).
 
 Capabilities: ``detect`` (content decides the format), ``retain`` (the upload path keeps the exact bytes),
 ``metadata`` (the rendition records its provenance), ``expand`` (archive members), ``text`` and ``pages``.
+A format the local extractor reads declares exactly the capabilities that extractor claims
+(``LocalExtractor.capabilities``); archives, which it does not read, declare their own.
 States:
 
 * ``qualified``: a named fixture passed here, now;
@@ -140,10 +142,16 @@ def _fingerprints():
 
 
 def _registry():
+    from tools.substrate.local_extractor import LocalExtractor
     make = _fingerprints()
     registry = []
 
+    claims = LocalExtractor().capabilities()
+
     def add(format_name, name, fingerprint, runtime, **capabilities):
+        # The local extractor's claims decide which capabilities a format declares; the fixtures only back them.
+        if format_name in claims:
+            capabilities = {c: f for c, f in capabilities.items() if c in claims[format_name]}
         registry.append(Extractor(format_name, name, fingerprint, runtime, capabilities))
 
     def fixture(name, run, slow=False):
@@ -179,7 +187,7 @@ def _registry():
     add("image", "image-ocr", make["image"], "docling",
         detect=fixture("detect-image-1", fx.detect_runtime_format("image")),
         retain=fixture("retain-image-1", fx.retain("image")),
-        metadata=ocr_image, text=ocr_image)
+        metadata=ocr_image, text=ocr_image, pages=ocr_image)
     for kind in ("zip", "tar"):
         add(kind, "archive-" + kind, make["archive"], None,
             detect=fixture("detect-%s-1" % kind, fx.detect_archive(kind)),

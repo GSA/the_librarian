@@ -33,7 +33,6 @@ CAPABILITIES = {
 }
 CAPABILITIES["image"] = CAPABILITIES["image"] | {"pages"}
 PDF_SUFFIX, IMAGE_SUFFIXES = ".pdf", frozenset({".png", ".jpg", ".jpeg"})
-PNG, JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
 SOURCE_LIMIT = convert.MAX_SOURCE
 
 
@@ -119,11 +118,9 @@ class LocalExtractor:
     @staticmethod
     def _paged(content, suffix):
         format = "pdf" if suffix == PDF_SUFFIX else "image"
-        if not content:
-            return Detection(None, "unsupported_type")
-        magic = b"%PDF-" if format == "pdf" else PNG if suffix == ".png" else JPEG
-        if not content.startswith(magic):
-            return Detection(None, "type_mismatch")
+        code = pdf_image.type_refusal(content, format, suffix)
+        if code:
+            return Detection(None, code)
         refusal = pdf_image.pixel_refusal(content, format)
         return Detection(format, refusal.replace("_", "-")) if refusal else Detection(format)
 

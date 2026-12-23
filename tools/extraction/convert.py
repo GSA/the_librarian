@@ -321,188 +321,37 @@ def unchanged(root, value):
                     "Extractor changed during operation")
 
 
-def registration_records(root, original, path, value):
-    relative = path.relative_to(root).as_posix()
-    raw = extract.encoded(value)
-    ref = extract.reference(relative, extract.digest(raw))
-    parent = deepcopy(original)
-    data = parent["data"]
-    data.update(sha256=value["source"]["sha256"], hash_basis="observed", bytes=value["source"]["bytes"],
-                extraction="existing-rendition", coverage="deferred",
-                reason="Markdown text converted from the original in a derived machine rendition; "
-                       "layout and embedded objects are not preserved; review/indexing remain separate.")
-    if ref not in data["provenance"]:
-        data["provenance"].append(ref)
-    identifier = "A-extract-" + value["run_id"]
-    child = {"id": identifier, "kind": "artifact", "data": {
-        "path": relative, "parent_id": original["id"], "receipt_id": value["source"]["receipt_id"],
-        "role": "generated-rendition", "audience": data["audience"], "coverage": "deferred",
-        "reason": "Machine-converted Markdown rendition; inherits source restrictions; not reviewed, "
-                  "indexed or independent evidence.",
-        "presence": "present", "sha256": ref["sha256"], "hash_basis": "observed",
-        "bytes": len(raw), "extraction": "not-required",
-        "handling_refs": deepcopy(data["handling_refs"]),
-        "provenance": [extract.reference(value["source"]["path"], value["source"]["sha256"]), ref],
-    }}
-    relation = {"id": "R-extract-" + value["run_id"], "kind": "relationship", "data": {
-        "from_id": identifier, "to_id": original["id"], "relation": "rendition-of",
-        "scope": "Machine-converted Markdown text; not visual equivalence, independent evidence, review "
-                 "or acceptance.",
-        "basis": "reported", "provenance": [ref],
-    }}
-    return [parent, child, relation]
+MODULE = sys.modules[__name__]
 
 
-def registration_recipe(root, original, path, value, state, actor, registered=lambda: False):
-    """``extract.registration_recipe`` for a converted rendition (same saved-request guarantees)."""
-    recipe = {
-        "actor": actor, "request_id": "extract-" + value["source"]["receipt_id"] + "-" + value["run_id"],
-        "reason": "Explicit machine-conversion registration; no review, index or intake-stage change.",
-        "records": registration_records(root, original, path, value),
-    }
-    catalog.validate_records(recipe["records"])
-    saved_path = path.parent / "registration.json"
-    if saved_path.exists():
-        saved = catalog.decode(catalog.private_file(saved_path).read_text())
-        extract.require(set(saved) == set(recipe) and all(
-            saved[key] == recipe[key] for key in ("actor", "request_id", "reason")),
-            "Saved registration differs in actor, request or reason")
-        catalog.validate_records(saved["records"])
-        if saved != recipe:
-            history = catalog.read_records(
-                root, kind="artifact", path=value["source"]["path"],
-                include_history=True, limit=1, expected_state=state["state_token"])
-            extract.require(registered() or any(version["request_id"] == recipe["request_id"]
-                                                for record in history["records"] if record["id"] == original["id"]
-                                                for version in record["versions"]),
-                            "Uncommitted registration metadata drift; preserve the saved request and reconcile")
-            recipe = saved
-    else:
-        extract.publish(saved_path, extract.encoded(recipe))
-    return recipe
+def format_of(value):
+    return value["payload"]["conversion"]["source_format"]
 
 
-def finish_registration(root, path, value, recipe, outcome):
-    try:
-        completion = path.parent / "completion.json"
-        if not completion.exists():
-            extract.publish(completion, extract.encoded(outcome))
-        else:
-            saved = catalog.decode(catalog.private_file(completion).read_text())
-            extract.require(saved["request_id"] == recipe["request_id"]
-                            and saved["committed_state"] == outcome["committed_state"],
-                            "Committed registration differs from saved completion")
-        unchanged(root, value)
-    except (extract.ExtractionError, catalog.CatalogError, OSError, ValueError, KeyError) as error:
-        raise extract.ExtractionError("Catalog registration committed, but completion/final check failed; "
-                                      "preserve registration.json and retry the same request: " + str(error)) from error
-
-
-def _checked(root, receipt, format_name, prepared):
-    state, original, path, value = prepared
-    extract.require(value["source"]["receipt_id"] == receipt
-                    and value["payload"]["conversion"]["source_format"] == format_name
-                    and path.is_relative_to(root), "Prepared bundle is for a different receipt, format or root")
-    raw = extract.encoded(value)
+def check_size(raw):
     require(len(raw) <= extract.MAX_EXPANDED, "conversion-limit", "Complete rendition exceeds output limit")
-    return state, original, path, value, raw
 
 
-def _result(command, receipt, path, value, raw, root, state, created):
-    return {"command": command, "receipt_id": receipt, "run_id": value["run_id"],
-            "rendition": path.relative_to(root).as_posix(), "created": created,
-            "source_sha256": value["source"]["sha256"], "rendition_sha256": extract.digest(raw),
-            "catalog_state": state, "boundary": extract.BOUNDARY, "warnings": value["payload"]["warnings"]}
+# The registration wording of converted renditions (see ``extract.REGISTRATION``).
+REGISTRATION = {
+    "reason": "Explicit machine-conversion registration; no review, index or intake-stage change.",
+    "child": "Machine-converted Markdown rendition; inherits source restrictions; not reviewed, "
+             "indexed or independent evidence.",
+    "scope": "Machine-converted Markdown text; not visual equivalence, independent evidence, review "
+             "or acceptance.",
+    "parent": {"converted": (True, "Markdown text converted from the original in a derived machine rendition; "
+                                   "layout and embedded objects are not preserved; review/indexing remain separate.")},
+}
 
 
 def register_batch(root, items, *, rebase=True):
     """``extract.register_batch`` for converted renditions: one catalog revision per (actor, reason)."""
-    root = catalog.safe_path(root)
-    outcomes = [None] * len(items)
-    with catalog.writer_lock(root / extract.HOME):
-        ready = []
-        for index, item in enumerate(items):
-            try:
-                state, original, path, value, raw = _checked(root, item["receipt"], item["format_name"],
-                                                             item["prepared"])
-                extract.require(item["actor"] is not None and item["expected_state"] is not None,
-                                "Registration requires actor and explicit expected catalog state")
-                extract.require(path.exists(), "Prepared rendition missing; run prepare for this source/extractor version")
-                extract.require(catalog.private_file(path).read_bytes() == raw,
-                                "Rendition differs from repeat extraction; preserve it and investigate")
-                unchanged(root, value)
-                result = _result("register", item["receipt"], path, value, raw, root, state, False)
-                marker = extract.registration_marker(value)
-                recipe = registration_recipe(root, original, path, value, state, item["actor"],
-                                             registered=lambda marker=marker: catalog.marker_present(root, marker))
-                unchanged(root, value)
-            except extract.REGISTER_ERRORS as error:
-                outcomes[index] = error
-                continue
-            ready.append((index, item, path, value, recipe, result))
-        groups = {}
-        for entry in ready:
-            groups.setdefault((entry[4]["actor"], entry[4]["reason"]), []).append(entry)
-        for (actor, reason), entries in groups.items():
-            members = [{"marker": extract.registration_marker(value), "records": recipe["records"],
-                        "expected_state": item["expected_state"]} for _, item, _, value, recipe, _ in entries]
-            try:
-                submitted = catalog.submit_batch(root, members, actor=actor, reason=reason, rebase=rebase)
-            except extract.REGISTER_ERRORS as error:
-                for entry in entries:
-                    outcomes[entry[0]] = error
-                continue
-            for (index, item, path, value, recipe, result), member in zip(entries, submitted["members"]):
-                if member["status"] == "refused":
-                    outcomes[index] = member["error"]
-                    continue
-                outcome = {"command": "submit", "idempotent": member["status"] == "present",
-                           **member["committed_state"], "state": member["committed_state"],
-                           "request_id": recipe["request_id"], "committed_revision": member["committed_revision"],
-                           "committed_state": member["committed_state"], "backup": None, "retention": None}
-                try:
-                    finish_registration(root, path, value, recipe, outcome)
-                except extract.REGISTER_ERRORS as error:
-                    outcomes[index] = error
-                    continue
-                result.update(catalog_state=outcome["state"], registered=True, idempotent=outcome["idempotent"],
-                              request_id=recipe["request_id"], committed_revision=member["committed_revision"])
-                outcomes[index] = result
-    return outcomes
+    return extract.register_batch(root, items, rebase=rebase, module=MODULE)
 
 
 def run(root, command, receipt, format_name, actor=None, expected_state=None, rebase=False, prepared=None):
     """``extract.run`` for a converted rendition: prepare, verify or register one receipt."""
-    root = catalog.safe_path(root)
-    if prepared is None:
-        prepared = bundle(root, receipt, format_name)
-    state, original, path, value, raw = _checked(root, receipt, format_name, prepared)
-    with catalog.writer_lock(root / extract.HOME):
-        if command == "prepare":
-            catalog.private_directory(path.parent.parent)
-            catalog.private_directory(path.parent)
-            unchanged(root, value)
-            created = extract.publish(path, raw)
-        else:
-            extract.require(path.exists(), "Prepared rendition missing; run prepare for this source/extractor version")
-            extract.require(catalog.private_file(path).read_bytes() == raw,
-                            "Rendition differs from repeat extraction; preserve it and investigate")
-            created = False
-        unchanged(root, value)
-        result = _result(command, receipt, path, value, raw, root, state, created)
-        if command == "register":
-            extract.require(actor is not None and expected_state is not None,
-                            "Registration requires actor and explicit expected catalog state")
-            recipe = registration_recipe(
-                root, original, path, value, state, actor,
-                registered=lambda: catalog.marker_present(root, extract.registration_marker(value)))
-            unchanged(root, value)
-            outcome = catalog.submit(root, expected_state=expected_state, rebase=rebase,
-                                     marker=extract.registration_marker(value), **recipe)
-            finish_registration(root, path, value, recipe, outcome)
-            result.update(catalog_state=outcome["state"], registered=True,
-                          idempotent=outcome["idempotent"], request_id=recipe["request_id"])
-        return result
+    return extract.run(root, command, receipt, format_name, actor, expected_state, rebase, prepared, module=MODULE)
 
 
 def main(argv=None):

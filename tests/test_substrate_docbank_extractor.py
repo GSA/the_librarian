@@ -197,6 +197,16 @@ class MediaTypes(DaemonCase):
         self.assertEqual(self.media_type(message(html_part(HTML), image_part()), "export.doc"), "multipart/related")
         self.assertEqual(self.media_type(b"\x01\x02 synthetic", "blob.bin"), "application/octet-stream")
 
+    def test_structured_text_is_stored_under_its_real_type_and_a_plan_accepts_it(self):
+        for name, content, expected in (("data.json", b'{"synthetic": 1}\n', "application/json"),
+                                        ("table.csv", b"a,b\n1,2\n", "text/csv"), ("config.yaml", b"k: v\n", "application/yaml")):
+            version = self.retain(content, name)
+            self.assertEqual(self.client.call("GET", f"/api/v1/versions/{version.version_id}").json()["mime_type"], expected)
+            selector = {"node_id": int(version.document_id), "content_version_id": version.version_id,
+                        "profile": docbank_daemon.RENDITION_PROFILE}
+            plan = self.client.call("POST", "/api/v1/processing/plans", headers=JSON, body=json.dumps({"selector": selector}).encode())
+            self.assertFalse(plan.json().get("rendition_ineligible_reason"), name)
+
 
 class Canned:
     """A daemon that answers each request from a table; ``calls`` records ``(method, path)``."""
