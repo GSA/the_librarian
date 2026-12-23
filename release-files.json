@@ -46,6 +46,7 @@
   "docs/design/silver-queries.md",
   "docs/design/small-update-publication.md",
   "docs/design/substrate-identity-map.md",
+  "docs/design/test-suite-audit.md",
   "release-files.json",
   "tests/test_workspace.py",
   "tests/test_packaging.py",

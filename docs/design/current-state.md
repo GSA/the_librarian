@@ -40,6 +40,7 @@ Each capability added after this file was split out has its own file in
 - [Snapshot reader](published-snapshot-reader.md): one open, assess, recheck and stamp session for published reads, and the shared version boundary (Kata 52v7).
 - [Snapshot reads](published-snapshot-reads.md)
 - [Substrate identity map](substrate-identity-map.md)
+- [Test suite value and cost](test-suite-audit.md): what a retained test must prove, the runner's module timing report, and fsync-bound local runs (Kata tvc1).
 
 ## Topic files
 
