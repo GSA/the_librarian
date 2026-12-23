@@ -35,11 +35,31 @@ class ModeStatus(unittest.TestCase):
         self.assertEqual(self.status(self.request("hybrid"), requested="lexical"), "fallback")
 
 
+class Repeats(unittest.TestCase):
+    def test_a_repeat_pass_that_fell_back_keeps_the_tier_from_verifying(self):
+        class Flaky:
+            calls = 0
+            lanes = frozenset({"hybrid"})
+
+            def search(self, query, *, limit, filters=None):
+                Flaky.calls += 1
+                actual = "hybrid" if Flaky.calls <= 2 else "lexical"
+                request = {"actual_mode": actual, "degradations": [], "coverage": {
+                    "state": "complete", "scoped_documents": 1, "complete_documents": 1}}
+                return type("R", (), {"hits": (), "filtered": None, "details": {"requests": [request]}})()
+
+        ctx = type("C", (), {"docbank": Flaky(), "state": type("S", (), {"stale": {}})(),
+                             "selected": lambda self: []})()
+        case = {"id": "k", "origin": "authored", "query": "q", "k": 10, "expect_paths": ["a.md"]}
+        tier = retrieval_compare.run_tier(ctx, "docbank-hybrid", [case], {"passes": 2})
+        self.assertEqual((tier["verified"], tier["requests"]), (False, {"fallback": 1, "verified": 2}))
+
+
 class Judging(unittest.TestCase):
     def tier(self, **changes):
         return {"known_item_cases": 10, "verified": True, "mrr": 0.9, "hit_at_10": 1.0, "recall_at_10": 1.0,
                 "absence_accuracy": 1.0, "leakage": 0, "below_floor": 0, "must_not_violations": 0, "errors": 0,
-                "probe_failures": 0, "p95_ms": 5.0, **changes}
+                "probe_failures": 0, "p95_ms": 5.0, "confidence_cases": 0, "confidence_match_rate": None, **changes}
 
     def test_equal_numbers_without_a_verified_mode_are_not_a_pass(self):
         baseline = self.tier()
@@ -47,6 +67,12 @@ class Judging(unittest.TestCase):
         failures, status = retrieval_compare.judge("docbank-hybrid", self.tier(verified=False), baseline,
                                                    retrieval_compare.parity.TOLERANCE)
         self.assertEqual((status, failures), ("fail", ["mode-not-verified"]))
+
+    def test_a_required_confidence_label_that_was_wrong_fails_even_when_ranking_is_equal(self):
+        failures, status = retrieval_compare.judge(
+            "docbank-lexical", self.tier(confidence_cases=4, confidence_match_rate=0.75), self.tier(),
+            retrieval_compare.parity.TOLERANCE)
+        self.assertEqual((status, failures), ("fail", ["confidence-mismatch"]))
 
     def test_no_known_item_cases_is_unproven_not_a_pass(self):
         baseline = self.tier(known_item_cases=0)
@@ -70,6 +96,33 @@ class Passages(unittest.TestCase):
                 retrieval_passages.validate({"schema": retrieval_passages.SCHEMA, "cases": [self.case(**bad)]})
         self.assertEqual(len(retrieval_passages.validate(
             {"schema": retrieval_passages.SCHEMA, "cases": [self.case(locator="a.md#x", expect="stale")]})), 1)
+
+
+class Sections(unittest.TestCase):
+    """``read_section`` over a scripted retriever: a claim in a child never makes its parent, or the document root,
+    the cited passage."""
+
+    class Doc:
+        TEXT = {"a.md": "Preamble line.\n## Limits\nThe ceiling is nine units.\n### Fine print\nOnly on Fridays.\n",
+                "a.md#limits": "## Limits\nThe ceiling is nine units.\n### Fine print\nOnly on Fridays.\n",
+                "a.md#limits/fine": "### Fine print\nOnly on Fridays.\n"}
+
+        def get(self, locator, **_):
+            return {"pieces": [{"text": self.TEXT[locator], "reasons": ["selected-section"]}]}
+
+        def outline(self, locator):
+            return {"sections": [{"locator": name} for name in self.TEXT if name.startswith("a.md#")]}
+
+    def holds(self, locator, claim):
+        text, status = retrieval_passages.read_section(self.Doc(), locator)
+        return status == "ok" and retrieval_passages.support.holds(text, claim)
+
+    def test_a_claim_held_only_by_a_descendant_is_not_the_parents_or_the_roots(self):
+        self.assertTrue(self.holds("a.md", "Preamble line"))
+        self.assertFalse(self.holds("a.md", "The ceiling is nine units"))
+        self.assertTrue(self.holds("a.md#limits", "The ceiling is nine units"))
+        self.assertFalse(self.holds("a.md#limits", "Only on Fridays"))
+        self.assertTrue(self.holds("a.md#limits/fine", "Only on Fridays"))
 
 
 class Command(unittest.TestCase):

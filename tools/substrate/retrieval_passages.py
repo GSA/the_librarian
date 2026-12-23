@@ -84,15 +84,15 @@ def read_section(retriever, locator, source_hash=None):
     nothing was read: ``stale`` or ``superseded`` (a typed packet), ``refused`` or ``error``. Inherited context
     pieces are never read as the section."""
     text, status = _read(retriever, locator, source_hash)
-    path, _, anchor = locator.partition("#")
-    if status != "ok" or not anchor:
+    if status != "ok":
         return text, status
-    try:
+    path, _, anchor = locator.partition("#")
+    try:  # a document root's own text is its preamble: every heading below it is a descendant
         children = [section["locator"] for section in retriever.outline(locator)["sections"]
-                    if section["locator"].startswith(locator + "/")]
+                    if section["locator"].startswith(locator + "/" if anchor else path + "#")]
     except (SubstrateFailure, KeyError):
         return "", "error"
-    for child in children:
+    for child in sorted(children, key=len):  # outermost first: a child's text already holds its own descendants
         inner, status = _read(retriever, child, source_hash)
         if status != "ok":
             return "", status

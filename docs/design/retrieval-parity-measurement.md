@@ -34,9 +34,10 @@ coverage in `SearchResult.details["requests"]`; a search whose requests ran in d
 | `failed` | the request raised (a refused hybrid on a daemon without embeddings is this) |
 | `no-request` | the fence was empty, so docbank saw nothing; counts for lexical, never for hybrid |
 
-A tier is `verified` only when every scored request and every probe was, and its status is `fail` otherwise even when
+A tier is `verified` only when every request of every `--passes` pass and every probe was, and its status is `fail` otherwise even when
 its ranking numbers are within tolerance (`metrics_within_tolerance` reports what the numbers alone say). Counts per
-status, failure codes and degradations are in each tier.
+status, backend `failure_codes` and degradations are in each tier; `failures` lists why the tier did not pass
+(a ranking metric, `confidence-mismatch` when a case's required confidence label was wrong, `mode-not-verified`).
 
 ## What is scored
 
@@ -66,7 +67,7 @@ status, failure codes and degradations are in each tier.
 
 - **Search** reads the pinned section of each of the first 10 hits in the named documents (its own text, minus its
   descendant headings) and counts the case `correct` only when that section holds the claim, at the rank of the
-  first such hit. Equivalent passages in different documents or under different anchors count when each holds the
+  first such hit (a document root's own text is its preamble: a claim only a heading holds is that heading's). Equivalent passages in different documents or under different anchors count when each holds the
   claim. `wrong-section` is the right document without the claim in any returned section;
   `document_hit_at_k` is what a document-level score would have said of the same cases.
 - **Citation** (`locator`, or `locators` with a `local` and a `docbank` anchor where the two index differently)

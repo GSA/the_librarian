@@ -87,19 +87,19 @@ def run_tier(ctx, name, cases, options):
                 continue  # absence is answered by the lexical lane only
             seen = observed.observe(retriever, backend, case, mode, min_similarity=options.get("min_similarity"))
             times["first" if number == 0 else "repeat"].setdefault(kind, []).append(seen["ms"])
-            if number:
-                continue
-            statuses[seen["status"]] += 1
+            statuses[seen["status"]] += 1  # every pass counts: a repeat that fell back is not verified
             degradations.update(seen["details"].get("degradations") or ())
             failures.update([seen["failed"]] if seen["failed"] else [])
             refusals.update([seen["refusal"]] if seen["refusal"] else [])
             if seen["found"] is not None:
                 leakage += sum(hit.record["path"] not in allowed for hit in seen["found"].hits)
-            scored.append((case, _outcome(seen, case)))
+            if not number:  # ranking is scored once, on the first pass
+                scored.append((case, _outcome(seen, case)))
     probes = [observed.observe(retriever, backend, case, mode, floor="exclude", absence=False,
                                min_similarity=options.get("min_similarity"))
               for case in cases[:support.BELOW_FLOOR_CASES] if lexical or observed.kind(case) != "absence"]
     statuses.update(seen["status"] for seen in probes)
+    failures.update(seen["failed"] for seen in probes if seen["failed"])
     below_floor = sum(hit.record["confidence"]["level"] == "low" for seen in probes if seen["found"]
                       for hit in seen["found"].hits)
     totals = runner.aggregate([outcome for _, outcome in scored], [case for case, _ in scored])
@@ -110,7 +110,7 @@ def run_tier(ctx, name, cases, options):
     result = {
         "backend": backend, "requested_mode": mode, "requests": dict(sorted(statuses.items())),
         "verified": bool(statuses) and set(statuses) <= ({"verified", "no-request"} if lexical else {"verified"}),
-        "failures": dict(sorted(failures.items())), "degradations": dict(sorted(degradations.items())),
+        "failure_codes": dict(sorted(failures.items())), "degradations": dict(sorted(degradations.items())),
         "scored_cases": totals["cases"], "known_item_cases": totals["known_item_cases"],
         "absence_cases": totals["absence_cases"], "errors": totals["errors"],
         "hit_at_10": totals["hit_at_k"], "recall_at_10": totals["recall_at_k"], "mrr": totals["mrr"],
@@ -137,6 +137,8 @@ def judge(name, tier, baseline, tolerance):
         return ["no-known-item-cases"], "unproven"
     names = RANKING + (() if name == "docbank-hybrid" else ("absence_accuracy",))
     failures = support.compare(baseline, tier, tolerance, names)
+    if tier["confidence_cases"] and tier["confidence_match_rate"] != 1.0:  # a required confidence label was wrong
+        failures.append("confidence-mismatch")
     tier["metrics_within_tolerance"] = not failures  # what the numbers alone would say, whatever the mode was
     if not tier["verified"]:
         failures.append("mode-not-verified")
