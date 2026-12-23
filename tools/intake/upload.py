@@ -283,7 +283,7 @@ def read_file(path, limit):
 def check_type(raw, format_name, name):
     suffix = Path(name).suffix.lower()
     require(len(raw) > 0, "unsupported_type")
-    if format_name in pdf_image.FORMATS:
+    if format_name in ("pdf", "image"):
         code = pdf_image.type_refusal(raw, format_name, suffix)
         require(code is None, code)
     elif format_name == "odt":
