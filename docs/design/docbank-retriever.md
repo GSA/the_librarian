@@ -36,7 +36,8 @@ left out). One request carries the whole list. An empty set returns no hits and 
 versions is `fence-capacity` (never truncated, sharded or widened). Every result is checked to lie in the fence
 and the vault (`fence-leak`). `SearchHit.score` is docbank's raw `lexical_score` (BM25, higher ranks better; the
 `score_direction` hook says so) or its `semantic_score`; `SearchResult.details` keeps `requested_mode`,
-`actual_mode`, `similarity_floor` (`min_similarity`, hybrid only), docbank's coverage and degradations, the snapshot
+`actual_mode` (`mixed` when the requests of one search differ), `requests` (each fenced request's tier, modes,
+degradations and coverage; [measured by](retrieval-parity-measurement.md)), `similarity_floor` (`min_similarity`, hybrid only), docbank's coverage and degradations, the snapshot
 generation and the pending list. Hybrid mode replaces the_librarian#tk68; a daemon without embeddings refuses it.
 
 ## Absence

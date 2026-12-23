@@ -2,16 +2,14 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from tests.support import clone_release
+from tests.support import clone_release, seeded_instance
 from tests import test_mcp
 from the_librarian_mcp.server import UNTRUSTED_NOTICE, mark_untrusted_events
 
@@ -19,40 +17,44 @@ from the_librarian_mcp.server import UNTRUSTED_NOTICE, mark_untrusted_events
 class SelectionBoundary(unittest.IsolatedAsyncioTestCase):
     """One cohort: ``kept`` is selected; ``rejected`` was never selected; ``revoked`` was deselected."""
 
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
+        """The cohort is qualified and indexed once; each test gets its own writable copy (tests/support.py)."""
+        cls.fresh = staticmethod(seeded_instance(cls, cls.seed))
+
+    @classmethod
+    def seed(cls, base):
         from tools.intake import cohort, deselect, store
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        base = Path(self.directory.name).resolve()
-        self.root, inbox = base / "kit", base / "inbox"
-        clone_release(self.root)
-        subprocess.run([sys.executable, str(self.root / "tools/initialize.py"), "--root", str(self.root)],
+        root, inbox = base / "kit", base / "inbox"
+        clone_release(root)
+        subprocess.run([sys.executable, str(root / "tools/initialize.py"), "--root", str(root)],
                        capture_output=True, text=True, check=True)
-        store.initialize(self.root)
-        (self.root / "documents").mkdir(exist_ok=True)
-        (self.root / "documents/context.md").write_text("# Context\n\nMaintained cohort context.\n")
+        store.initialize(root)
+        (root / "documents").mkdir(exist_ok=True)
+        (root / "documents/context.md").write_text("# Context\n\nMaintained cohort context.\n")
         inbox.mkdir()
         for name in ("kept", "rejected", "revoked"):
             (inbox / f"{name}.md").write_text(f"# {name}\n\nsecret-{name}-body.\n")
         test_mcp.MCPSupersession._seal(inbox)
-        self.addCleanup(test_mcp.MCPSupersession._writable, inbox)
+        cls.addClassCleanup(test_mcp.MCPSupersession._writable, inbox)
         report = cohort.qualify(
-            self.root, inbox, system="collector", actor="cohort-runner",
+            root, inbox, system="collector", actor="cohort-runner",
             policy_path="config/standing-policy.local.json", manifest="config/selection.local.json",
             model="gpt-5.6-terra", transport=test_mcp.MCPSupersession._transport(reject_token="secret-rejected-body"),
             context=["documents/context.md"])
-        self.receipt = {e["relative"].removesuffix(".md"): e["receipt_id"] for e in report["entries"]}
-        self.assertEqual(
-            {e["relative"]: e["qualification"] for e in report["entries"]},
-            {"kept.md": "qualified", "rejected.md": "rejected", "revoked.md": "qualified"})
-        deselect.deselect(self.root, manifest="config/selection.local.json",
-                          receipts=[self.receipt["revoked"]], actor="operator", reason="Revoke.", apply=True)
-        self.index("build")
+        cls.receipt = {e["relative"].removesuffix(".md"): e["receipt_id"] for e in report["entries"]}
+        assert {e["relative"]: e["qualification"] for e in report["entries"]} == {
+            "kept.md": "qualified", "rejected.md": "rejected", "revoked.md": "qualified"}
+        deselect.deselect(root, manifest="config/selection.local.json",
+                          receipts=[cls.receipt["revoked"]], actor="operator", reason="Revoke.", apply=True)
+        subprocess.run([sys.executable, "-B", "-m", "tools.context_index.cli", "--root", str(root),
+                        "--manifest", "config/selection.local.json", "build"],
+                       cwd=root, capture_output=True, text=True, check=True)
 
-    def index(self, command):
-        subprocess.run([sys.executable, "-B", "-m", "tools.context_index.cli", "--root", str(self.root),
-                        "--manifest", "config/selection.local.json", command],
-                       cwd=self.root, capture_output=True, text=True, check=True)
+    def setUp(self):
+        base = self.fresh(self)
+        self.addCleanup(test_mcp.MCPSupersession._writable, base / "inbox")
+        self.root = base / "kit"
 
     def session(self, *extra):
         parameters = StdioServerParameters(

@@ -77,6 +77,8 @@ python3 -m venv .venv
 
 Always run tests with `.venv/bin/python`, not bare `python3` (`No module named
 'mcp'` means the interpreter lacks `tools/context-mcp/pyproject.toml`).
+For a fast edit-test loop, run one test or one focused group as described in
+[docs/design/focused-test-loop.md](docs/design/focused-test-loop.md); the full suite stays the delivery gate.
 Development checkouts do not need `tools.initialize` because tests create
 temporary workspaces. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md) for contributor and agent rules.
