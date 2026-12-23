@@ -32,6 +32,7 @@ Each capability added after this file was split out has its own file in
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages, and the pre-upgrade ledger check (Kata y686).
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
+- [Retrieval parity measurement](retrieval-parity-measurement.md): the mode a tier actually ran, absence refusals and cited passages, offline and numbers-only (Kata batn).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
 - [Silver bounded queries](silver-queries.md): `context`, `work-items` and `graph` over the projection, CLI and MCP (Kata dj9f).
