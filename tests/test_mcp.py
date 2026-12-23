@@ -1,9 +1,9 @@
 """Exercise actual stdio MCP against an empty independent copy."""
 
-import ast
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,31 +31,18 @@ class Routing(unittest.TestCase):
 
 
 class MCPConfig(unittest.TestCase):
-    def test_toolkit_files_include_every_module_they_import_at_top_level(self):
-        """A trusted clone is checked only for TOOLKIT_FILES, so each tools.* module they import must be listed."""
-        def modules(node):
-            if isinstance(node, ast.Import):
-                return [alias.name for alias in node.names]
-            if node.level or not node.module:
-                return []
-            return [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
-
-        missing = set()
-        for name in sorted(TOOLKIT_FILES):
-            if not name.endswith(".py"):
-                continue
-            tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
-            for node in tree.body:
-                if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                    continue
-                for module in modules(node):
-                    if not module.startswith("tools."):
-                        continue
-                    path = module.replace(".", "/")
-                    for candidate in (path + ".py", path + "/__init__.py"):
-                        if (ROOT / candidate).is_file() and candidate not in TOOLKIT_FILES:
-                            missing.add((name, candidate))
-        self.assertEqual(sorted(missing), [])
+    def test_a_clone_holding_only_the_toolkit_files_imports_every_toolkit_module(self):
+        """A trusted clone is checked only for TOOLKIT_FILES, so a module they need but do not list would fail on start."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "kit"
+            for name in sorted(TOOLKIT_FILES):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / name, root / name)
+            modules = [name[:-3].replace("/", ".").removesuffix(".__init__")
+                       for name in sorted(TOOLKIT_FILES) if name.endswith(".py")]
+            code = "import importlib, sys\nfor name in sys.argv[1:]:\n    importlib.import_module(name)\n"
+            done = subprocess.run([sys.executable, "-c", code, *modules], cwd=root, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr[-1500:])
 
     def test_incomplete_clone_missing_new_dependencies_is_rejected(self):
         for missing in ("tools/signed_json.py", "tools/context_index/cli.py", "tools/catalog/contracts.py",
