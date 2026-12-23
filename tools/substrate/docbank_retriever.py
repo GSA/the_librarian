@@ -136,8 +136,9 @@ class DocbankRetriever(Reads):
             chosen.append(item["version_id"])
         return sorted(chosen)
 
-    def _query(self, query, ids, *, mode, limit, min_similarity=None):
-        """One fenced section search; the whole fence goes in one request or the request is refused."""
+    def _query(self, query, ids, *, mode, limit, min_similarity=None, tier=None, log=None):
+        """One fenced section search; the whole fence goes in one request or the request is refused. ``log`` collects
+        what each request actually did (its ``tier``, the requested and actual mode, degradations and coverage)."""
         if len(ids) > MAX_FENCE:
             raise RetrieverFailure(FENCE_CAPACITY, f"{len(ids)} versions exceed the {MAX_FENCE}-version search fence; "
                                    "nothing was truncated or split")
@@ -146,6 +147,9 @@ class DocbankRetriever(Reads):
         if min_similarity is not None:
             body["min_similarity"] = min_similarity
         report = self._call("POST", "/api/v1/search", body=body).json()
+        if log is not None:
+            log.append({"tier": tier, "requested_mode": mode, "actual_mode": report.get("actual_mode"),
+                        "degradations": sorted(report.get("degradations") or []), "coverage": report.get("coverage")})
         allowed = set(ids)
         for item in report.get("results", []):
             if item.get("content_version_id") not in allowed or item.get("vault_uid") != self.record["vault_uid"]:
@@ -164,16 +168,20 @@ class DocbankRetriever(Reads):
         minimum = (filters or {}).get("min_similarity")
         self._terms(query)
         tiers = {"include": ("all",), "exclude": ("normal",), "last": ("normal", "low")}[floor]
-        reports, hits, actual = [], [], None
+        reports, hits, actual, requests = [], [], None, []
         for tier in tiers:
             ids = self.fence(path, versions, tier)
             if not ids or len(hits) >= limit:
                 continue  # an empty eligible set never reaches docbank, least of all unfenced
-            report = self._query(query, ids, mode=mode, limit=limit - len(hits), min_similarity=minimum)
+            report = self._query(query, ids, mode=mode, limit=limit - len(hits), min_similarity=minimum, tier=tier,
+                                 log=requests)
             reports.append(report)
             actual = report["actual_mode"]
             hits.extend(self._hit(item, floor, actual) for item in report["results"])
-        excluded = self._excluded(query, path, versions, mode, minimum) if floor == "exclude" else None
+        excluded = self._excluded(query, path, versions, mode, minimum, requests) if floor == "exclude" else None
+        actuals = {request["actual_mode"] for request in requests}  # one request that fell back makes the answer mixed
+        actual = "mixed" if len(actuals) > 1 else actual
+        lane = actual or (HYBRID if mode == HYBRID else LEXICAL)
         labels = [hit.record["_label"] for hit in hits]
         for hit in hits:
             hit.record.pop("_label")
@@ -183,10 +191,10 @@ class DocbankRetriever(Reads):
                         "caveat": "Matching sections exist but are all low confidence and were excluded; "
                                   "search with low_confidence include or last to read them with their reasons."}
         return SearchResult(
-            hits=tuple(hits), lane=actual or (HYBRID if mode == HYBRID else LEXICAL), mode=floor,
+            hits=tuple(hits), lane=lane, mode=floor,
             confidence=confidence.summary(labels), excluded=excluded, filtered=filtered,
             as_of=self._as_of(), details={
-                "requested_mode": mode, "actual_mode": actual or mode, "similarity_floor": minimum,
+                "requested_mode": mode, "actual_mode": actual or mode, "requests": requests, "similarity_floor": minimum,
                 "snapshot": self.record["generation"], "vault_uid": self.record["vault_uid"],
                 "degradations": sorted({d for r in reports for d in r.get("degradations", [])}),
                 "coverage": [r.get("coverage") for r in reports], **self.pending()})
@@ -199,12 +207,13 @@ class DocbankRetriever(Reads):
         validity = document_validity.read(self.connection, self.root, self.as_of)
         return validity.as_of.isoformat() if validity.shown() else None
 
-    def _excluded(self, query, path, versions, mode, minimum):
+    def _excluded(self, query, path, versions, mode, minimum, log=None):
         """Matching sections the ``exclude`` floor left out, counted by one more fenced request over the low tier."""
         ids = self.fence(path, versions, "low")
         if not ids:
             return 0
-        return len(self._query(query, ids, mode=mode, limit=100, min_similarity=minimum)["results"])
+        return len(self._query(query, ids, mode=mode, limit=100, min_similarity=minimum, tier="low-count",
+                               log=log)["results"])
 
     def _hit(self, item, floor, actual):
         document = self.documents[item["content_version_id"]]

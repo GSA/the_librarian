@@ -33,14 +33,13 @@ import json
 import os
 from pathlib import Path
 import random
-import re
 import sys
 import time
 
 from tools.context_index import context_index as index, corrections, snapshot as published
 from tools.context_index.integrity import IntegrityMismatch
 from tools.evals import cases as case_file, runner
-from tools.substrate import docbank_snapshot, identity_map, registry
+from tools.substrate import docbank_snapshot, identity_map, parity_support as support, registry
 from tools.substrate.errors import REFUSED, SubstrateFailure
 
 SCHEMA = "librarian-parity/1"
@@ -50,27 +49,7 @@ CHECKS = {"identity": "document_store", "anchors": "retriever", "corrections": "
 # Stated before any run; a caller may tighten or loosen them, and the report records what it used.
 TOLERANCE = {"mrr": 0.02, "recall_at_k": 0.01, "hit_at_k": 0.01, "absence_accuracy": 0.0, "p95_budget_ms": 2000.0}
 SAMPLE = 25
-BELOW_FLOOR_CASES = 200
-WORDS = re.compile(r"[\W_]+")  # Unicode-aware: letters and numbers of any script survive
-
-
-def _normal(text):
-    return " ".join(WORDS.sub(" ", text.lower().replace("\\", "")).split())
-
-
-def _holds(text, claim):
-    """True when ``text`` contains ``claim``; a claim with nothing left after normalization proves nothing."""
-    wanted = _normal(claim)
-    return bool(wanted) and wanted in _normal(text)
-
-
-def _percentile(values, fraction):
-    ordered = sorted(values)
-    return round(ordered[min(len(ordered) - 1, int(fraction * len(ordered)))], 3) if ordered else None
-
-
-def _rate(numerator, denominator):
-    return round(numerator / denominator, 6) if denominator else None
+_normal, _holds, _percentile, _rate = support.normal, support.holds, support.percentile, support.rate
 
 
 class Context:
@@ -220,26 +199,7 @@ def _score(ctx, retriever, cases):
     return outcomes, runner.aggregate(outcomes, cases)
 
 
-def _hits(retriever, case, failed, **filters):
-    """The hits of one probe search; a backend refusal is counted in ``failed`` (a probe that could not run proved
-    nothing) and is not an empty result."""
-    try:
-        return retriever.search(case["query"], limit=case["k"], filters={"path": case.get("path"), **filters}).hits
-    except SubstrateFailure:
-        failed.append(case["id"])
-        return ()
-
-
-def _below_floor(retriever, cases, failed):
-    """Low-confidence hits that an ``exclude`` search returned."""
-    return sum(hit.record["confidence"]["level"] == "low" for case in cases[:BELOW_FLOOR_CASES]
-               for hit in _hits(retriever, case, failed, confidence="exclude"))
-
-
-def _leakage(ctx, retriever, cases, failed):
-    """Hits from a document that is not a selected, current member of the published index."""
-    allowed = {path for path, *_ in ctx.selected()} - set(ctx.state.stale)
-    return sum(hit.record["path"] not in allowed for case in cases for hit in _hits(retriever, case, failed))
+_hits, _below_floor, _leakage = support.hits, support.below_floor, support.leakage
 
 
 def retrieval(ctx, cases, tolerance):
@@ -257,15 +217,7 @@ def retrieval(ctx, cases, tolerance):
                       "below_floor": _below_floor(retriever, cases, failed), "probe_failures": len(failed),
                       "p50_ms": _percentile(durations, 0.5), "p95_ms": _percentile(durations, 0.95)}
     local, docbank = side["local"], side["docbank"]
-    failures = []
-    for name in ("mrr", "hit_at_k", "recall_at_k", "absence_accuracy"):
-        if local[name] is not None and (docbank[name] is None or docbank[name] < local[name] - tolerance[name]):
-            failures.append(name)
-    if (docbank["leakage"] or docbank["below_floor"] or docbank["must_not_violations"] or docbank["errors"]
-            or docbank["probe_failures"] > local["probe_failures"]):
-        failures.append("leakage-or-floor")
-    if docbank["p95_ms"] is None or docbank["p95_ms"] > tolerance["p95_budget_ms"]:
-        failures.append("p95-budget")
+    failures = support.compare(local, docbank, tolerance)
     result = {"tolerance": dict(tolerance), "local": local, "docbank": docbank, "failures": failures}
     result["pass"] = bool(cases) and not failures
     return result
