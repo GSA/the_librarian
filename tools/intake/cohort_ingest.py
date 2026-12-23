@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from tools import policy, validation_scope
 from tools.catalog import catalog_store as catalog
-from tools.extraction import convert, extract, pdf_image
+from tools.extraction import convert, extract
 from tools.substrate import registry
 from tools.durable import sha256_file
 from . import (agent_origin, archives, cohort_runtime, contracts, docs, exclusions as exclusion_rules, omissions,
@@ -791,7 +791,7 @@ def _stage_chunk(root, entries, name_of, stage_id, operation, arguments, heads):
 BATCH_PREPARE = {"text", "gemini-txt", "mhtml", "odt"}
 # Every format's prepare stage settles as one chunk: the ledger lock is not held while a stage prepares (Kata 527a),
 # so a PDF, image or converted office document no longer lengthens a hold that others wait on.
-BATCH_STAGES = BATCH_PREPARE | set(pdf_image.FORMATS) | set(convert.FORMATS)
+BATCH_STAGES = BATCH_PREPARE | set(cohort_runtime.SUFFIXES.values()) | set(convert.FORMATS)
 
 
 def _prepare_batch(root, entries, heads, outcomes):

@@ -360,7 +360,6 @@
   "tools/extraction/pdf_image.py",
   "tools/extraction/pdf_pages.py",
   "tools/extraction/pdf_page_worker.py",
-  "tools/extraction/pdf_text_worker.py",
   "tools/extraction/requirements-docling.in",
   "tools/extraction/requirements-docling.txt",
   "tests/test_docling_worker.py",
