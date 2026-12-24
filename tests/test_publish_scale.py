@@ -1,7 +1,7 @@
 """Publishing a cohort-sized selection manifest stays linear and bounded (Kata jysk).
 
 Synthetic selections in temporary workspaces only. The diagnostic that builds them
-(``tools/diagnostics/publish_benchmark.py``) is the fixture, so the numbers it prints and these tests
+(``tests/fixtures_publish.py``) is the fixture, so the numbers it prints and these tests
 describe the same shape.
 """
 from contextlib import closing
@@ -14,7 +14,7 @@ from unittest import mock
 
 from tools import policy
 from tools.context_index import context_index as index, renditions
-from tools.diagnostics import publish_benchmark as bench
+from tests import fixtures_publish as bench
 from tools.intake import cohort
 
 

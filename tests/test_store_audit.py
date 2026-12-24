@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tools import store_audit
 from tools.catalog import catalog_store as catalog
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 from tools.review_events import corrections, event_history, event_store as events
 from tools.review_events import review_events as contract

@@ -1,6 +1,6 @@
 """An in-place publication equals a clean build of the same inputs and fails closed (Kata e284).
 
-Synthetic fixtures in temporary workspaces (``tools/diagnostics/publish_benchmark.py``); the audience is
+Synthetic fixtures in temporary workspaces (``tests/fixtures_publish.py``); the audience is
 operators and trusted teammates, so these check outcomes: what a reader would see, what is written, and
 that a changed or unreadable input never publishes.
 """
@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 from tools.context_index import context_index as index, proof_cache, renditions
-from tools.diagnostics import publish_benchmark as bench
+from tests import fixtures_publish as bench
 
 COUNT = 10
 

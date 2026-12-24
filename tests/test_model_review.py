@@ -219,34 +219,6 @@ class RangeFindingsTests(ReviewCase):
         self.assertIn("first-last", ranged_transport.calls[0][1][0]["content"])
 
 
-class InspectionFormABTests(ReviewCase):
-    def test_report_is_body_free_and_compares_forms_without_writing(self):
-        from tools.diagnostics import inspection_form_ab as ab
-
-        def transport(model, messages):
-            wants_ranges = "first-last" in messages[0]["content"]
-            return reply(records=["0-1"] if wants_ranges else [0, 1])
-        before = sorted(p for p in self.root.rglob("*") if p.is_file())
-        report = ab.run_ab(self.root, [self.rendition, self.rendition], "model-a", transport)
-        self.assertEqual(sorted(p for p in self.root.rglob("*") if p.is_file()), before)
-        self.assertEqual((report["comparison"]["paired"], report["comparison"]["decision_agreement"],
-                          report["comparison"]["identical_inspection"]), (2, 2, 2))
-        self.assertEqual(report["forms"]["list"]["complete"], 2)
-        self.assertNotIn("Distinct heading phrase", json.dumps(report))
-        with self.assertRaises(ValueError):
-            ab.run_ab(self.root, [self.rendition], "model-a", transport, order="sideways")
-
-    def test_a_failed_reply_in_one_form_is_counted_not_paired(self):
-        from tools.diagnostics import inspection_form_ab as ab
-
-        def transport(model, messages):
-            if "first-last" in messages[0]["content"]:
-                return reply(records=["5-9"])
-            return reply()
-        report = ab.run_ab(self.root, [self.rendition], "model-a", transport)
-        self.assertEqual((report["forms"]["ranges"]["failed"], report["comparison"]["paired"]), (1, 0))
-
-
 class EvaluationTests(ReviewCase):
     def test_sample_scores_are_body_free_and_choose_the_best_cheapest_model(self):
         transports = {"model-a": [reply(), reply()],

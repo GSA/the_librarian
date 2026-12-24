@@ -102,9 +102,7 @@ the cohort path use it. Every factory is now `registry.<port>(name, *, root=...)
 
 ## Eval
 
-`python -m tests.docbank_backend_eval` (gate: `tests/test_docbank_backend_eval.py`) ingests a synthetic Collector
-drop (several origins, re-collected versions, identical bytes from two origins) and reports, per backend, versions
-bound with a hash equal to the catalog pin, mismatches, receipts recoverable from the bank alone, and throughput.
-`tests/docbank_review_eval.py` measures the review-finding scenarios (exact successor, rendition collision, explicit
-`supersedes`, audit of history, trashed and out-of-root nodes, malformed configuration). Before/after numbers are in
-the pull request.
+The one-off backend and review-finding evals (a synthetic Collector drop bound on each backend; exact successor,
+rendition collision, explicit `supersedes`, audit of history, trashed and out-of-root nodes, malformed configuration)
+were retired with the migration (Kata wyj4); their numbers are in the original pull requests, and the behavior they
+measured is covered by `tests/test_substrate_docbank_*.py` and the shared contracts.

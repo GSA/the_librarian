@@ -70,7 +70,4 @@ synthetic bytes, `tests/docbank_daemon.py`), once with `layout = docbank` and on
 formats is claimed and exercised or skipped for the docbank coverage state that explains it. Mapping, consent,
 eligibility and configuration cases run against a canned daemon. The daemon runs the `local-text` readers as a plain
 rendition profile (`docbank_daemon.RENDITION_CONFIG`), because the built-in profile downloads an embedding server. The
-tests skip with a reason when no docbank binary is available. `tests/docbank_extractor_eval.py` is the committed
-before/after eval: per format, success, normalized-text equivalence with the local backend, confidence-reason agreement,
-engine identity and extraction time p50/p95 over a synthetic multi-format corpus. The local PDF, image and legacy Office
-reads run on the unit-test stand-ins for the unprovisioned runtimes, so for those the text is not compared.
+tests skip with a reason when no docbank binary is available. The one-time before/after eval (`docbank_extractor_eval`: per-format success and equivalence with the local backend) was retired with the migration (Kata wyj4); its numbers are in the original pull request.

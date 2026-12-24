@@ -36,7 +36,5 @@ Part of the substrate ports described in [current-state.md](current-state.md).
   `tests/test_substrate_local_retriever.py::LocalRetrieverContract` (lane/mode reported, rank order, limit,
   path and version filters before the limit, malformed pins, low-confidence modes and `exclude` before the limit,
   the `low-confidence-excluded` result, lexical-only absence and its scope, version-pinned `get`/`get_many`,
-  superseded receipts, coded refusals). No-behavior-change eval: `tests/test_retriever_eval.py` compares
-  `python -m tests.retriever_eval` (synthetic corpus, 14 searches including absence, exclusion and an open claim
-  correction, plus the `tools.evals` scorecard aggregates and per-case outcomes) with
-  `tests/retriever_eval_golden.json`, which was recorded on the commit before the port.
+  superseded receipts, coded refusals). The one-time no-behavior-change eval (a golden recorded before the port) was
+  retired with the migration (Kata wyj4); the contract above carries the behavior.

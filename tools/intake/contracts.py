@@ -83,7 +83,7 @@ STANDING = {"policy_path", "policy_sha256", "rendition", "rendition_sha256",
 # qualifying reviewer deferrals as low confidence, so requests staged without it are unchanged.
 DEFERRED_OPT_IN = "qualify-low-confidence"
 # Retired stage operations (Kata y686): a saved request that still holds one is refused by name rather
-# than as an unknown operation. See docs/design/legacy-docling-retirement.md for the pre-upgrade check.
+# than as an unknown operation. See docs/design/legacy-docling-retirement.md for the refusal.
 RETIRED_OPERATIONS = ("docling-prepare", "docling-verify", "docling-register")
 KINDS = ("receipt", "extraction", "review", "publication", "return")
 OPERATIONS = {

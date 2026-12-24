@@ -35,8 +35,7 @@ with plain `status`.
 
 ## Cost evidence (synthetic)
 
-`python3 tools/diagnostics/status_statistics_benchmark.py --documents 100,400,1600 --sections 30 --baseline-tree
-MAIN_CHECKOUT` (documents of 30 headed sections of about 1 KB; baseline = origin/main 3624e69). The
+Measured once with a since-retired benchmark (Kata wyj4) on synthetic instances (documents of 30 headed sections of about 1 KB; baseline = origin/main 3624e69; 100, 400 and 1,600 documents). The
 `scanning_statements` column counts SQL statements that read `sections` or aggregate reasons for one `status`
 (SQLite trace); it does not depend on the host:
 

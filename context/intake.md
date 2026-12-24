@@ -238,7 +238,7 @@ Reference target for a large cohort on an instance of production size (about 100
 catalog, 25,000 revisions, about 130 MB ledger, 35,000 requests), on a host that is not
 otherwise saturated: **at least 10 files/min sustained on the instance (a 5,000-file
 cohort in under 8.5 hours), at least 20 files/min on the synthetic production-size harness
-(`ledger_scale_benchmark.py`, which measured about 28), p95 per-file latency under 10 s,
+(measured at about 28), p95 per-file latency under 10 s,
 and the last decile of a run no more than 2x the first decile** (measured 1.7x at 1,600
 synthetic files). Each file is two catalog commits. The model behind it is, per file, at this size:
 about 14 whole-file catalog bindings (`serialize` + SHA-256, about 0.11 s each at 100 MB),
@@ -990,47 +990,3 @@ Model calls made by `qualify` and `model_review evaluate` are recorded body-free
 counts only, never prompts, documents or replies) as one session file per run in
 `$AGENTSVIEW_DIRECT_API_DIR`, default `~/.agentsview/direct-api`, for AgentsView's Direct API agent.
 A failure to write them never affects the run; it prints one stderr line naming only the exception type.
-
-## Maintainer measurement (do not run for routine changes)
-
-These harnesses measure throughput and cost. Run them only when a task asks for a measurement; keep results in the
-Kata and PR, not in this document. Use synthetic fixtures and never point them at a real instance. Timings come
-from a shared host: compare shapes, CPU and counts rather than third digits.
-
-```sh
-python3 tools/diagnostics/ingest_benchmark.py --sizes 100,200,400 --resume
-python3 tools/diagnostics/catalog_lock_benchmark.py --sizes 400,1600,6400,16000 --samples 3
-python3 tools/diagnostics/catalog_commit_ceiling.py --size 1600 --workers 1,2,4
-python3 tools/diagnostics/ledger_scale_benchmark.py --ledger 36000 --catalog 25600 --files 40
-python3 tools/diagnostics/upload_planning_benchmark.py --catalog 1600,6400,25600 --ledger 36000
-python3 tools/diagnostics/ingest_benchmark.py --sizes 2000 --replay --fixture mixed --padding 1800 --reuse DIR
-python3 tools/diagnostics/batch_ingest_benchmark.py --seed 2000 --files 60 --padding 1800 --batch-sizes 1,10,25,50
-python3 tools/diagnostics/batch_ingest_benchmark.py --tree PATH_TO_OTHER_CHECKOUT --seed 2000 --files 60 --batch-sizes 1
-python3 tools/diagnostics/batch_ingest_benchmark.py --seed 2000 --files 600 --padding 1700 --batch-sizes 50 --parse-workers 1,4,8
-python3 tools/diagnostics/progress_benchmark.py
-python3 tools/diagnostics/publish_benchmark.py
-python3 tools/diagnostics/catalog_contention_budget.py
-```
-
-- `ledger_scale_benchmark.py` reports `full_ledger_validations` (about 1 per process, not about 2 per file); use
-  `--matched --warm` for per-file figures. `upload_planning_benchmark.py` profiles submission planning.
-- `ingest_benchmark.py --replay` reports wall and CPU seconds, bytes read from `/proc/self/io`, and a digest of the
-  whole report so two `--tree` checkouts can be compared; its `tools.extraction.extract.run` and
-  `upload.reserved_ids` timers cover extraction work per document.
-- `batch_ingest_benchmark.py` reports `ledger_lock_*` fields (the ledger lock hold) and compares batch sizes and
-  parse-worker counts.
-- `publish_benchmark.py` measures publication cost on synthetic selections; `catalog_contention_budget.py` reproduces
-  the lost-race budget; `progress_benchmark.py` measures the progress view render.
-
-*Owner-run A/B of the inspected-records forms* (calls the real model; run it deliberately on about
-20 representative renditions, a mix of short, median and long, including some the policy
-rejects or defers):
-
-    python -m tools.diagnostics.inspection_form_ab --root ROOT --models-config FILE \
-        --model MODEL --rendition-list renditions.txt [--repeat 2] [--order alternate]
-
-It asks each rendition both ways and prints body-free counts only: per form tokens, seconds,
-complete inspections, failed replies and decisions, and across forms `decision_agreement`,
-`identical_inspection`, `completion_tokens_saved(_pct)` and `seconds_saved`. It records
-nothing in the instance. Keep the report privately; it is a measurement before choosing a default,
-not a gate. Use `--repeat 2` to see how much of any disagreement is ordinary model variance.

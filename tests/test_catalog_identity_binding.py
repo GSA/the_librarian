@@ -11,7 +11,7 @@ from tools.catalog import catalog_store as catalog
 from tools.catalog.contracts import CatalogError
 from tests.test_catalog_delta_commit import Case
 from tests.test_file_identity_locks import needs_dbpage
-from tools.diagnostics.catalog_lock_benchmark import registration as catalog_records
+from tests.fixtures_catalog import registration as catalog_records
 
 
 class IdentityBinding(Case):
