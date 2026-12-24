@@ -179,6 +179,26 @@ class Workers(unittest.TestCase):
         report = container.run_steps(self.root, steps, fake([0, 2, 0]))
         self.assertEqual((report["exit"], calls), (2, ["m1", "m2"]))
 
+    def test_a_successful_intake_qualifies_then_publishes_then_audits_against_one_index(self):
+        """Publishing before qualifying, or auditing before publishing, would serve or audit the wrong index."""
+        args = container.parser().parse_args([
+            "intake", "--inbox", "/in", "--system", "s", "--actor", "a", "--model", "m",
+            "--models-config", "/m.json", "--context", "documents/x.md#y"])
+        ran = []
+
+        def runner(root, module, *arguments, check=True):
+            ran.append((module, list(arguments)))
+            return mock.Mock(returncode=0)
+        report = container.run_steps(self.root, container.intake_steps(self.root, args, ["--concurrency", "2"]), runner)
+        self.assertEqual(report["exit"], 0)
+        self.assertEqual([name["step"] for name in report["steps"]],
+                         ["qualify", "publish", "integrity-audit", "store-audit"])
+        (qualify, publish) = ran[0][1], ran[1][1]
+        self.assertEqual(qualify[0:1] + publish[0:1], ["qualify", "publish"])
+        self.assertEqual(qualify[qualify.index("--index") + 1], publish[publish.index("--index") + 1])
+        self.assertEqual(qualify[-2:], ["--concurrency", "2"])
+
+
 class ServeArguments(unittest.TestCase):
     def test_mcp_arguments_come_from_the_environment_and_never_enable_writes(self):
         args = container.parser().parse_args(["mcp"])
