@@ -37,17 +37,13 @@ never in a public issue or pull request.
 Deliver changes on feature branches through pull requests against `main`; never
 push directly to `main`.
 
-## Validate your work
+## Tests
 
-Set up an isolated virtual environment per checkout or worktree as described in
-the [README](README.md#development-and-agent-worktrees), then run the test suite
-(Linux, Python 3.14+, SQLite with FTS5):
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e ./tools/context-mcp
-.venv/bin/python -m unittest discover -s tests -v
-```
+Set up an isolated virtual environment per checkout or worktree and run the tests
+for the code you changed, as described in the
+[README](README.md#development-and-agent-worktrees) and
+[docs/design/focused-test-loop.md](docs/design/focused-test-loop.md)
+(Linux, Python 3.14+, SQLite with FTS5). CI runs the full suite on every pull request.
 
 When changing SQLite storage definitions, regenerate schema snapshots with
 `.venv/bin/python -m tools.schemas.export_schemas`. When changing behavior,

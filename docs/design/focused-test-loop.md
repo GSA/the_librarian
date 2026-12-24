@@ -2,7 +2,7 @@
 
 Descriptive: how a maintainer or coding agent runs the part of the suite an edit can affect, and the one fixture
 pattern that keeps the slowest stdio-server tests cheap without sharing mutable state. Audience: trusted
-maintainers and agents. Focused success is development feedback only; **the full suite and CI remain the delivery
+maintainers and agents. Focused success is development feedback only; **CI runs the full suite and remains the delivery
 gate** (`.github/scripts/run_tests.py` with `.github/expected-skips.txt`, unchanged).
 
 ## Run one test or one group
@@ -37,7 +37,7 @@ with an import error, and a selection that runs nothing (`-k` matching no test, 
 
 Every `tests/test_*.py` module belongs to exactly one group. A new module goes in the group of the code it tests
 and gets added to that row. Intake, mcp and substrate runs are the slow ones (they start real servers and builds);
-run the single module or class for the code you touched first, the group before you push.
+run the single module or class for the code you touched.
 
 ## When to widen the run
 
@@ -47,7 +47,7 @@ run the single module or class for the code you touched first, the group before 
   `ruff` as CI does.
 - The MCP adapter (`tools/context-mcp`) or anything it shells out to (`context_index`, `silver`, reader CLIs): run `mcp`
   and the group that owns the reader.
-- Before pushing a branch always run the full suite, or leave it to CI, and the CI lint job.
+- The full suite is left to CI; run the CI lint job before pushing.
 
 ## What the focused loop does not cover
 
