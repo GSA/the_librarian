@@ -13,6 +13,11 @@ index_counts.py` is a new module outside `engine_fingerprint`, so an already pub
 | `status` (CLI), `status` MCP tool, `/readyz`, preflight, intake progress | `documents` rows, `document_confidence` levels, the stores `status` always read | `fresh`, `reasons`, `pending_*`, `stale_*`, `index_published_at`, `documents`, `confidence` `{contract, normal, low}`, validity, corrections, contradictions, integrity, `statistics: {included: false, omitted: [...], request}` |
 | `status --statistics` (MCP `status` with `statistics=true`) | the above plus every `sections` row and every confidence reason | additionally `sections`, `confidence.low_reasons` and `statistics: {included: true, basis: "published snapshot", index_published_at}` |
 
+Overlay summaries in default `status` (`claim_corrections`, `agent_contradictions`) keep their drift fields: they
+place each stored record against the index, reading the sections of the documents the records name (and, for a
+locator that vanished, scanning that one document). That cost follows the number of stored records, never the
+corpus's section count, and `tests/test_corrections.py` asserts that no statement scans `sections` unscoped.
+
 `status --statistics` counts on the connection that holds the snapshot `begin()` assessed, and the usual
 `recheck()` refuses the answer when a publication swapped in meanwhile, so the counts are one snapshot's, never a
 mix. Counts describe the published snapshot, not pending documents. An empty index reports real zeros

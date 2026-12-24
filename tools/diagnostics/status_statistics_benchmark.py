@@ -74,6 +74,24 @@ print(json.dumps(out))
 """
 
 
+class Deadline(Exception):
+    """The whole-run deadline passed; the work in hand is skipped, not a failed measurement."""
+
+
+END = [float("inf")]
+
+
+def run(argv, **options):
+    """``subprocess.run`` bounded by what is left of the whole-run deadline."""
+    left = END[0] - time.monotonic()
+    if left < 1:
+        raise Deadline()
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=left, **options)
+    except subprocess.TimeoutExpired as error:
+        raise Deadline() from error
+
+
 def document(number, sections, lines):
     parts = [f"# Document {number}\n\nSynthetic overview {number}.\n"]
     parts += [f"\n## Section {number}-{n}\n\n" + f"Synthetic text for section {n} of document {number}. " * lines + "\n"
@@ -86,6 +104,8 @@ def build_instance(tree, root, documents, sections, lines):
     (root / "config").mkdir()
     entries = []
     for number in range(documents):
+        if time.monotonic() > END[0]:
+            raise Deadline()
         name = f"documents/d{number:05d}.md"
         (root / name).write_text(document(number, sections, lines))
         entries.append({"path": name, "role": "doc", "context": []})
@@ -101,7 +121,7 @@ def command(tree, root, manifest, db, *operation):
     argv = [sys.executable, "-m", "tools.context_index.cli", "--root", str(root), "--manifest", str(manifest),
             "--db", str(db), *operation]
     start = time.perf_counter()
-    done = subprocess.run(argv, cwd=tree, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(tree)})
+    done = run(argv, cwd=tree, env={**os.environ, "PYTHONPATH": str(tree)})
     seconds = time.perf_counter() - start
     if done.returncode:
         raise RuntimeError(done.stderr[-800:])
@@ -109,8 +129,8 @@ def command(tree, root, manifest, db, *operation):
 
 
 def traced(tree, root, manifest, db, *operation):
-    done = subprocess.run([sys.executable, "-c", TRACE, str(tree), "--root", str(root), "--manifest", str(manifest),
-                           "--db", str(db), *operation], cwd=tree, capture_output=True, text=True)
+    done = run([sys.executable, "-c", TRACE, str(tree), "--root", str(root), "--manifest", str(manifest),
+                "--db", str(db), *operation], cwd=tree)
     if done.returncode:
         raise RuntimeError(done.stderr[-800:])
     return json.loads(done.stdout.strip().splitlines()[-1])["scanning_statements"]
@@ -118,8 +138,7 @@ def traced(tree, root, manifest, db, *operation):
 
 def count_times(tree, db):
     """Seconds and bytes read by the readiness counts and by the exact statistics on the published index itself."""
-    done = subprocess.run([sys.executable, "-c", COUNTS, str(tree), str(db)],
-                          capture_output=True, text=True)
+    done = run([sys.executable, "-c", COUNTS, str(tree), str(db)])
     if done.returncode:
         raise RuntimeError(done.stderr[-800:])
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -144,7 +163,8 @@ def main(argv=None):
     parser.add_argument("--deadline", type=int, default=900, help="seconds for the whole run")
     parser.add_argument("--log", type=Path)
     args = parser.parse_args(argv)
-    end, skipped, failed = time.monotonic() + args.deadline, 0, 0
+    END[0] = end = time.monotonic() + args.deadline
+    skipped, failed = 0, 0
     tree = args.tree.resolve()
     arms = [("readiness", tree, ("status",)), ("statistics", tree, ("status", "--statistics"))]
     if args.baseline_tree:
@@ -166,12 +186,15 @@ def main(argv=None):
                     if end - time.monotonic() < 5:
                         skipped += 1
                         continue
-                    times = [command(arm_tree, root, manifest, db, *operation)[0] for _ in range(args.samples)]
+                    times = [command(arm_tree, root, manifest, db, *operation)[0] for _ in range(args.samples)]  # each bounded by run()
                     row = {"documents": count, "sections": count * (args.sections + 1), "arm": name,
                            "median_s": round(statistics.median(times), 3), "samples": args.samples,
                            "scanning_statements": None if name == "baseline" else traced(
                                arm_tree, root, manifest, db, *operation)}
                     emit(row, args.log)
+            except Deadline:
+                skipped += 1
+                print(f"skipped the rest of {count} documents: deadline", file=sys.stderr)
             except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as error:
                 failed += 1
                 print(f"failed at {count} documents: {error}", file=sys.stderr)

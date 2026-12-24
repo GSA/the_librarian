@@ -4,6 +4,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import sqlite3
+import unittest.mock
 
 from tools.context_index import cli, context_index as index
 from tools.context_index import corrections as reading, packets
@@ -137,6 +138,27 @@ class Corrections(WorkspaceCase):
         with redirect_stdout(out):
             self.assertEqual(cli.main(["--root", str(self.root), "status"]), 0)
         self.assertEqual(json.loads(out.getvalue())["claim_corrections"]["open"], 1)
+
+    def test_status_with_a_drifted_correction_reads_only_the_documents_it_names(self):
+        """Readiness reports drift (a machine contract) but never scans the section table corpus-wide (Kata x9yz)."""
+        self.record("req-1")
+        self.write(POLICY.replace("30 days", "90 days"))
+        self.build()
+        statements = []
+        real = index.readonly
+
+        def traced(path):
+            connection = real(path)
+            connection.set_trace_callback(statements.append)
+            return connection
+        out = io.StringIO()
+        with unittest.mock.patch("tools.context_index.cli.readonly", traced), redirect_stdout(out):
+            self.assertEqual(cli.main(["--root", str(self.root), "status"]), 0)
+        status = json.loads(out.getvalue())
+        self.assertEqual(status["claim_corrections"]["open_drifted"], {"claim-not-found": 1})
+        scans = [text for text in statements if "from sections" in text.lower() and "where" not in text.lower()]
+        self.assertEqual(scans + [text for text in statements if "json_each" in text.lower()], [])
+        self.assertNotIn("sections", status)
 
     def test_child_correction_does_not_flag_an_unrelated_parent_search_hit(self):
         drafts = [{"kind": "dispute", "locator": "documents/policy.md#exceptions",
