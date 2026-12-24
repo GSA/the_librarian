@@ -53,7 +53,7 @@
   `tests/test_format_coverage.py` (`StateTests::test_a_missing_runtime_is_unsupported_and_its_fixture_is_not_run`,
   `::test_a_capability_declared_without_a_fixture_is_unqualified`,
   `::test_a_passing_fixture_makes_the_capability_qualified_and_names_the_fixture`,
-  `UnprovisionedRuntimeTests`, `DocsAndCliTests::test_the_checked_in_table_is_the_generated_table`).
+  `UnprovisionedRuntimeTests`; the checked-in table is checked by the `lint` job with `docs --check`).
 - **Cohort PDFs and images read through a hardened, provisioned runtime.** Without the
   pinned Docling interpreter and models (`pdf_image.status`, preflight
   `pdf_image_runtime`) `.pdf`/`.png`/`.jpg`/`.jpeg` stay `needs-runtime` with code

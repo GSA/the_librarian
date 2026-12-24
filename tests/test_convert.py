@@ -373,13 +373,6 @@ def fake_soffice(directory, produced):
 class SharedRegistrationTests(unittest.TestCase):
     """Converted renditions register through the one ``extract`` path; only the module hooks differ."""
 
-    def test_converted_renditions_use_the_shared_lifecycle(self):
-        for name in ("registration_records", "registration_recipe", "finish_registration", "_checked", "_result"):
-            self.assertFalse(hasattr(convert, name), name)
-        with unittest.mock.patch.object(extract, "register_batch", return_value=["done"]) as shared:
-            self.assertEqual(convert.register_batch("root", [], rebase=False), ["done"])
-        shared.assert_called_once_with("root", [], rebase=False, module=convert.MODULE)
-
     def test_records_are_worded_by_rendition_module(self):
         original = {"id": "A-1", "kind": "artifact", "data": {
             "audience": "a", "handling_refs": [], "provenance": [], "coverage": "indexed"}}

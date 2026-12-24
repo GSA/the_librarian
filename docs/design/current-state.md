@@ -42,6 +42,7 @@ Each capability added after this file was split out has its own file in
 - [Snapshot reads](published-snapshot-reads.md)
 - [Status readiness and statistics](status-statistics.md): `status` reads no section; exact section and low-confidence-reason counts are opt-in with `--statistics` (Kata x9yz).
 - [Substrate identity map](substrate-identity-map.md)
+- [Test suite value and cost](test-suite-audit.md): what a retained test must prove, the runner's module timing report, and fsync-bound local runs (Kata tvc1).
 
 ## Topic files
 

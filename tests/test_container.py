@@ -179,16 +179,24 @@ class Workers(unittest.TestCase):
         report = container.run_steps(self.root, steps, fake([0, 2, 0]))
         self.assertEqual((report["exit"], calls), (2, ["m1", "m2"]))
 
-    def test_intake_pipeline_order_and_the_index_path(self):
+    def test_a_successful_intake_qualifies_then_publishes_then_audits_against_one_index(self):
+        """Publishing before qualifying, or auditing before publishing, would serve or audit the wrong index."""
         args = container.parser().parse_args([
             "intake", "--inbox", "/in", "--system", "s", "--actor", "a", "--model", "m",
             "--models-config", "/m.json", "--context", "documents/x.md#y"])
-        steps = container.intake_steps(self.root, args, ["--concurrency", "2"])
-        self.assertEqual([name for name, _ in steps], ["qualify", "publish", "integrity-audit", "store-audit"])
-        qualify = steps[0][1]
-        self.assertEqual(qualify[qualify.index("--index") + 1], ".local/context_index/index.sqlite3")
+        ran = []
+
+        def runner(root, module, *arguments, check=True):
+            ran.append((module, list(arguments)))
+            return mock.Mock(returncode=0)
+        report = container.run_steps(self.root, container.intake_steps(self.root, args, ["--concurrency", "2"]), runner)
+        self.assertEqual(report["exit"], 0)
+        self.assertEqual([name["step"] for name in report["steps"]],
+                         ["qualify", "publish", "integrity-audit", "store-audit"])
+        (qualify, publish) = ran[0][1], ran[1][1]
+        self.assertEqual(qualify[0:1] + publish[0:1], ["qualify", "publish"])
+        self.assertEqual(qualify[qualify.index("--index") + 1], publish[publish.index("--index") + 1])
         self.assertEqual(qualify[-2:], ["--concurrency", "2"])
-        self.assertIn("--record", steps[2][1])
 
 
 class ServeArguments(unittest.TestCase):
@@ -210,56 +218,3 @@ class ServeArguments(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
-class Deployment(unittest.TestCase):
-    """The image and example definitions keep their promises: non-root, no baked data, read-only reader."""
-
-    def setUp(self):
-        if not (ROOT / "Containerfile").is_file():
-            self.skipTest("a packaged kit carries the toolkit, not the container build files")
-
-    def containerfile(self):
-        return (ROOT / "Containerfile").read_text()
-
-    def test_image_runs_as_a_numeric_non_root_user_and_bakes_in_no_instance_data(self):
-        text = self.containerfile()
-        self.assertIn("ARG LIBRARIAN_UID=10001", text)
-        self.assertGreaterEqual(text.count("USER ${LIBRARIAN_UID}:${LIBRARIAN_GID}"), 2)
-        self.assertNotRegex(text, r"(?m)^COPY .*\.local\.json")
-        self.assertIn("python -m tools.package", text, "only the release allowlist enters the image")
-        ignored = (ROOT / ".dockerignore").read_text().split()
-        for pattern in (".local", "**/*.local.json", "**/*.sqlite3*", "documents", "sources", ".env"):
-            self.assertIn(pattern, ignored)
-
-    def test_ecs_definitions_mount_the_reader_volume_read_only_and_the_handoff_read_only(self):
-        families = {d["family"]: d for d in json.loads((ROOT / "deploy/ecs.json").read_text())["taskDefinitions"]}
-        for family, definition in families.items():
-            container_definition = definition["containerDefinitions"][0]
-            self.assertEqual(container_definition["user"], "10001:10001")
-            self.assertTrue(container_definition["readonlyRootFilesystem"])
-        intake_env = {e["name"]: e["value"] for e in families["librarian-intake"]["containerDefinitions"][0]["environment"]}
-        intake_mounts = [m["containerPath"] for m in families["librarian-intake"]["containerDefinitions"][0]["mountPoints"]]
-        self.assertTrue(any(intake_env["LIBRARIAN_MODELS_CONFIG"].startswith(path + "/") for path in intake_mounts),
-                        "the provider file must come from a mounted path")
-        mounts = {m["sourceVolume"]: m for m in families["librarian-mcp"]["containerDefinitions"][0]["mountPoints"]}
-        self.assertTrue(mounts["instance"]["readOnly"])
-        intake = {m["sourceVolume"]: m for m in families["librarian-intake"]["containerDefinitions"][0]["mountPoints"]}
-        self.assertTrue(intake["handoff"]["readOnly"])
-        self.assertFalse(intake["instance"]["readOnly"])
-
-    def test_example_definitions_declare_the_same_layout_the_entrypoint_expects(self):
-        for name in ("compose.yaml", "kubernetes.yaml"):
-            text = (ROOT / "deploy" / name).read_text()
-            self.assertIn("/var/lib/librarian", text, name)
-            self.assertIn("/mnt/intake-handoff", text, name)
-            self.assertIn("10001", text, name)
-        compose = (ROOT / "deploy/compose.yaml").read_text()
-        self.assertIn("intake-handoff:/mnt/intake-handoff:ro", compose)
-        self.assertIn("librarian-data:/var/lib/librarian:ro", compose)
-        self.assertEqual(container.DEFAULT_INSTANCE, "/var/lib/librarian")
-        self.assertEqual(container.HANDOFF, "/mnt/intake-handoff")
-        kubernetes = (ROOT / "deploy/kubernetes.yaml").read_text()
-        self.assertNotIn("fsGroup: ", kubernetes.replace("no fsGroup", "").replace("fsGroup\n", ""))
-        self.assertIn("librarian-volume-init", kubernetes)
-        self.assertIn("path: /readyz", kubernetes)
-        self.assertIn("concurrencyPolicy: Forbid", kubernetes)

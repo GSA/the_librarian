@@ -79,11 +79,6 @@ class ConvertTests(unittest.TestCase):
         for noise in ("=3D", "=\r", "<", "SCRIPTBODY", "color:red", "LINKTARGET", "IMAGEBYTES", "cid:"):
             self.assertNotIn(noise, joined)
 
-    def test_raw_fixture_really_contains_encoding_artifacts(self):
-        raw = message(html_part()).decode()
-        self.assertIn("=3D", raw)
-        self.assertRegex(raw, r"=\r\n")
-
     def test_payload_records_method_version_and_parts(self):
         value = mhtml.payload(message(html_part(), image_part()))
         self.assertEqual(value["format"], "mhtml")

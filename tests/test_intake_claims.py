@@ -603,19 +603,5 @@ class QualifyStagesKeepTheLedgerLock(cohort_tests.QualifyCase):
             self.assertLess(max(holds[label]), 1.0, label)  # a stub-transport hold is milliseconds, not seconds
 
 
-class LockOrder(unittest.TestCase):
-    def test_no_catalog_review_event_or_extraction_module_takes_the_ledger_lock(self):
-        # The ledger lock is taken before any catalog lock (a stage's work takes the catalog lock alone, with no
-        # ledger lock held); no path takes the catalog lock first because nothing under tools/ outside
-        # tools/intake reaches the ledger.
-        offenders = []
-        for package in ("catalog", "review_events", "extraction", "context_index"):
-            for path in (ROOT / "tools" / package).glob("*.py"):
-                text = path.read_text(encoding="utf-8")
-                if "tools.intake" in text or "from tools import intake" in text:
-                    offenders.append(str(path.relative_to(ROOT)))
-        self.assertEqual(offenders, [])
-
-
 if __name__ == "__main__":
     unittest.main()

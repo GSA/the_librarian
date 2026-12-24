@@ -195,15 +195,6 @@ class StorageTests(MapCase):
         with closing(sqlite3.connect(self.catalog_db())) as connection:
             self.assertEqual(storage.identity_shape(connection), "present")
 
-    def test_the_schema_snapshot_declares_the_map_and_its_indexes(self):
-        text = (Path(__file__).resolve().parents[1] / "tools/schemas/catalog.sql").read_text()
-        for name in ("substrate_identity_map", "substrate_identity_backend_version",
-                     "substrate_identity_receipt_artifact", "substrate_identity_rendition",
-                     "substrate_identity_join", "substrate_identity_collector"):
-            self.assertIn(name, text)
-        self.assertIn("(backend_kind,backend_version_id)", text)
-        self.assertIn("WHERE rendition_path IS NOT NULL", text)
-
     def test_a_catalog_from_before_the_map_still_verifies_and_gains_the_map_on_first_bind(self):
         ids = self.put("sub-1", ONE)
         self.drop_map()

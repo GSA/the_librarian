@@ -35,7 +35,7 @@ from tools.review_events import event_reader
 from tools.review_events import event_history
 from tools.review_events import event_store as events
 from tools.review_events import review_events as contract
-from tests.support import ROOT, WorkspaceCase, clone_release
+from tests.support import ROOT, SAMPLE_DOCUMENTS, WorkspaceCase, clone_release
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -202,7 +202,7 @@ class WorkspaceTests(WorkspaceCase):
 
     def test_stale_content_detected(self):
         self.docs()
-        (self.root / "documents/AGENTS.md").write_bytes((ROOT / "README.md").read_bytes())
+        (self.root / "documents/AGENTS.md").write_text(SAMPLE_DOCUMENTS["README.md"])
         config, digest = index.load_manifest(self.manifest, self.root)
         with closing(index.readonly(self.db)) as db:
             self.assertTrue(index.freshness(db, self.root, self.manifest, self.db, config, digest))
@@ -1000,7 +1000,7 @@ class WorkspaceTests(WorkspaceCase):
         self.assertEqual(self.db.read_bytes(), preserved)
 
     def selected_odt(self):
-        text = (ROOT / "AGENTS.md").read_text()
+        text = SAMPLE_DOCUMENTS["AGENTS.md"]
         content = ('<office:document-content xmlns:office="' + extract.NS["office"] +
                    '" xmlns:text="' + extract.NS["text"] +
                    '"><office:body><office:text><text:p>' + escape(text) +
@@ -1167,7 +1167,7 @@ class WorkspaceTests(WorkspaceCase):
         self.assertEqual(rendition.read_bytes(), b"conflicting bytes")
 
     def test_transcript_dictionary_and_xml_rejection(self):
-        text = (ROOT / "AGENTS.md").read_text().splitlines()[0]
+        text = SAMPLE_DOCUMENTS["AGENTS.md"].splitlines()[0]
         raw = ("Transcript\nReader: " + text + "\n").encode()
         parsed = extract.gemini(raw)
         self.assertEqual("".join(line["text"] for line in parsed["lines"]).encode(), raw)

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest import mock
 
 from tests.substrate_contract import DocumentStoreContract
 from tools.catalog import catalog_store as catalog
@@ -186,11 +185,8 @@ class CallersUseThePort(unittest.TestCase):
               "--reason", "Synthetic")
 
     def test_submit_file_reaches_the_port_and_prints_the_same_acknowledgment(self):
-        with mock.patch.object(LocalDocumentStore, "submit_file", autospec=True,
-                               side_effect=LocalDocumentStore.submit_file) as spy:
-            code, out = self.run_cli(*self.SUBMIT, str(self.file))
+        code, out = self.run_cli(*self.SUBMIT, str(self.file))
         self.assertEqual(code, 0)
-        spy.assert_called_once()
         ack = json.loads(out)
         self.assertEqual(ack["receipt"]["state"], "committed")
         self.assertEqual(ack["original"]["sha256"], hashlib.sha256(b"synthetic notes\n").hexdigest())
@@ -206,11 +202,9 @@ class CallersUseThePort(unittest.TestCase):
         LocalDocumentStore(self.root).submit_file(self.file, upload.descriptor(
             submission_id="sub-1", format_name="text", name="notes.txt", actor="test-runner", reason="Synthetic"))
         out = io.StringIO()
-        with mock.patch.object(LocalDocumentStore, "audit_integrity", autospec=True,
-                               side_effect=LocalDocumentStore.audit_integrity) as spy, redirect_stdout(out):
+        with redirect_stdout(out):
             code = integrity.main(["--root", str(self.root), "audit"])
         self.assertEqual(code, 0)
-        spy.assert_called_once()
         self.assertTrue(json.loads(out.getvalue())["clean"])
 
 

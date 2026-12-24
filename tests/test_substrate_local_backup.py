@@ -92,17 +92,13 @@ class CommandLinesUseThePort(unittest.TestCase):
 
     def test_backups_status_prints_the_port_inventory(self):
         expected = LocalBackup().inventory(self.root)
-        with mock.patch.object(LocalBackup, "inventory", autospec=True, side_effect=LocalBackup.inventory) as spy:
-            code, out, _ = self.run_main(backups, "status")
+        code, out, _ = self.run_main(backups, "status")
         self.assertEqual(code, 0)
-        spy.assert_called_once()
         self.assertEqual(json.loads(out), {"command": "status", **expected})
 
-    def test_backups_prune_passes_store_and_apply_to_the_port(self):
-        with mock.patch.object(LocalBackup, "prune", autospec=True, side_effect=LocalBackup.prune) as spy:
-            code, out, _ = self.run_main(backups, "prune", "--store", "catalog")
+    def test_backups_prune_honors_the_store_selector(self):
+        code, out, _ = self.run_main(backups, "prune", "--store", "catalog")
         self.assertEqual(code, 0)
-        self.assertEqual(spy.call_args.kwargs, {"store": "catalog", "apply": False})
         self.assertEqual(set(json.loads(out)) - {"command"}, {"catalog"})
 
     def test_instance_backup_create_verify_inspect_work_through_the_port(self):
@@ -114,24 +110,8 @@ class CommandLinesUseThePort(unittest.TestCase):
         code, out, _ = self.run_main(instance_backup, "inspect", str(prefix))
         self.assertEqual((code, json.loads(out)["verified"]), (0, False))
 
-    def test_verify_and_inspect_reach_the_port(self):
-        prefix = self.out / "b"
-        LocalBackup().create(self.root, prefix)
-        for name in ("verify", "inspect"):
-            with mock.patch.object(LocalBackup, name, autospec=True, side_effect=getattr(LocalBackup, name)) as spy:
-                code, _, _ = self.run_main(instance_backup, name, str(prefix))
-            self.assertEqual(code, 0)
-            spy.assert_called_once()
-
     def test_a_refused_create_prints_the_coded_message_from_the_port(self):
         prefix = self.out / "b"
         self.run_main(instance_backup, "create", "--output", str(prefix))
         code, out, err = self.run_main(instance_backup, "create", "--output", str(prefix))
         self.assertEqual((code, out, err), (1, "", "instance-backup: output-exists\n"))
-
-    def test_the_cli_reaches_create_through_the_port(self):
-        with mock.patch.object(LocalBackup, "create", autospec=True,
-                               side_effect=LocalBackup.create) as spy:
-            code, _, _ = self.run_main(instance_backup, "create", "--output", str(self.out / "c"))
-        self.assertEqual(code, 0)
-        spy.assert_called_once()

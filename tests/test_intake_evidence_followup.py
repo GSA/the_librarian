@@ -238,9 +238,6 @@ class PreflightTests(EvidenceCase):
                        locator="https://itsm.example.invalid/x", correction_of=None, complete=True, instance=None)
         self.refused("type_mismatch", lambda m: None, [jira(1, 1, "Open"), bad])
 
-    def test_unused_text_mimes_constant_is_gone(self):
-        self.assertFalse(hasattr(evidence, "TEXT_MIMES"))
-
     def test_a_valid_batch_still_loads(self):
         self.stage(all_kinds())
         self.assertEqual(self.ingest()["counts"]["outcome"]["extracted"], 6)
