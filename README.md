@@ -72,13 +72,13 @@ install before running tests:
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -e ./tools/context-mcp
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m unittest tests.test_<module>
 ```
 
 Always run tests with `.venv/bin/python`, not bare `python3` (`No module named
 'mcp'` means the interpreter lacks `tools/context-mcp/pyproject.toml`).
-For a fast edit-test loop, run one test or one focused group as described in
-[docs/design/focused-test-loop.md](docs/design/focused-test-loop.md); the full suite stays the delivery gate.
+Run one test module or focused group as described in
+[docs/design/focused-test-loop.md](docs/design/focused-test-loop.md); CI runs the full suite.
 Development checkouts do not need `tools.initialize` because tests create
 temporary workspaces. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md) for contributor and agent rules.
@@ -267,7 +267,7 @@ land (`#a420`; the projection is `docs/design/silver-projection.md`, its queries
 | `config/intake-exclusions.example.json` | Template for `config/intake-exclusions.local.json` path/extension rules |
 | `config/agent-origin.example.json` | Template for `config/*.local.json` agent-origin cohort declarations |
 
-Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state/backups.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). Retained bytes, versions and the integrity audit go through the `DocumentStore` port's `local` backend (`submit-file`, the cohort receipt path and `python -m tools.context_index.integrity audit`; [design](docs/design/current-state/backups.md#documentstore-port-and-the-local-backend-kata-54rw-umbrella-5zyd)); behavior is unchanged. Document extraction (classification, text, Office/RTF, ODT, MIME HTML, PDF and image readers) runs behind the `Extractor` port's `local` backend ([design](docs/design/current-state/backups.md#extractor-port-and-the-local-backend-kata-haa0-umbrella-5zyd)). Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
+Authority stores take automatic daily verified snapshots (`python -m tools.backups status` / `prune`); both backup commands run through the `Backup` port's `local` backend (`tools/substrate/`, [design](docs/design/current-state/backups.md#substrate-ports-and-the-local-backup-backend-kata-abte-umbrella-5zyd)). Retained bytes, versions and the integrity audit go through the `DocumentStore` port's `local` backend (`submit-file`, the cohort receipt path and `python -m tools.context_index.integrity audit`; [design](docs/design/current-state/backups.md#documentstore-port-and-the-local-backend-kata-54rw-umbrella-5zyd)); behavior is unchanged. Document extraction (classification, text, Office/RTF, ODT, MIME HTML, PDF and image readers) runs behind the `Extractor` port's `local` backend ([design](docs/design/current-state/backups.md#extractor-port-and-the-local-backend-kata-haa0-umbrella-5zyd)).
 
 ## Interfaces
 
@@ -290,22 +290,33 @@ Run these from the clone or instance root. Every module supports `--help`.
 | `python -m tools.review_events.contradictions` | Manage agent contradictions (`list`, `propose`, `disposition`, `retract`, `promote`, backups) |
 | `python -m tools.review_events.learnings` | Manage attributed agent learnings (`list`, `record`, `disposition`, `retract`, backups) |
 | `python -m tools.context_index.cli` | Search index CLI: `build`, `status`, `search`, `find-conflicts`, `check-answer`, `get`, `get-many`, `outline`, `match-cards`, `catalog`, `evidence-render`, `evidence-check` |
-| `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
-| `python -m tools.store_audit` | Replay and verify all authority stores, the intake ledger, and newest backups |
 | `python -m tools.backups` / `python -m tools.instance_backup` | Inspect/prune daily store snapshots, or `create`/`verify`/`inspect` a portable whole-instance archive |
 | `python -m tools.retirement` | Verify legacy folder coverage against catalog receipts before archival ([context/retirement.md](context/retirement.md)) |
-| `python -m tools.evals` | Generate, run, and compare retrieval-quality evaluation scorecards |
 | `python -m tools.diagnostics.retrieval_log` | Report or prune opt-in body-free retrieval diagnostics (`tools/diagnostics/retrieval_log.py`) |
 | `python -m tools.schemas.export_schemas` | Regenerate or `--check` SQLite schema snapshots (`tools/schemas/export_schemas.py`) |
 | `python -m tools.package` | Package allowlisted toolkit files (`release-files.json`) into a clean instance zip |
-| `librarian-preflight` / `librarian-mcp` / `librarian-audit` | Instance preflight & index refresh, MCP server (stdio, or `--transport streamable-http`), and body-free MCP audit reporter |
+| `librarian-mcp` | MCP server (stdio, or `--transport streamable-http`) |
 | `python -m tools.container` | Container entrypoint: `bootstrap`, `verify-toolkit`, `intake`, `audit`, `mcp` ([context/containers.md](context/containers.md)) |
+
+## Operator checks (run on request)
+
+Run these only when the operator asks, after a publish, or when a task calls for a measurement; routine code changes
+and agent sessions do not need them.
+
+| Command | Purpose |
+| --- | --- |
+| `python -m tools.context_index.integrity` | Re-hash retained files against catalog ingest hashes (`audit [--record]`, `check PATH...`) |
+| `python -m tools.store_audit` | Replay and verify all authority stores, the intake ledger, and newest backups |
+| `python -m tools.evals` | Generate, run, and compare retrieval-quality evaluation scorecards |
+| `librarian-preflight` / `librarian-audit` | Instance preflight and index refresh, and the body-free MCP audit reporter |
+
+Measure retrieval quality across policy or selection changes with `python -m tools.evals` ([context/retrieval-evals.md](context/retrieval-evals.md)).
 
 ## Integrity audit and the no-hand-edit rule
 
 Files under `sources/`, extractions, and other registered roots are managed
 exclusively by intake. **Never edit, replace, move, or delete retained files by
-hand** — submit updates through intake instead. Schedule both read-only audits
+hand** — submit updates through intake instead. An operator can schedule both read-only audits
 nightly (`audit --record` flags affected documents as `integrity-changed`
 without taking the server offline; exit `0` clean, `1` mismatch, `2` error; full
 details in [context/integrity.md](context/integrity.md)):

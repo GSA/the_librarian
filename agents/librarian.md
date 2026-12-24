@@ -17,7 +17,7 @@ Use search for discovery (`find_conflicts` lists candidate numeric disagreements
 - `absent-partial`: only a subset of query terms is indexed
 - `present-uncombined`: all terms are indexed in separate sections
 
-Never edit files under an instance's data or source roots by hand; changes enter only through intake. Run `integrity audit --record` on a schedule (reads then mark affected documents `integrity-changed`) and report mismatches (see [context/integrity.md](../context/integrity.md)).
+Never edit files under an instance's data or source roots by hand; changes enter only through intake. Run `integrity audit --record` after a publish, or when the operator asks (reads then mark affected documents `integrity-changed`) and report mismatches (see [context/integrity.md](../context/integrity.md)).
 
 Explicitly refresh the derived index after selected content or manifest changes, and report refresh errors.
 
