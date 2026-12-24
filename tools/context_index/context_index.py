@@ -485,12 +485,22 @@ def recover_journal(path):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        roll_back_journal(path)
+    finally:
+        os.close(descriptor)
+
+
+def roll_back_journal(path):
+    """Roll back the hot journal beside ``path``. Only the holder of the publication lock may call this: a
+    second descriptor on the lock file cannot take it from its own process, so a publisher recovers here
+    rather than through ``recover_journal``."""
+    if not path.is_file() or not os.path.lexists(str(path) + "-journal"):
+        return
+    try:
         with closing(sqlite3.connect(path)) as connection:
             connection.execute("SELECT count(*) FROM sqlite_master").fetchall()
     except sqlite3.Error:
         pass
-    finally:
-        os.close(descriptor)
 
 
 def readonly(path):
@@ -650,6 +660,7 @@ def publication_lock(db):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             fail("Another build holds this database's publication lock; retry after it finishes")
+        roll_back_journal(db)  # an earlier publisher killed mid-transaction; readers cannot recover it for us
         yield
     finally:
         os.close(descriptor)

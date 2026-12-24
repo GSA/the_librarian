@@ -8,6 +8,10 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -17,6 +21,31 @@ from tools.context_index import context_index as index, proof_cache, renditions
 from tools.diagnostics import publish_benchmark as bench
 
 COUNT = 10
+
+# A publisher that dies mid-transaction: it spills dirty pages (and so the rollback journal) to disk, tells
+# the parent, and waits to be killed. SIGKILL runs no cleanup, so the journal stays hot.
+KILLED_PUBLISHER = """
+import sys, time
+from pathlib import Path
+from unittest import mock
+from tools.context_index import context_index as index, proof_cache, renditions
+root, manifest = Path(sys.argv[1]), Path(sys.argv[2])
+db = root / "tools/context_index/.local/index.sqlite3"
+real, calls = renditions.store_document, []
+def stall(connection, entry, engine):
+    real(connection, entry, engine)
+    calls.append(1)
+    if len(calls) == 2:
+        connection.execute("PRAGMA cache_size=1")
+        for n in range(3000):
+            connection.execute("INSERT INTO metadata VALUES (?,?)", (f"pad-{n}", "x" * 200))
+        print("ready", flush=True)
+        time.sleep(600)
+config, checksum = index.load_manifest(manifest, root)
+with mock.patch.object(proof_cache, "_now_ns", lambda: time.time_ns() + 3 * 10 ** 9), \
+        mock.patch.object(renditions, "store_document", stall), index.publication_lock(db):
+    index.build(root, manifest, db, config, checksum)
+"""
 
 
 def aged():
@@ -161,6 +190,37 @@ class IncrementalTests(unittest.TestCase):
             config, checksum = index.load_manifest(self.manifest, self.root)
             index.build(self.root, self.manifest, self.db, config, checksum)
         self.assertEqual(snapshot(self.db), published)
+
+    def test_build_recovers_the_journal_a_killed_publisher_left(self):
+        self.select(range(1, 6))
+        self.publish()
+        published = snapshot(self.db)
+        self.select(range(1, 9))
+        child = subprocess.Popen([sys.executable, "-c", KILLED_PUBLISHER, str(self.root), str(self.manifest)],
+                                 stdout=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parents[1])
+        self.addCleanup(child.stdout.close)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+        finally:
+            child.send_signal(signal.SIGKILL)
+            child.wait()
+        journal = Path(str(self.db) + "-journal")
+        self.assertTrue(journal.exists())
+        report = self.publish()  # no reader runs in between: the build itself recovers the journal
+        self.assertFalse(journal.exists())
+        self.assertIn(report["mode"], ("incremental", "clean"))
+        self.assertNotEqual(snapshot(self.db), published)
+        self.assertEqual(snapshot(self.db), self.clean_copy())
+
+    def test_a_reader_leaves_a_journal_alone_while_a_publisher_holds_the_lock(self):
+        self.select(range(1, 6))
+        self.publish()
+        journal = Path(str(self.db) + "-journal")
+        journal.write_bytes(b"\0" * 512)
+        with index.publication_lock(self.db), mock.patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+            index.recover_journal(self.db)
+        self.assertEqual(connect.call_count, 0)
+        self.assertTrue(journal.exists())
 
     def test_a_clean_build_is_the_fallback_when_the_engine_or_index_changed(self):
         self.select(range(1, 5))
