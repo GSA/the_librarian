@@ -20,7 +20,7 @@ from tests import test_intake_cohort as cohort_tests
 from tests.support import default_policy_hash
 from tests.test_intake import request
 from tools.catalog import catalog_store as catalog
-from tools.diagnostics.ingest_benchmark import fixture
+from tests.fixtures_catalog import fixture
 from tools.intake import adapters, cohort, runner, store
 from tools.intake.contracts import LedgerBusy
 

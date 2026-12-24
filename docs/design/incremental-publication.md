@@ -100,6 +100,4 @@ foreign-key constraints still apply). The full-text and section rows of unchange
 ## Evidence
 
 * Equality, no-op, fail-closed, interruption and reader tests: `tests/test_incremental_publication.py`.
-* Benchmark: `tools/diagnostics/incremental_publish_benchmark.py` (0/1/100 changes; incremental vs clean vs
-  a baseline checkout of main; warm/cold; samples; verified-document, extraction-open, bytes and
-  fallback counts; a total deadline, a durable JSONL log and an exit status). Results are recorded in Kata e284 and the PR.
+* Benchmark: a since-retired script (Kata wyj4) measured 0/1/100 changes, incremental vs clean, warm/cold. Results are recorded in Kata e284 and the PR.

@@ -2444,7 +2444,7 @@ class ScopePrecheckTests(QualifyCase):
         self.assertEqual(report["counts"]["out_of_scope"], {"entries": 0, "model_calls_skipped": 0})
 
     def test_the_generated_policy_covers_receipts_beyond_the_old_2500_enumeration(self):
-        from tools.diagnostics.catalog_lock_benchmark import seed
+        from tests.fixtures_catalog import seed
         seed(self.root, 2600)  # synthetic registrations D0..D2599; the cohort gets D2601..
         report = self._qualify(self.transport)
         receipts = {e["receipt_id"] for e in report["entries"] if "receipt_id" in e}

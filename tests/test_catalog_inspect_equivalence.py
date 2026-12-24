@@ -14,7 +14,7 @@ from tests.reference_inspect import reference_inspect
 from tools.catalog import catalog_store as catalog
 from tools.catalog import contracts, storage
 from tools.catalog.contracts import CatalogError
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 
 

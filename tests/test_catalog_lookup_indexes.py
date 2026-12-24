@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tools.catalog import catalog_store as catalog, storage
 from tools.catalog.contracts import CatalogError, _references, validate_graph, validate_records
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 from tests.reference_inspect import reference_inspect
 from tests.support import clone_release

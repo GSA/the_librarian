@@ -10,7 +10,7 @@ from unittest.mock import patch
 from tools import backups as snapshots
 from tools.catalog import backups as catalog_backups, catalog_store as catalog
 from tools.catalog.contracts import CatalogError
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 
 

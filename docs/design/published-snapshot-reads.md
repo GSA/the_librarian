@@ -43,5 +43,4 @@ one publication cycle with no manual `build`. An interim publication that fails 
 
 Implementation: `tools/context_index/snapshot.py` (`assess`), the index records the selection it was built
 from (`published_selection`), a per-document pin (`document_pins`) and `published_at` in its metadata.
-Tests: `tests/test_published_snapshot.py`, `tests/test_intake_cohort.py::AutoPublishTests`. The
-before/after measurement is `tools/diagnostics/snapshot_eval.py`.
+Tests: `tests/test_published_snapshot.py`, `tests/test_intake_cohort.py::AutoPublishTests`.

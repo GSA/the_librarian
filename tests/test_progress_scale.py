@@ -431,7 +431,7 @@ class CatalogTests(Case):
     def test_catalog_counts_are_unchanged_and_a_receipt_avoids_the_full_inspection(self):
         catalog.initialize(self.root)
         store.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+        from tests.fixtures_catalog import seed as seed_catalog
         seed_catalog(self.root, 30)
         storage._VALID_PAYLOADS.clear()
         full = progress.read_catalog(self.root)
@@ -447,7 +447,7 @@ class CatalogTests(Case):
 
     def test_a_catalog_changed_after_its_receipt_is_inspected_and_refused_when_corrupt(self):
         catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+        from tests.fixtures_catalog import seed as seed_catalog
         seed_catalog(self.root, 5)
         catalog.status(self.root)
         self.assertTrue(progress.read_catalog(self.root)["available"])
@@ -462,7 +462,7 @@ class CatalogTests(Case):
     @needs_dbpage
     def test_a_large_catalog_is_never_inspected_and_without_a_receipt_reports_unvalidated(self):
         catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+        from tests.fixtures_catalog import seed as seed_catalog
         seed_catalog(self.root, 5)
         progress._catalog_seen.clear()
         with mock.patch.object(progress, "INSPECT_LIMIT", 0), \
@@ -478,7 +478,7 @@ class CatalogTests(Case):
         """The byte-hash binding of a build without ``sqlite_dbpage`` costs a full serialize, which a
         large catalog's render must not pay (Kata 8as8): it reports unvalidated, receipt or not."""
         catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+        from tests.fixtures_catalog import seed as seed_catalog
         seed_catalog(self.root, 5)
         catalog.status(self.root)
         progress._catalog_seen.clear()
@@ -489,7 +489,7 @@ class CatalogTests(Case):
 
     def test_without_dbpage_a_small_catalog_is_vouched_for_by_its_byte_hash_receipt(self):
         catalog.initialize(self.root)
-        from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+        from tests.fixtures_catalog import seed as seed_catalog
         seed_catalog(self.root, 5)
         with without_dbpage(KeyedConnection):
             catalog.status(self.root)  # leaves a version 1 (byte hash) receipt

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from tools.catalog import catalog_store as catalog
 from tools.catalog.contracts import CatalogError
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 
 ROOT = Path(__file__).resolve().parents[1]

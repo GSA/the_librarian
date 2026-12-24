@@ -51,13 +51,5 @@ upload name); and reads every planned file as strict UTF-8 text within the uploa
 the upload code (`invalid_origin`, `invalid_request`, `type_mismatch`, `input_budget`) or `invalid_batch`.
 A long or unusual filename is made a valid upload name rather than refused.
 
-## Before/after eval
-
-`python3 tools/diagnostics/evidence_batch_eval.py --tree CHECKOUT [--metrics ...]` builds synthetic
-multi-revision batches in temporary instances, uses a fake reviewer and prints aggregate counts only: false
-`not-indexed` answers, qualified-count accuracy, acknowledge cursors on unsettled runs, origins labelled
-`declared-remote` for a `local-path` event, records left with several revisions selected after an older revision follows a selected newer one, and partial writes on malformed batches. Run it on an
-`origin/main` worktree and on the branch to compare; results belong in the Kata and the PR.
-
 Tests: `tests/test_intake_evidence_followup.py` (`OmissionRowTests`, `SupersessionTests`, `AcknowledgeTests`,
-`OriginTests`, `LineageTests`, `PreflightTests`, `OlderRevisionAfterNewerTests`, `EvalTests`).
+`OriginTests`, `LineageTests`, `PreflightTests`, `OlderRevisionAfterNewerTests`).

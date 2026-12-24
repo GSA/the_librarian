@@ -7,7 +7,7 @@ model-wait and extraction costs are unchanged.
 
 ## Where a publication spent its time
 
-Profiled on synthetic instances from `tools/diagnostics/publish_benchmark.py` (1,000 to 2,000
+Profiled on synthetic instances from the since-retired publish benchmark (`tests/fixtures_publish.py` keeps its fixture) (1,000 to 2,000
 selections, a shared 14-core host under load; shapes, not absolutes). A cold `cohort.publish` is one
 `standing-publish` stage that, besides the build, ran the same checks around it:
 

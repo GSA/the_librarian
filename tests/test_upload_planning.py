@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.catalog import catalog_store as catalog
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import runner, store, upload
 from tools.intake.contracts import IntakeError
 

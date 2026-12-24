@@ -13,7 +13,7 @@ from unittest import mock
 
 from tools import policy
 from tools.catalog import catalog_store as catalog
-from tools.diagnostics.catalog_lock_benchmark import seed
+from tests.fixtures_catalog import seed
 from tools.intake import cohort_review, store_busy
 from tools.intake.contracts import IntakeError
 
