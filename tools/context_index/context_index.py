@@ -204,9 +204,31 @@ def rendition_api(root=None):
     return types.SimpleNamespace(**api)
 
 
+_MANIFESTS = {}  # {(manifest sha256, root, policy hash): validated manifest as JSON text}
+
+
 def load_manifest(path, root=None):
+    """The validated manifest and its SHA-256. A manifest of tens of thousands of selections is validated
+    once per distinct (bytes, instance root, policy) in a process; a later load of the same bytes under the
+    same policy returns a fresh copy of that validated result (Kata e284: one publication loads it ~20 times)."""
     path = no_symlinks(path)
     raw = path.read_bytes()
+    try:
+        key = (digest(raw), str(root), policy.for_root(root)[1]) if root is not None else None
+    except ValueError:
+        key = None
+    kept = _MANIFESTS.get(key) if key is not None else None
+    if kept is not None:
+        return json.loads(kept), key[0]
+    config = _validated_manifest(raw, root)
+    if key is not None and len(raw) > 1024 * 1024:  # only the large ones are worth keeping
+        if len(_MANIFESTS) >= 4:
+            _MANIFESTS.clear()
+        _MANIFESTS[key] = json.dumps(config)
+    return config, digest(raw)
+
+
+def _validated_manifest(raw, root):
     config = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     fields(config, ("schema_version", "audience", "documents", "context_rules"),
            "Manifest", optional=("renditions",))
@@ -240,7 +262,7 @@ def load_manifest(path, root=None):
         validate_context(contexts, root=root)
         normalized[locator] = contexts
     config["context_rules"] = normalized
-    return config, digest(raw)
+    return config
 
 
 def validate_context(context, root=None):
@@ -445,12 +467,42 @@ def validate_db_path(root, value):
     return path
 
 
+def recover_journal(path):
+    """Roll back a hot rollback journal an interrupted in-place publication left beside ``path``.
+
+    A read-only connection cannot recover one, so it would fail until the next publication. When no
+    publisher holds the publication lock, a writable open rolls the interrupted transaction back, which
+    restores the last published generation exactly; with a live publisher nothing is touched."""
+    if not os.path.lexists(str(path) + "-journal"):
+        return
+    try:
+        import fcntl
+        descriptor = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_NOFOLLOW)
+    except (ImportError, OSError):
+        return
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchall()
+    except sqlite3.Error:
+        pass
+    finally:
+        os.close(descriptor)
+
+
 def readonly(path):
+    """The index read-only, holding one snapshot until it is closed, so an in-place publication that
+    commits meanwhile never shows this reader a mix of two generations (it waits, or falls back)."""
     if not path.is_file():
         fail(f"Index missing: {path}; run build")
+    recover_journal(path)
     connection = sqlite3.connect(f"file:{quote(str(path), safe='/')}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     try:
+        connection.execute("BEGIN")
         application_id = connection.execute("PRAGMA application_id").fetchone()[0]
         if application_id == SUPERSEDED_APPLICATION_ID:
             fail("Superseded FCTX index identity; explicit migration or re-initialization is required")
@@ -465,8 +517,19 @@ def readonly(path):
     return connection
 
 
+def incremental_identity(root, config, db, review_snapshot, stamps):
+    """The rendition identity of ``config`` verifying only what differs from the published index at ``db``
+    (``renditions.delta_inputs``), or None when the index cannot be updated in place."""
+    try:
+        published, recorded = incremental_base(root, config, db)
+        return renditions.delta_inputs(root, config, rendition_api(root), published, recorded,
+                                       review_snapshot, stamps=stamps).identity
+    except renditions.NotIncremental:
+        return None
+
+
 def metadata_expected(root, manifest_hash, config=None, rendition_identity=None, review_snapshot=None,
-                      *, pinned=False, cache_db=None):
+                      *, pinned=False, cache_db=None, incremental_db=None):
     """The metadata a fresh index carries.
 
     The rendition identity is by default verified in full (every selected file opened and re-hashed:
@@ -488,10 +551,18 @@ def metadata_expected(root, manifest_hash, config=None, rendition_identity=None,
             rendition_identity = (compute() if cache_db is None
                                   else proof_cache.identity(root, config or {}, cache_db, compute))
         else:
-            rendition_identity = proof_cache.verified(
-                root, config or {}, lambda stamps: renditions.inputs(
-                    root, config or {}, rendition_api(root), review_snapshot=review_snapshot, keep=False,
-                    stamps=stamps)[1], bypass=review_snapshot is not None)
+            def verify(stamps):
+                # With the published index named, verify only what differs from it (Kata e284); any doubt
+                # is the full verification of every selected file, as before.
+                found = (incremental_identity(root, config or {}, incremental_db, review_snapshot, stamps)
+                         if incremental_db is not None and config and config.get("renditions") else None)
+                if found is not None:
+                    return found
+                stamps.__init__()  # whatever the attempt stamped is not a full verification's
+                return renditions.inputs(root, config or {}, rendition_api(root), review_snapshot=review_snapshot,
+                                         keep=False, stamps=stamps)[1]
+            rendition_identity = proof_cache.verified(root, config or {}, verify,
+                                                      bypass=review_snapshot is not None)
     return {
         "schema_version": str(SCHEMA), "engine_fingerprint": engine_fingerprint(),
         "manifest_hash": manifest_hash, "corpus_root": corpus_root,
@@ -511,8 +582,11 @@ def get_section(connection, locator, root=None):
     return row
 
 
-def validate_contexts(connection, config, root=None):
-    for document in [*config["documents"], *config.get("renditions", [])]:
+def validate_contexts(connection, config, root=None, paths=None):
+    """Every context locator of the selection resolves; with ``paths`` only those renditions' (the
+    maintained documents they point at are unchanged in an in-place update, and checked in full)."""
+    for document in [*config["documents"], *(item for item in config.get("renditions", [])
+                                              if paths is None or item["path"] in paths)]:
         for locator in document["context"]:
             get_section(connection, locator, root)
     for locator, contexts in config["context_rules"].items():
@@ -537,6 +611,7 @@ CREATE TABLE sections (
 CREATE TABLE aliases (locator TEXT PRIMARY KEY, section_id INTEGER REFERENCES sections(id));
 CREATE TABLE rendition_documents (path TEXT PRIMARY KEY REFERENCES documents(path), payload TEXT NOT NULL);
 CREATE TABLE document_pins (path TEXT PRIMARY KEY REFERENCES documents(path), pin TEXT NOT NULL);
+CREATE TABLE document_stamps (path TEXT PRIMARY KEY REFERENCES documents(path), stamps TEXT NOT NULL);
 CREATE TABLE published_selection (config TEXT NOT NULL);
 CREATE TABLE rendition_locations (locator TEXT PRIMARY KEY REFERENCES sections(locator), payload TEXT NOT NULL);
 CREATE TABLE document_confidence (
@@ -580,11 +655,159 @@ def publication_lock(db):
         os.close(descriptor)
 
 
-def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
+FULL_BUILD = "LIBRARIAN_FULL_BUILD"  # set to 1 to publish with a clean build only (the escape hatch)
+FRAGMENTED = 0.25  # free pages beyond this share of the file make the next publication a clean build
+LOCK_WAIT = 20  # seconds an in-place publication waits for readers to leave before it falls back
+
+
+def build(root, manifest, db, config, manifest_hash, *, publication_guard=None, clean=False):
+    """Publish the index: update the published one in place when only some selections changed, else build a
+    clean one beside it and swap it in. ``publication`` in the result says which, why not, and how much was
+    written. Both paths verify the same inputs and refuse the same changes (Kata e284; docs/design/incremental-publication.md)."""
     review_snapshot = (load_event_reader().read_snapshot(root, full=True)
                        if any(item["format"] == "docling" for item in config.get("renditions", []))
                        else None)
     computation = proof_cache.Computation(root, config)
+    fallback = "clean build requested" if clean or os.environ.get(FULL_BUILD) == "1" else None
+    if fallback is None:
+        try:
+            return _update_in_place(root, manifest, db, config, manifest_hash, review_snapshot, publication_guard)
+        except renditions.NotIncremental as error:
+            fallback = str(error)
+    return _clean_build(root, manifest, db, config, manifest_hash, review_snapshot, computation,
+                        publication_guard, fallback)
+
+
+def incremental_base(root, config, db):
+    """``(published selection, {path: (pin, stamps)})`` of the published index when it can be updated in
+    place for ``config``, else ``renditions.NotIncremental`` with the reason (the visible fallback).
+
+    Only the selected renditions may differ. A changed engine, schema, policy, audience or corpus root, a
+    changed maintained document or context rule, a missing or fragmented index, or one built before
+    per-document stamps existed is a clean build."""
+    fall = renditions.NotIncremental
+    if not db.is_file():
+        raise fall("no published index")
+    try:
+        connection = readonly(db)
+    except (IndexError_, sqlite3.Error) as error:
+        raise fall("published index unreadable: " + str(error)[:120]) from error
+    with closing(connection):
+        missing = schema_reasons(connection) or ([] if has_table(connection, "document_stamps")
+                                                   else ["document stamps missing"])
+        if missing:
+            raise fall(missing[0])
+        pages = connection.execute("PRAGMA page_count").fetchone()[0]
+        if pages and connection.execute("PRAGMA freelist_count").fetchone()[0] / pages > FRAGMENTED:
+            raise fall("published index fragmented")
+        actual = dict(connection.execute("SELECT key,value FROM metadata"))
+        expected = metadata_expected(root, "", config, rendition_identity="")
+        for key in expected:
+            if key not in ("manifest_hash", "rendition_identity") and actual.get(key) != expected[key]:
+                raise fall(f"{key} changed")
+        row = connection.execute("SELECT config FROM published_selection").fetchone()
+        published = json.loads(row[0]) if row else None
+        if published is None:
+            raise fall("published selection missing")
+        rest = lambda value: {key: item for key, item in value.items() if key != "renditions"}
+        if rest(published) != rest(config):
+            raise fall("maintained documents or context rules changed")
+        stored = dict(connection.execute(
+            "SELECT path,hash FROM documents WHERE path NOT IN (SELECT path FROM rendition_documents)"))
+        if stored != snapshot_hashes(root, config):
+            raise fall("maintained document changed")
+        recorded = {path: (pin, stamps) for path, pin, stamps in connection.execute(
+            "SELECT p.path,p.pin,s.stamps FROM document_pins p JOIN document_stamps s ON s.path=p.path")}
+    return published, recorded
+
+
+def _update_in_place(root, manifest, db, config, manifest_hash, review_snapshot, publication_guard):
+    """Replace only the changed documents' rows of the published index in one transaction.
+
+    The transaction commits through SQLite's rollback journal, so it is atomic and durable: readers see the
+    previous generation until the commit and the new one after it, and an interruption leaves a journal that
+    the next open rolls back (``recover_journal``). Everything the clean build checks before it swaps is
+    checked before this commits; a failed check rolls back and leaves the last good generation published."""
+    api = rendition_api(root)
+    published, recorded = incremental_base(root, config, db)
+    verification = proof_cache.Computation(root, config, "verified")
+    stamps = proof_cache.Stamps()
+    try:
+        delta = renditions.delta_inputs(root, config, api, published, recorded, review_snapshot, stamps=stamps)
+    except (IndexError_, ValueError, OSError):
+        refuse_changed_files(root, config)
+        raise
+    proof_cache.remember(verification, delta.identity, stamps)
+    expected = metadata_expected(root, manifest_hash, config, delta.identity, review_snapshot)
+    hashes = snapshot_hashes(root, config)
+    selection = json.dumps(config, sort_keys=True)
+    dropped = {*delta.removed, *delta.changed}
+    counts = {"documents_written": len(delta.kept), "documents_removed": len(delta.removed),
+              "documents_unchanged": delta.unchanged}
+    no_symlinks(db)
+    connection = sqlite3.connect(db, timeout=LOCK_WAIT, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA cache_size=-262144")  # a spill needs the exclusive lock readers can hold
+        connection.execute("BEGIN IMMEDIATE")
+        actual = dict(connection.execute("SELECT key,value FROM metadata"))
+        if (connection.execute("SELECT config FROM published_selection").fetchone()[0] != json.dumps(published, sort_keys=True)):
+            raise renditions.NotIncremental("published selection changed while updating")
+        drop, add = renditions.plan_superseded(connection, delta.superseded, dropped)
+        unchanged = (not dropped and not delta.kept and not drop and not add
+                     and json.dumps(published, sort_keys=True) == selection
+                     and all(actual.get(key) == value for key, value in expected.items()))
+        if unchanged:
+            connection.execute("ROLLBACK")
+        else:
+            connection.executemany("DELETE FROM superseded_receipts WHERE receipt_id=?", [(key,) for key in drop])
+            renditions.remove_documents(connection, dropped)
+            for entry in delta.kept:
+                renditions.store_document(connection, entry, api)
+            connection.executemany(renditions.SUPERSEDED_INSERT, add)
+            connection.execute("DELETE FROM published_selection")
+            connection.execute("INSERT INTO published_selection VALUES (?)", (selection,))
+            connection.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)", expected.items())
+            connection.execute("INSERT OR REPLACE INTO metadata VALUES ('published_at',?)",
+                               (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
+            validate_contexts(connection, config, root, {*delta.changed})
+            total = len(config["documents"]) + len(config.get("renditions", []))
+            if connection.execute("SELECT count(*) FROM documents").fetchone()[0] != total:
+                fail("Index document count differs from the selection")
+            if load_manifest(manifest, root)[1] != manifest_hash:
+                fail("Manifest changed during build; prior index preserved, retry build")
+            if (snapshot_hashes(root, config) != hashes
+                    or metadata_expected(root, manifest_hash, config) != expected):
+                fail("Source, engine, or coverage inputs changed during build; prior index preserved, retry build")
+            if publication_guard is not None:
+                publication_guard()
+            connection.execute("COMMIT")
+    except sqlite3.OperationalError as error:
+        _rollback(connection)
+        raise renditions.NotIncremental("in-place update unavailable: " + str(error)[:80]) from error
+    except BaseException:
+        _rollback(connection)
+        raise
+    finally:
+        connection.close()
+    if not unchanged:
+        proof_cache.Computation(root, config).store(db, delta.identity)
+    with closing(readonly(db)) as reader:
+        reported = count_index(reader)
+    return envelope(command="build", fresh=True, database=str(db), root=root, **reported,
+                    publication={"mode": "unchanged" if unchanged else "incremental", "fallback": None, **counts})
+
+
+def _rollback(connection):
+    try:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+def _clean_build(root, manifest, db, config, manifest_hash, review_snapshot, computation, publication_guard, fallback):
     # This is the one full verification of the selected files; what it read is stamped so the checks
     # around the build can prove nothing changed without reading every file again (Kata 09np).
     verification = proof_cache.Computation(root, config, "verified")
@@ -686,7 +909,9 @@ def build(root, manifest, db, config, manifest_hash, *, publication_guard=None):
         os.replace(temporary, db)
         # Readers reuse this identity while the stores it was read from keep their file identity.
         computation.store(db, rendition_identity)
-        return envelope(command="build", fresh=True, database=str(db), root=root, **counts)
+        return envelope(command="build", fresh=True, database=str(db), root=root, **counts,
+                        publication={"mode": "clean", "fallback": fallback, "documents_written": len(selected),
+                                     "documents_removed": None, "documents_unchanged": 0})
     finally:
         if connection is not None:
             connection.close()

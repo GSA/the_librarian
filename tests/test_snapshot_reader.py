@@ -61,7 +61,8 @@ class Selected(Rendition):
 
         def swapped(selection):
             time.sleep(1.1)  # published_at has one-second resolution
-            self.build()
+            with mock.patch.dict("os.environ", {index.FULL_BUILD: "1"}):  # a whole new generation swapped in
+                self.build()
             return real(selection)
         with mock.patch.object(cli.Selection, "recheck", swapped):
             code, out, err = self.cli("review-events")
