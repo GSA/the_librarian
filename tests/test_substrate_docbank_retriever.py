@@ -238,6 +238,15 @@ class SnapshotTests(DaemonCase):
         self.assertEqual((found.details["uncovered_documents"], found.details["uncovered_paths"]), (1, [old]))
         self.assertNotIn(old, {hit.locator.partition("#")[0] for hit in found.hits})
 
+    def test_a_bad_binding_is_refused_even_when_a_later_receipt_holds_its_node(self):
+        first, second = docbank_snapshot.load(self.fixture.db)["documents"]
+        early = {**first, "receipt_id": "D1", "path": "early.md", "version_id": "nope"}
+        late = {**first, "receipt_id": "D9"}
+        with self.assertRaises(RetrieverFailure):
+            docbank_snapshot._one_per_node([early, late, second])
+        with self.assertRaises(RetrieverFailure):  # one version bound twice is not a node collision
+            docbank_snapshot._one_per_node([{**first, "path": "other.md"}, first, second])
+
     def test_a_snapshot_written_with_floors_still_loads(self):
         path = docbank_snapshot.location(self.fixture.db)
         record = docbank_snapshot.load(self.fixture.db)

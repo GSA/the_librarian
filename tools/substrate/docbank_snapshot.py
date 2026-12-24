@@ -38,13 +38,13 @@ def _refuse(message):
     return RetrieverFailure(SNAPSHOT_REFUSED, message)
 
 
-def check(documents):
-    """Refuse ambiguous bindings: a malformed or repeated version ID, or a repeated node or path."""
+def check(documents, *, nodes_once=True):
+    """Refuse ambiguous bindings: a malformed or repeated version ID or path, and (``nodes_once``) a repeated node."""
     versions, nodes, paths = set(), set(), set()
     for item in documents:
         if not isinstance(item.get("version_id"), str) or UUID4.fullmatch(item["version_id"]) is None:
             raise _refuse("A docbank version ID is not a canonical UUIDv4")
-        if item["version_id"] in versions or item["node_id"] in nodes or item["path"] in paths:
+        if item["version_id"] in versions or (nodes_once and item["node_id"] in nodes) or item["path"] in paths:
             raise _refuse("Two selected renditions share a docbank version, node or path")
         versions.add(item["version_id"]), nodes.add(item["node_id"]), paths.add(item["path"])
 
@@ -55,7 +55,8 @@ def _receipt_number(receipt_id):
 
 def _one_per_node(documents):
     """``(documents, uncovered paths)``: docbank accepts one version per node in a fence, so the later receipt of a
-    node is fenced and the others are reported uncovered. Repeated version IDs or paths still reach ``check``."""
+    node is fenced and the others are reported uncovered. Every candidate's version ID and path are validated first, so a bad binding is never hidden by a later receipt."""
+    check(documents, nodes_once=False)
     seen = {}
     for item in documents:
         held = seen.get(item["node_id"])
