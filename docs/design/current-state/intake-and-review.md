@@ -318,7 +318,7 @@
   line, so a newer edition outranks a stale copy (`test_equally_ranked_editions_resolve_to_the_newest_receipt_not_the_lowest_path`); `get` pieces, compact `documents` (`qualified-compact-v2`) and
   `get_many` documents (`qualified-many-*-v2`) carry the full label, and each read has a
   top-level `confidence` block with the worst level and each present reason's explanation and
-  correction. `status` (and intake progress) report `confidence: {normal, low, low_reasons}`;
+  correction. `status --statistics` reports `confidence: {normal, low, low_reasons}` (`status` and intake progress, `{normal, low}`);
   the catalog has no label. An index built before this change is stale (engine fingerprint, and
   `confidence schema missing; run build`) and is rebuilt once. A reviewer `defer` still holds
   (`standing-deferred-reviewer-deferred`) unless the operator opts in with

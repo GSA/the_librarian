@@ -167,7 +167,7 @@ Add `--audit-log --agent-label <agent>` to record full-text MCP access logs in
 are in [tools/context-mcp/README.md](tools/context-mcp/README.md).
 
 Exposed MCP tools:
-- `status(as_of?)` — check index freshness, confidence counts, claim corrections, document counts by validity, and integrity flags.
+- `status(as_of?, statistics?)` — check index freshness, document and confidence-level counts, claim corrections, document counts by validity, and integrity flags. It reads no section, so it is cheap to poll; `statistics=true` adds exact section and low-confidence-reason counts, which scans every section ([details](docs/design/status-statistics.md)).
 - `search(query, limit?, path?, low_confidence?, as_of?)` — keyword search across indexed sections (`low_confidence`: `"include"`, `"last"`, or `"exclude"`). Follow hits with `get` before citing.
 - `find_conflicts(query, limit?, path?)` — candidate numeric disagreements (money, percentages, durations, dates) among the literal search hits (at most 20), grouped with locators, source hashes, quoted sentences (`{untrusted_text: ...}`), ingestion times and confidence. Read-only and model-free; candidates are not verified contradictions ([details](tools/context-mcp/README.md#numeric-conflict-candidates)).
 - `check_answer(answer, citations[], as_of?)` — check a drafted answer's quotes and figures against the cited locators; each claim is `supported`, `unsupported`, `ambiguous` or `stale` ([details](context/answer-check.md)).

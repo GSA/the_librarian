@@ -93,7 +93,7 @@ def render_text(report):
     index = report["index"]
     if index.get("available"):
         lines.append(f"index: {'fresh' if index['fresh'] else 'STALE'}; documents="
-                     f"{index['indexed']['documents']} sections={index['indexed']['sections']}; "
+                     f"{index['indexed']['documents']}; "
                      f"selected documents={index['selected']['documents']} "
                      f"renditions={index['selected']['renditions']}")
         lines.extend(integrity_lines(index.get("integrity")))
@@ -169,7 +169,6 @@ def render_html(report):
         parts.append(f'<h2>Index</h2><div class="cards"><div class="card {tone}"><b>'
                      f'{"fresh" if index["fresh"] else "stale"}</b>freshness</div>'
                      f'<div class="card"><b>{index["indexed"]["documents"]}</b>indexed documents</div>'
-                     f'<div class="card"><b>{index["indexed"]["sections"]}</b>indexed sections</div>'
                      f'<div class="card"><b>{index["selected"]["documents"]}</b>selected documents</div>'
                      f'<div class="card"><b>{index["selected"]["renditions"]}</b>selected renditions</div></div>')
         if index["reasons"]:

@@ -389,9 +389,9 @@ def create_server(config: Config) -> MCPServer:
     )
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
-    async def status(as_of: AsOf | None = None) -> TextContent:
-        """Check selected document-index freshness (fresh stays true while documents are only pending or individually stale; pending_documents, pending_paths, stale_documents, stale_paths and index_published_at say what the snapshot lacks), document counts by confidence level, superseded_receipts count, claim-correction counts, document counts by validity (current, expired, not_yet_effective on as_of, default today UTC) and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
-        return await reader.read("status", flags(as_of=as_of), config.max_output_chars)
+    async def status(as_of: AsOf | None = None, statistics: bool = False) -> TextContent:
+        """Check selected document-index freshness (fresh stays true while documents are only pending or individually stale; pending_documents, pending_paths, stale_documents, stale_paths and index_published_at say what the snapshot lacks), document counts by confidence level (no section is read, so status is cheap enough to poll; statistics=true also returns exact section and low-confidence-reason counts of the published snapshot, which scans every section and can take far longer on a large index), superseded_receipts count, claim-correction counts, document counts by validity (current, expired, not_yet_effective on as_of, default today UTC) and the recorded integrity audit (documents whose retained files changed since ingest); not catalog/event-store health."""
+        return await reader.read("status", flags(as_of=as_of, statistics=statistics), config.max_output_chars)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)
     async def search(
