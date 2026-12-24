@@ -5,7 +5,7 @@ Start from the original task, repository instructions, and authorized context. V
 Before implementation, identify:
 - Intended outcome and acceptance criteria
 - Governing evidence and affected components
-- Material unknowns and verification commands
+- Material unknowns
 
 Search code for technical facts and consult the Librarian for business context before asking operators. Keep design, implementation, and execution readiness distinct, and record consequential assumptions with their revisit triggers.
 

@@ -318,7 +318,7 @@
   line, so a newer edition outranks a stale copy (`test_equally_ranked_editions_resolve_to_the_newest_receipt_not_the_lowest_path`); `get` pieces, compact `documents` (`qualified-compact-v2`) and
   `get_many` documents (`qualified-many-*-v2`) carry the full label, and each read has a
   top-level `confidence` block with the worst level and each present reason's explanation and
-  correction. `status` (and intake progress) report `confidence: {normal, low, low_reasons}`;
+  correction. `status --statistics` reports `confidence: {normal, low, low_reasons}` (`status` and intake progress, `{normal, low}`);
   the catalog has no label. An index built before this change is stale (engine fingerprint, and
   `confidence schema missing; run build`) and is rebuilt once. A reviewer `defer` still holds
   (`standing-deferred-reviewer-deferred`) unless the operator opts in with
@@ -627,7 +627,7 @@
   are an invalid reply) to the same sorted explicit list that is pinned, so the findings bytes,
   the standing check and the events are identical to the list form, and a gap stays an
   uninspected record. The list is self-attested in either form. The default stays `list`
-  pending the owner-run A/B (`tools/diagnostics/inspection_form_ab.py`). Evidence:
+  pending an owner-run A/B on real renditions (the harness was retired, Kata wyj4). Evidence:
   `tests/test_throttle.py`, `tests/test_intake_cohort.py::ThroughputTests` (identical entries,
   findings, events, ledger and manifest across adaptive/fixed and list/ranges against a counting
   stub; restart with zero calls), `tests/test_model_review.py::RangeFindingsTests`.
@@ -651,9 +651,9 @@
   entry's receipt request with its summary, reused for its acknowledgment only when the stage has
   `succeeded` (a terminal status), then the chain heads of the extraction and registration. The storage-root validation is reused for an identical policy, with
   the symlink walk done once per path component. Hashing is about 1% of a replay;
-  the MIME HTML and transcript parsers in `classify` are the floor. Measured with
-  `ingest_benchmark.py --replay`: 11 to 5 ms per file, identical report digest.
-  Evidence: `tests/test_intake_cohort.py::ReplayTests` (an unchanged replay reports what the first ingest did; the open count is measured by the benchmark, not asserted),
+  the MIME HTML and transcript parsers in `classify` are the floor. Measured with the
+  since-retired ingest benchmark replay: 11 to 5 ms per file, identical report digest.
+  Evidence: `tests/test_intake_cohort.py::ReplayTests` (an unchanged replay reports what the first ingest did; the open count is not asserted),
   `tests/test_policy_isolation.py::StorageRootChecksAreCheapButNotWeaker`.
 - **Parse worker processes (Kata q868).** `ingest` reads, hashes and parses text-family files in
   `--parse-workers` spawned processes (`tools/intake/parse_pool.py`) while the one writer commits; the
@@ -807,7 +807,7 @@
   comparison. `renditions.inputs` ran 9 times per publish and now runs 7; an
   unchanged re-publish ran it twice and now once. Nothing a publish verifies is
   skipped: every selection is still fully re-validated by each remaining call.
-  Measured with `tools/diagnostics/publish_benchmark.py` on synthetic text
+  Measured with the since-retired publish benchmark on synthetic text
   selections (host shared, ratios more reliable than seconds): first publish
   44 s before and 34 s after at 5,000 selections (a loaded run: 143 s before,
   34 s after); unchanged re-publish 9.7 s before and 1.9 s after; after, at
@@ -819,7 +819,7 @@
   publish 220 s, unchanged re-publish 32 s, peak memory 3.6 GB. At the 75,000 cap (Kata qzya,
   same synthetic benchmark, shared 14-core host, load average 1-6): first publish 218 s,
   unchanged re-publish 35 s, peak memory 3.1 GB; the per-select manifest append
-  (`tools/diagnostics/selection_manifest_benchmark.py --selections 75000`) stays flat, 7 ms
+  (the since-retired selection-manifest benchmark at 75,000 selections) stays flat, 7 ms
   to 15,000 entries and 15-30 ms per select from 20,000 to 75,000 as host load varied. The
   cap change and the code edits change `engine_fingerprint` (it hashes `renditions.py`, `qualification.py`,
   `context_index.py` and `policy.py`), so every existing index is stale once

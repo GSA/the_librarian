@@ -23,24 +23,7 @@ only the request they select. Finishing or correcting the work does not remove t
 it does not clear that failure. History is never rewritten: this change does not edit a ledger or
 delete a request.
 
-## Pre-upgrade check for an installation
-
-Run this read-only query against each intake ledger (`.local/intake/intake.sqlite3` under the
-instance root) before upgrading:
-
-```sh
-sqlite3 -readonly .local/intake/intake.sqlite3 \
-  "SELECT s.correlation_id, s.stage_id, s.status FROM stages s JOIN requests r USING(correlation_id)
-   WHERE CAST(r.raw AS TEXT) LIKE '%docling-prepare%' OR CAST(r.raw AS TEXT) LIKE '%docling-verify%'
-      OR CAST(r.raw AS TEXT) LIKE '%docling-register%'"
-```
-
-- No rows: upgrade.
-- Any rows, finished or open: the ledger fails `audit` and `progress` after the upgrade whatever
-  happens to those requests. Keep the old release for that ledger until its work is done, or back up
-  and archive the ledger with the operator's usual backup and initialize a fresh one on the new
-  release. Open work is re-staged there with `extract-prepare` and `extract-register`
-  (`--format pdf` or `image`) as a new request; do not set `correction_of` to a request that the fresh
-  ledger does not hold.
-
-The owner's check of the local deployed ledger found no `docling-*` stage IDs on 2026-12-17.
+A ledger that still holds such a request fails `audit` and `progress` whatever happens to the work. Back up
+and archive that ledger and initialize a fresh one; re-stage open work with `extract-prepare` and
+`extract-register` (`--format pdf` or `image`) as a new request, and do not set `correction_of` to a request the
+fresh ledger does not hold.

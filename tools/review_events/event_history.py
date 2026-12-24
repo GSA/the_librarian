@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 import uuid
 
 from tools.file_identity import file_identity, file_key
@@ -257,6 +258,10 @@ class StoredHistory:
 # with its exact message.
 _MEMO = {}
 _MEMO_LOCK = threading.RLock()
+# {path: key} of stores this process replayed in full whose file has not changed since (Kata e284): a later
+# ``full`` request for the very same file identity is served from that replay, not repeated.
+_REPLAYED = {}
+_REPLAY_RACY_NS = 2_000_000_000
 _MEMO_LIMIT = 8
 
 
@@ -269,6 +274,7 @@ def clear_memo():
 def forget(path):
     with _MEMO_LOCK:
         _MEMO.pop(path, None)
+        _REPLAYED.pop(path, None)
 
 
 RECEIPT = "read-validation.json"
@@ -490,7 +496,13 @@ def view(connection, root=None, *, reuse=False, full=False, materialize=True, re
         schema_fingerprint = fingerprint(store_schema(root))
         key = (identity, schema_fingerprint)
         with _MEMO_LOCK:
-            entry = None if full else _MEMO.get(path)
+            # A full replay already done by this process of this exact file (device, inode, size, mtime, ctime
+            # and SQLite's change counter all equal, and not so new that a same-tick rewrite could match) is
+            # not repeated within the process.
+            entry = _MEMO.get(path)
+            if full and not (entry is not None and entry[0] == key and _REPLAYED.get(path) == key
+                             and identity[4] < time.time_ns() - _REPLAY_RACY_NS):
+                entry = None
             if entry is None and not full:
                 entry = _recall(connection, root, path, identity, schema_fingerprint)
             if entry is not None and entry[0] == key:
@@ -525,6 +537,8 @@ def view(connection, root=None, *, reuse=False, full=False, materialize=True, re
             raise
         history = History(events)
         if _binding(connection) == binding:
+            if full:
+                _REPLAYED[path] = key
             _remember(path, key, dict(state), history)
             _write_receipt(path, _receipt_binding(identity, schema_fingerprint), state)
         return _served(state, history, materialize) if _binding(connection) == binding else (

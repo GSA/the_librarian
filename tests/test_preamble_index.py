@@ -1,17 +1,14 @@
 """Markdown preambles are indexed so ``page-<n>`` and ``line-<n>`` citations resolve (Kata a2kx).
 
 Synthetic paged, headingless, empty and multi-heading documents are read through search, get and citation
-resolution. ``tests/preamble_eval.py`` prints the before/after report; ``preamble_eval_before.json`` is its run on
-the commit before preamble indexing and ``preamble_eval_after.json`` the committed result of this change."""
-import json
-from pathlib import Path
-
-from tests import preamble_eval
+resolution."""
 from tests.docbank_anchor_fixture import cases
 from tests.support import WorkspaceCase
 from tools.context_index import context_index as index, packets, resolution
 
-HERE = Path(__file__).parent
+MULTI = ("Overview line one about quarterly zebra planning.\nOverview line two continues the planning.\n\n"
+         "# Guide\n\nGuide body about planning.\n\n## Notes\n\nFirst notes.\n\n## Notes\n\nSecond notes.\n")
+HEADED = "# Only Headings\n\nNo text comes first here, only a zebra heading body.\n"
 FIXTURE = {name: text for name, text, _ in cases()}
 
 
@@ -50,7 +47,7 @@ class PreambleCitationsResolve(Indexed):
                 self.assertEqual((piece["text"].strip(), piece["line_start"], piece["line_end"]), (text, number, number))
 
     def test_a_multi_heading_preamble_cites_its_lines_and_leaves_the_heading_targets_alone(self):
-        connection = self.indexed(multi=preamble_eval.MULTI)
+        connection = self.indexed(multi=MULTI)
         self.assertEqual(self.resolve(connection, "multi", "line-2")["resolved_locator"], "documents/multi.md#line-2")
         self.assertEqual(self.resolve(connection, "multi", "line-3")["status"], "missing")  # a blank line
         piece, = self.get(connection, "multi", "line-2")["pieces"]
@@ -84,7 +81,7 @@ class PreambleCitationsResolve(Indexed):
                     self.assertEqual(found["status"], "resolved")
 
     def test_empty_blank_and_heading_first_documents_have_no_preamble_to_cite(self):
-        connection = self.indexed(empty="", blank="\n  \n\n", headed=preamble_eval.HEADED)
+        connection = self.indexed(empty="", blank="\n  \n\n", headed=HEADED)
         for name, anchor in (("empty", "line-1"), ("empty", "page-1"), ("blank", "line-2"), ("headed", "line-1")):
             with self.subTest(name=name, anchor=anchor):
                 self.assertEqual(self.resolve(connection, name, anchor)["status"], "missing")
@@ -93,7 +90,7 @@ class PreambleCitationsResolve(Indexed):
         self.assertEqual(self.resolve(connection, "headed", "only-headings")["status"], "resolved")
 
     def test_a_missing_or_wrong_target_is_refused_not_guessed(self):
-        connection = self.indexed(multi=preamble_eval.MULTI)
+        connection = self.indexed(multi=MULTI)
         for anchor in ("line-9", "page-1", "line-0", "line-"):
             with self.subTest(anchor=anchor):
                 self.assertEqual(self.resolve(connection, "multi", anchor)["status"], "missing")
@@ -101,10 +98,10 @@ class PreambleCitationsResolve(Indexed):
                     self.get(connection, "multi", anchor)
 
     def test_a_preamble_citation_pinned_to_old_text_is_stale_and_returns_no_text(self):
-        old = self.indexed(multi=preamble_eval.MULTI)
+        old = self.indexed(multi=MULTI)
         pinned = self.resolve(old, "multi", "line-1")["content_sha256"]
         old_source = old.execute("SELECT hash FROM documents").fetchone()[0]
-        edited = preamble_eval.MULTI.replace("quarterly zebra planning", "yearly zebra planning")
+        edited = MULTI.replace("quarterly zebra planning", "yearly zebra planning")
         current = self.indexed(multi=edited)
         found = self.resolve(current, "multi", "line-1", expected_content_sha256=pinned)
         self.assertEqual((found["status"], "content_sha256" in found), ("stale", False))
@@ -163,7 +160,7 @@ class PreambleCitationsResolve(Indexed):
 
 class PreambleSearch(Indexed):
     def test_a_hit_in_a_preamble_names_its_line_and_the_document_is_not_listed_twice(self):
-        connection = self.indexed(multi=preamble_eval.MULTI)
+        connection = self.indexed(multi=MULTI)
         self.assertEqual(self.search(connection, "zebra planning"), ["documents/multi.md#line-1"])
         hit, = index.search(connection, "zebra planning", 5, None, root=self.root)["hits"]
         self.assertEqual((hit["line_start"], hit["line_end"]), (1, 1))
@@ -182,31 +179,7 @@ class PreambleSearch(Indexed):
         self.assertEqual(self.search(connection, "third page ends"), ["documents/paged.md#page-3"])
 
     def test_a_search_scoped_to_one_document_and_absence_reports_still_work(self):
-        connection = self.indexed(multi=preamble_eval.MULTI, other=preamble_eval.HEADED)
+        connection = self.indexed(multi=MULTI, other=HEADED)
         self.assertEqual(self.search(connection, "zebra", "documents/other.md"), ["documents/other.md#only-headings"])
         result = index.search(connection, "zzqqxx", 5, None, root=self.root)
         self.assertEqual((result["hits"], result["absence"]["classification"]), ([], "absent-corpus"))
-
-
-class BeforeAndAfterEval(WorkspaceCase):
-    @classmethod
-    def load(cls, name):
-        return json.loads((HERE / name).read_text())
-
-    def test_the_committed_after_report_is_what_the_current_code_gives(self):
-        self.assertEqual(preamble_eval.report(), self.load("preamble_eval_after.json"))
-
-    def test_only_preamble_citations_changed_and_every_heading_and_document_target_is_unchanged(self):
-        before, after = self.load("preamble_eval_before.json"), self.load("preamble_eval_after.json")
-        changed = {locator for locator in after["citations"] if after["citations"][locator] != before["citations"][locator]}
-        self.assertTrue(changed)
-        for locator in changed:
-            with self.subTest(locator=locator):
-                self.assertRegex(locator, r"#(page|line)-\d+$")
-                self.assertEqual(before["citations"][locator]["resolve"]["status"], "missing")
-                self.assertEqual(after["citations"][locator]["resolve"]["status"], "resolved")
-        for locator in set(after["citations"]) - changed:
-            self.assertIn(after["citations"][locator]["resolve"]["status"], ("resolved", "missing"))
-        for heading in ("documents/multi.md#guide", "documents/multi.md#guide/notes-2", "documents/paged.md#chapter",
-                        "documents/headed.md#only-headings", "documents/multi.md"):
-            self.assertEqual(after["citations"][heading], before["citations"][heading])

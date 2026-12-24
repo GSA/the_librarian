@@ -48,7 +48,6 @@ named stage. The ledger is operational recovery state, never corpus authority.
   it counts against a separate bound of 30 lost races per stage cycle, and one `settle`
   call retries at most 6 in a row (about 60 s at the 10 s catalog wait) before it returns
   the stage `retryable` for the next run to resume. Faults still spend `max_attempts`.
-  `tools/diagnostics/catalog_contention_budget.py` reproduces it.
   `catalog-submit` and `extract-register` rebase an outdated
   pin when no later revision wrote any record they write; overlap blocks as
   `catalog-conflict` and needs a correction. Upload and cohort ingest retry
@@ -149,8 +148,7 @@ named stage. The ledger is operational recovery state, never corpus authority.
   proceeds meanwhile. A stage whose claim is live is skipped (it reads `running`); one whose lease expired or
   whose owner process is gone is resumed at once, uncharged, so a crashed run needs no manual recovery. A
   stage in `running` with no live process is therefore not stuck: run it again. `qualify`'s review, selection
-  and publication stages still hold the lock for the stage. Measure the hold with
-  `tools/diagnostics/batch_ingest_benchmark.py` (`ledger_lock_*` fields).
+  and publication stages still hold the lock for the stage.
 - The ledger writer lock wait is bounded (default 30s, set
   `LIBRARIAN_INTAKE_LOCK_WAIT_SECONDS` or pass `wait`; the same value is the SQLite
   busy timeout). Exceeding it, or a transient SQLite BUSY/LOCKED during a stage,
@@ -234,34 +232,24 @@ Librarian opens no network connection and never writes the batch.
   `collector changes ack --profile P --consumer C --seq N` values. A crash before that re-reads the same
   window and loses no event.
 
-## Throughput target and measurement
+## Throughput target
 
 Reference target for a large cohort on an instance of production size (about 100 MB
 catalog, 25,000 revisions, about 130 MB ledger, 35,000 requests), on a host that is not
 otherwise saturated: **at least 10 files/min sustained on the instance (a 5,000-file
 cohort in under 8.5 hours), at least 20 files/min on the synthetic production-size harness
-(`ledger_scale_benchmark.py`, which measured about 28), p95 per-file latency under 10 s,
+(measured at about 28), p95 per-file latency under 10 s,
 and the last decile of a run no more than 2x the first decile** (measured 1.7x at 1,600
 synthetic files). Each file is two catalog commits. The model behind it is, per file, at this size:
 about 14 whole-file catalog bindings (`serialize` + SHA-256, about 0.11 s each at 100 MB),
 at most one full ledger validation per process, two delta commits (about 0.1 s each), and
-extraction. Measure with the synthetic harnesses; never point them at a real instance:
-
-```sh
-python3 tools/diagnostics/ingest_benchmark.py --sizes 100,200,400 --resume
-python3 tools/diagnostics/catalog_lock_benchmark.py --sizes 400,1600,6400,16000 --samples 3
-python3 tools/diagnostics/catalog_commit_ceiling.py --size 1600 --workers 1,2,4
-python3 tools/diagnostics/ledger_scale_benchmark.py --ledger 36000 --catalog 25600 --files 40
-```
+extraction. The harnesses that measure it are under "Maintainer measurement" at the end of this document.
 
 Planning a submission (`upload.records_for`) no longer scans history ([design](../docs/design/current-state/catalog-validation-writers-and-cost.md#intake-ledger)):
 the next `S`/`D` numbers come from the highest current ID per prefix in the catalog's primary-key index plus
 the highest promised by any `upload-*` request in the ledger, read incrementally (only requests added since the
 previous call, by row id, each decoded once per process; a different or smaller ledger resets it);
-staged, retrying, blocked and dead-letter requests keep their IDs reserved. Profile it with
-`python3 tools/diagnostics/upload_planning_benchmark.py --catalog 1600,6400,25600 --ledger 36000`, and use
-`ledger_scale_benchmark.py --matched --warm` (a ledger with one committed upload request per registration, and
-the one-off daily replay excluded) for per-file figures.
+staged, retrying, blocked and dead-letter requests keep their IDs reserved.
 
 **Replaying an unchanged inbox** (`ingest`, and the `ingest` inside every `qualify`) re-checks every file:
 `classify` reads and hashes each admitted file once and parses MIME HTML and Gemini transcripts for the
@@ -272,11 +260,7 @@ receipt request read several times. A replay now opens the ledger three times pe
 with its summary, then the correction-chain head of the extraction and of the registration) and
 reuses only a receipt stage that has `succeeded`, and the storage-root check is reused for an identical policy,
 with the symlink walk done once per path component. A modified file is still detected (a new content-salted
-submission superseding the old, or `changed-since-intake`). Measure it with
-`python3 tools/diagnostics/ingest_benchmark.py --sizes 2000 --replay --fixture mixed --padding 1800 --reuse DIR`
-(wall and CPU seconds, bytes read from `/proc/self/io`, and a digest of the whole report so two `--tree`
-checkouts can be compared): about 11 to 5 ms per file at 2,000 and 10,000 synthetic files of about 133 KiB.
-A MIME HTML file costs about 8 ms more in its parser during `classify`; that is the remaining floor.
+submission superseding the old, or `changed-since-intake`). A MIME HTML file costs about 8 ms more in its parser during `classify`; that is the remaining floor.
 
 **Batched catalog registration.** `ingest` processes admitted files in chunks (`--batch-size`, default 50; `1` is the
 old path of two catalog revisions per document). A chunk's receipts commit as ONE catalog revision and its extraction
@@ -306,13 +290,7 @@ A process killed at any point leaves a catalog at a revision boundary (a killed 
 usual explicit recovery, `migrate-indexes --recover`) and a ledger whose unfinished attempts the next run reuses; run
 `ingest` again with any batch size and it completes with no duplicate and no lost document. The revision hash chain,
 state tokens and schema are unchanged, so existing instances and history written one document per revision stay
-valid, and daily-snapshot and validation-receipt behavior is per commit as before (a chunk is one commit). Measure
-it on synthetic seeds, never a real instance:
-
-```sh
-python3 tools/diagnostics/batch_ingest_benchmark.py --seed 2000 --files 60 --padding 1800 --batch-sizes 1,10,25,50
-python3 tools/diagnostics/batch_ingest_benchmark.py --tree PATH_TO_OTHER_CHECKOUT --seed 2000 --files 60 --batch-sizes 1
-```
+valid, and daily-snapshot and validation-receipt behavior is per commit as before (a chunk is one commit).
 
 **Extraction work per document.** Each extract stage reads the catalog snapshot, the original and the extractor
 identity afresh (`extract.bundle`) and parses the original; a first ingest used to do that six times per document
@@ -321,8 +299,7 @@ SHA-256). A source or extractor change between `prepare` and `register` still bl
 compares the pinned identity before publishing or submitting (`changed-extraction-identity`), and `extract.run`
 re-reads and re-hashes the original and recomputes the extractor identity under the catalog writer lock before and
 after publication and before and after registration (`Source changed during extraction/registration`). See the
-design document for why each check remains. Measure it with `tools/diagnostics/ingest_benchmark.py` (the
-`tools.extraction.extract.run` and `upload.reserved_ids` timers) on a seeded instance.
+design document for why each check remains.
 
 **Parse worker processes.** Reading, hashing and parsing a text-family file (strict UTF-8, MIME HTML, transcripts,
 ODT) are pure functions of its bytes, so `ingest` and `qualify` do them in `--parse-workers` processes while the one
@@ -339,12 +316,7 @@ chunk parse: `failed prepare/parse-worker-died`) and a rerun reads it afresh. Me
 a few chunks of documents and 64 MiB of source in flight, and 32 MiB of remembered parses beyond the chunk. PDFs,
 images and converted office documents keep their own bounded child processes (`--extract-concurrency`). A script that
 calls `cohort.ingest` with workers must guard its entry point with `if __name__ == "__main__"` (spawned workers re-import
-it); without the guard the workers die and their files report `parse-worker-died`. Measure it
-on synthetic seeds:
-
-```sh
-python3 tools/diagnostics/batch_ingest_benchmark.py --seed 2000 --files 600 --padding 1700 --batch-sizes 50 --parse-workers 1,4,8
-```
+it); without the guard the workers die and their files report `parse-worker-died`.
 
 **Catalog lookup indexes.** Every write probes the committed catalog for records that reference a record it
 rewrites and for artifacts that already hold a path it moves. Catalogs created now have lookup indexes and a
@@ -363,10 +335,6 @@ verifies. Restoring a snapshot taken before the migration yields a working catal
 If a migration process was killed it can leave SQLite's rollback journal, which every command refuses as an unsupported
 sidecar: confirm no catalog process is running, then run `migrate-indexes --recover`, which (under the writer lock) lets
 SQLite roll the journal back, verifies the catalog in full and migrates.
-
-`ledger_scale_benchmark.py` reports `full_ledger_validations`; it should be about 1 per
-process, not about 2 per file. Timings come from a shared host: compare shapes, CPU and
-counts rather than third digits.
 
 ## Progress view
 
@@ -412,8 +380,7 @@ renders it as text or HTML and `progress_serve.py` serves it.
   `render.ledger_cached` show what the last read cost.
 - `progress-serve` runs at most one render at a time: requests that arrive while one is
   running share its result, and a result younger than one second is served again, so any number
-  of open tabs cost one render per second at most. Measure with
-  `python3 tools/diagnostics/progress_benchmark.py` (synthetic fixtures only).
+  of open tabs cost one render per second at most.
 - The headline is per document: each `upload-` receipt chain head is one
   document in exactly one state, so the `documents` funnel sums to the
   document count. The receipt decides until the document is `received`;
@@ -591,7 +558,7 @@ the rest as pending ([snapshot reads](../docs/design/published-snapshot-reads.md
 publication instead of a re-run's whole ingest and entry walk. It is idempotent: a saved success
 is reused while the index is present and fresh, otherwise a new revision is staged. Output is
 body-free `counts` (`published`, `selections`) and `publication` (`status`, `available`, and the
-blocking `code` when refused); exit status 0 only when published. Publication re-validates every selection, so its cost is linear in selections: about 2.6 ms per selection on a shared development host (a first publish of 20,000 selections about 53 s and about 1.4 GB of memory, an unchanged re-publish about 8 s; at the former 50,000 cap a first publish of 50,000 about 220 s and about 3.6 GB, an unchanged re-publish about 32 s; at the current 75,000 cap a first publish of 75,000 about 218 s and about 3.1 GB, an unchanged re-publish about 35 s, measured on a busier host; `tools/diagnostics/publish_benchmark.py` measures it on synthetic selections). Raising the cap makes every existing index stale once, because the engine fingerprint changed; the next publish rebuilds it. A run's entries not yet
+blocking `code` when refused); exit status 0 only when published. Publication re-validates every selection, so its cost is linear in selections: a first publish at the current 75,000-selection cap takes minutes and gigabytes of memory. Raising the cap makes every existing index stale once, because the engine fingerprint changed; the next publish rebuilds it. A run's entries not yet
 reviewed are not selected, so what is served is exactly the selections made so far.
 **Restoring cohorts an earlier toolkit pruned.** Before the cohort-scoped reconciliation change (Kata xc2j), `qualify` for one cohort
 removed every other cohort's selections from a shared manifest. The reviews are still in the
@@ -667,20 +634,10 @@ check and `standing.evaluate` see no difference: a gap in the ranges is an unins
 the review stays incomplete, and overlaps, backwards or out-of-range items, or a range longer than
 the rendition's record count make the reply invalid. The inspection list is self-attested in both
 forms, so a range carries no less assurance than a list. The default stays `list` until the owner has
-run `python -m tools.diagnostics.inspection_form_ab` (below) and chosen otherwise.
+run the A/B measurement (see "Maintainer measurement") and chosen otherwise.
 
-*Owner-run A/B of the inspected-records forms* (calls the real model; run it deliberately on about
-20 representative renditions, a mix of short, median and long, including some the policy
-rejects or defers):
+The owner-run A/B of the two forms is described under "Maintainer measurement" at the end of this document.
 
-    python -m tools.diagnostics.inspection_form_ab --root ROOT --models-config FILE \
-        --model MODEL --rendition-list renditions.txt [--repeat 2] [--order alternate]
-
-It asks each rendition both ways and prints body-free counts only: per form tokens, seconds,
-complete inspections, failed replies and decisions, and across forms `decision_agreement`,
-`identical_inspection`, `completion_tokens_saved(_pct)` and `seconds_saved`. It records
-nothing in the instance. Keep the report privately; it is a measurement before choosing a default,
-not a gate. Use `--repeat 2` to see how much of any disagreement is ordinary model variance.
 Stdout prints body-free `counts`, token `usage` and `retries`: per-code counts
 (`http-429`, `http-503`, `network`, ...) of transport retries during the run.
 

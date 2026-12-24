@@ -48,14 +48,9 @@ before identity binding, and to about 0.14 s after; a validated read fell from 8
 to 0.8 ms; the first write of a day was about 2.8 s of lock hold at 25,600
 registrations and 11 s at 100,000; a body-free read of one production-sized
 catalog (63k records, 22.5k revisions, 92 MB) put one full `inspect` at about 4.4 s
-before the last speedup. Reproduce with the tools in `tools/diagnostics/`
-(`catalog_lock_benchmark.py`, `catalog_commit_ceiling.py`,
-`catalog_daily_replay_benchmark.py`, `ingest_benchmark.py`,
-`ledger_scale_benchmark.py`, `upload_planning_benchmark.py`,
-`ledger_verify_benchmark.py`, `progress_benchmark.py`, `catalog_contention_budget.py`). Use synthetic
-fixtures only. Each runs as a script and, through `tools/diagnostics/_harness.py`, imports `tools`
-from the checkout given by `--tree` (default: its own), so two revisions can be compared on the same
-fixtures.
+before the last speedup. The benchmark scripts that produced these figures were retired from the
+tree (Kata wyj4); the synthetic catalog and inbox fixtures live on in `tests/fixtures_catalog.py`.
+Rerun a measurement only when a task asks for one, on synthetic fixtures.
 
 Evidence: `tests/test_catalog_delta_commit.py` (randomized and named equivalence
 with `validate_graph`, tamper classes, forged receipts, crash after commit,
@@ -197,7 +192,7 @@ synthetic documents the two scans were about half of the time per document).
 - Measured on synthetic production-shaped catalogs (4 and 3 records per document; shared host, CPU time
   per document of a first ingest into a catalog already holding N documents): 130 to 103 ms at 2,000,
   296 to 126 ms at 10,000, 977 to 260 ms at 40,000; the catalog grows 10% at 40,000 (291 to 311 MB) and the migration
-  takes about 20 s there. Rerun with `tools/diagnostics/ingest_benchmark.py` on a seeded instance.
+  takes about 20 s there.
 - Evidence: `tests/test_catalog_lookup_indexes.py` (randomized decisions equal with and without the
   indexes and equal to `validate_graph`; referrer and claimant results equal brute force on every step; a
   receipt whose `source_ids` reference an existing source; only current receipt versions count;
@@ -587,8 +582,7 @@ and equivalence with committing one by one on random inputs, kills before COMMIT
 a failure between members, two-process contention) and `tests/test_intake_batch.py` (batched equals one-at-a-time
 end state, revisions per chunk, ledger commits per chunk that do not grow with its size, `store.stage_many`,
 failed documents isolated, a kill at 20 points of the chunk completed by a re-run
-with no duplicate or lost document, two processes ingesting one instance). Measure with
-`tools/diagnostics/batch_ingest_benchmark.py`.
+with no duplicate or lost document, two processes ingesting one instance).
 
 ### Intake ledger
 
@@ -615,7 +609,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   claim in one transaction, so the intent is durable whenever the attempt is), and to *record* (write the
   evidence, settle the attempt and stage, drop the claim). Preparing the intent and running the effect happen
   between them with no ledger lock, so `progress`, a second `ingest` and `qualify` proceed during extraction,
-  catalog revisions and file syncs. Measured with `tools/diagnostics/batch_ingest_benchmark.py`
+  catalog revisions and file syncs. Measured with the since-retired batch ingest benchmark
   (`ledger_lock_*`): the lock was held 73% of a `batch_size=50` run before this change and 13% after,
   with wall time unchanged within noise; the one-at-a-time path takes the lock more often per
   document, so use batches. The numbers are in Kata 527a.
@@ -685,7 +679,7 @@ with no duplicate or lost document, two processes ingesting one instance). Measu
   is reported `unvalidated` instead (Kata 8as8). `progress-serve` (`progress_serve.Latest`) renders one page at a time, shares the
   result with requests that arrive meanwhile and reuses one younger than a second;
   the report adds finished-attempt rates (1/5/15 min) and attention grouped by
-  cause. Scale measurements: `tools/diagnostics/progress_benchmark.py` (figures in the Kata and PR).
+  cause.
 - `progress` counts only correction-chain heads. It reads the set of requests that
   some other request names in `correction_of` once per pass (`SELECT DISTINCT`, no
   per-row probe), still verifies those rows with their page, and leaves them out of

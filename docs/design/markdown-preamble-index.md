@@ -31,6 +31,5 @@ not the whole document and not the heading that follows.
 - **Index rebuild.** The index engine fingerprint covers `context_index.py`, so every deployed index reads as
   changed until `build` runs again. Nothing else migrates: existing heading anchors, aliases, content hashes
   and corrections are unchanged, and the stores are not touched.
-- **Evidence.** `tests/test_preamble_index.py`; `tests/preamble_eval.py` is the synthetic before/after report
-  (paged, headingless, empty, blank, heading-first and multi-heading documents), with the parent commit's run in
-  `tests/preamble_eval_before.json` and this change's in `tests/preamble_eval_after.json`.
+- **Evidence.** `tests/test_preamble_index.py` (paged, headingless, empty, blank, heading-first and multi-heading
+  documents). The one-time before/after report was retired (Kata wyj4).

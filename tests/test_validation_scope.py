@@ -13,7 +13,7 @@ from unittest.mock import patch
 from tools import policy, validation_scope
 from tools.catalog import catalog_store as catalog
 from tools.catalog.storage import CatalogError, safe_path
-from tools.diagnostics.ingest_benchmark import fixture
+from tests.fixtures_catalog import fixture
 from tools.extraction import extract
 from tools.intake import cohort_ingest, store
 from tools.intake.contracts import IntakeError

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tools import durable
 from tools.catalog import catalog_store as catalog
-from tools.diagnostics.ingest_benchmark import fixture
+from tests.fixtures_catalog import fixture
 from tools.intake import adapters, cohort, cohort_ingest, runner, store, upload
 from tools.intake.contracts import IntakeError, LedgerBusy
 from tools.extraction import extract
@@ -391,7 +391,7 @@ class MarkerScope(unittest.TestCase):
 
 
 def catalog_records_for_upload():
-    from tools.diagnostics.catalog_lock_benchmark import registration
+    from tests.fixtures_catalog import registration
     records = registration(0)
     for record in records:
         record["id"] = record["id"].replace("A-upload-0-", "A-upload-sub-")

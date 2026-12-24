@@ -70,6 +70,44 @@ class Snapshot:
                 found.setdefault(row[0], []).append(row[1])
         return found
 
+    def receipt_scope(self, receipt_ids, *, limit=100):
+        """``(registrations, records)`` of these receipts by keyed lookups, equal to what
+        ``catalog_store.receipt_snapshot`` returns for them without copying every current record (Kata e284).
+
+        Needs the lookup structures (``indexed``); the scope of a receipt is the receipt, its sources, its
+        artifacts and the relationships touching those, ordered by id and bounded by ``limit``."""
+        receipt_ids = list(dict.fromkeys(receipt_ids))
+        receipts = {rid: store.decode(text) for rid, text in self.texts(receipt_ids).items()}
+        require(all(r["kind"] == "receipt" for r in receipts.values()) and set(receipts) == set(receipt_ids),
+                "Receipt missing from authoritative catalog")
+        registrations, records = {}, {}
+        for rid, receipt in receipts.items():
+            members = {rid: receipt}
+            for rec_id, text in self.texts(receipt["data"]["source_ids"]).items():
+                members[rec_id] = store.decode(text)
+            for row in self.connection.execute(
+                    f"SELECT v.payload FROM versions v WHERE {_lookup_expression('receipt_id')}=? "
+                    f"AND {_ARTIFACT}" + store._CurrentRecords.CURRENT, (rid,)):
+                record = store.decode(row[0])
+                members[record["id"]] = record
+            ends = [record_id for record_id, record in members.items() if record["kind"] in ("artifact", "source")]
+            for field in ("from_id", "to_id"):
+                for start in range(0, len(ends), CHUNK):
+                    for row in self.connection.execute(
+                            f"SELECT v.payload FROM versions v WHERE {_lookup_expression(field)} IN "
+                            "(SELECT value FROM json_each(?)) AND json_extract(v.payload,'$.kind')='relationship'"
+                            + store._CurrentRecords.CURRENT, (json.dumps(ends[start:start + CHUNK]),)):
+                        record = store.decode(row[0])
+                        members[record["id"]] = record
+            order = sorted(members)
+            page = order[:limit]
+            records[rid] = {"records": [members[i] for i in page], "count": len(page),
+                            "total_matching": len(order), "next_after": page[-1] if len(order) > limit else None}
+            artifact = self.texts([receipt["data"]["artifact_id"]])
+            registrations[rid] = {"receipt": receipt, "artifact": store.decode(artifact[receipt["data"]["artifact_id"]]),
+                                  "sources": [members[i] for i in receipt["data"]["source_ids"]]}
+        return {"state": self.state, "registrations": registrations}, records
+
     def artifacts_at(self, path):
         """The decoded current artifact records that claim ``path``."""
         if self.indexed:

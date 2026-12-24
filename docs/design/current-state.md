@@ -30,7 +30,8 @@ Each capability added after this file was split out has its own file in
 - [Docbank parity gate and backend choice](docbank-parity-gate.md): one numbers-only gate, then one setting, per instance (Kata 8v3h).
 - [Docbank Retriever backend](docbank-retriever.md): section search fenced to exact versions from the published snapshot, pending additions, lexical-only absence (Kata ghvn).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
-- [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages, and the pre-upgrade ledger check (Kata y686).
+- [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
+- [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages and their refusal (Kata y686).
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
 - [Retrieval parity measurement](retrieval-parity-measurement.md): the mode a tier actually ran, absence refusals and cited passages, offline and numbers-only (Kata batn).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
@@ -39,6 +40,7 @@ Each capability added after this file was split out has its own file in
 - [Small cohort updates: publication cost](small-update-publication.md): where a publication spends its time and which repeated verifications it no longer pays (Kata 09np).
 - [Snapshot reader](published-snapshot-reader.md): one open, assess, recheck and stamp session for published reads, and the shared version boundary (Kata 52v7).
 - [Snapshot reads](published-snapshot-reads.md)
+- [Status readiness and statistics](status-statistics.md): `status` reads no section; exact section and low-confidence-reason counts are opt-in with `--statistics` (Kata x9yz).
 - [Substrate identity map](substrate-identity-map.md)
 - [Test suite value and cost](test-suite-audit.md): what a retained test must prove, the runner's module timing report, and fsync-bound local runs (Kata tvc1).
 

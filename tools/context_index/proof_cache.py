@@ -186,7 +186,8 @@ class Stamps:
     """
 
     def __init__(self):
-        self.files, self.dirs, self.incomplete = {}, {}, False
+        self.files, self.dirs, self.incomplete, self.allow_empty = {}, {}, False, False
+        self.verifiers = []  # callables that must also hold for the verification to be reused
 
     def add(self, name, info, directories=()):
         """Stamp file ``name`` and the identity of each directory above it that was walked to reach it.
@@ -206,10 +207,14 @@ class Stamps:
         self.incomplete = self.incomplete or incomplete
 
     def unchanged(self):
-        """True only when at least one file was stamped, all were, and each is as stamped and not racy."""
-        if self.incomplete or not self.files:
+        """True only when at least one file was stamped (unless the verification declared it read none:
+        ``allow_empty``, an incremental publication whose delta is empty), all were, and each is as stamped
+        and not racy."""
+        if self.incomplete or (not self.files and not self.allow_empty):
             return False
         try:
+            if not all(verify() for verify in self.verifiers):
+                return False
             for name, key in self.dirs.items():
                 info = os.lstat(name)
                 if not stat.S_ISDIR(info.st_mode) or [info.st_dev, info.st_ino] != key:
@@ -226,6 +231,9 @@ class Stamps:
 
 
 _VERIFIED = {}
+# {absolute path: (stat signature, audience)} of retained extractions an incremental publication trusts by
+# their recorded stat identity; the standing-publication guard's audience read consults it (Kata e284).
+TRUSTED_AUDIENCES = {}
 
 
 def verified(root, config, compute, *, bypass=False):

@@ -1,26 +1,11 @@
-#!/usr/bin/env python3
-"""Synthetic cohort publish benchmark: wall time of one ``cohort.publish`` at N selections.
+"""Synthetic cohort-publication fixture shared by the publication tests.
 
-Builds a temporary instance holding ``N`` selected text renditions (catalog registrations, retained
-extractions, one standing-authorized review event each, and the manifest, all written directly so
-large sizes build quickly) and times, in a fresh process per size: ``load_manifest`` (selection
-validation), ``renditions.inputs`` (one call, the dominant per-publish cost) and the first and the
-unchanged ``cohort.publish`` (the second one reuses the saved publication) and, last, one
-``standing_publication.write_manifest`` select (the whole-manifest rewrite every selection pays). Reports body-free JSON,
-including how many times ``renditions.inputs`` ran per publish and the engine's peak RSS. Synthetic
-fixtures only; never point it at a real instance.
-
-    python3 tools/diagnostics/publish_benchmark.py --sizes 5000,10000,15000
+``build`` writes N selected text renditions (catalog registrations, retained extractions, one standing-authorized
+review event each, and the manifest) directly, so large sizes build quickly. Synthetic data only.
 """
-import argparse
 from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
-import subprocess
-import sys
-import tempfile
-import time
 
 CONTEXT = "documents/context.md"
 POLICY = "config/standing-policy.local.json"
@@ -46,7 +31,7 @@ def build(root, count, lines=0):
     ``lines`` adds that many filler lines (about 70 bytes each) to every document, so a size
     comparison keeps the selection count and varies only the bytes verified and indexed."""
     from tools.catalog import catalog_store as catalog
-    from tools.diagnostics.catalog_lock_benchmark import seed as seed_catalog
+    from tests.fixtures_catalog import seed as seed_catalog
     from tools.extraction import extract
     from tools.intake import store
     from tools.review_events import event_store as events
@@ -159,84 +144,3 @@ def seed_events(root, rows):
                 connection.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", tuple(row.values()))
         connection.execute("COMMIT")
     events.seal(db)
-
-
-CHILD = r"""
-import json, os, resource, sys, time
-sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[1])
-from pathlib import Path
-from tools.context_index import context_index as index, renditions
-from tools.intake import cohort
-root = Path(sys.argv[2]); policy_path, manifest = sys.argv[3], sys.argv[4]
-calls = [0]
-opens = [0, 0]  # opens of retained extractions, opens of originals, by every route (audit hook)
-def audit(event, args):
-    if event == "open" and isinstance(args[0], str):
-        opens[0] += args[0].endswith("/extraction.json")
-        opens[1] += "/sources/intake/" in args[0] and args[0].endswith("/note.md")
-sys.addaudithook(audit)
-real = renditions.inputs
-def counted(*a, **k):
-    calls[0] += 1
-    return real(*a, **k)
-renditions.inputs = counted
-def timed(fn):
-    start = time.perf_counter(); value = fn(); return round(time.perf_counter() - start, 2), value
-cpu0 = time.process_time()
-out = {}
-out["load_manifest_s"], (config, _) = timed(lambda: index.load_manifest(root / manifest, root))
-out["inputs_s"], _ = timed(lambda: real(root, config, index.rendition_api(root)))
-calls[0] = 0
-before = list(opens)  # opens by the standalone inputs call above are not the publication's
-out["publish_s"], report = timed(lambda: cohort.publish(root, policy_path=policy_path, manifest=manifest))
-out["inputs_calls"] = calls[0]
-out["extraction_opens"], out["original_opens"] = opens[0] - before[0], opens[1] - before[1]
-out["published"] = report["counts"]["published"]
-calls[0] = 0
-out["republish_s"], again = timed(lambda: cohort.publish(root, policy_path=policy_path, manifest=manifest))
-out["republish_inputs_calls"] = calls[0]
-out["republish_extraction_opens"] = opens[0] - before[0] - out["extraction_opens"]
-from tools.intake import standing, standing_publication
-last = dict(config["renditions"][-1])
-last["path"] = last["path"].rsplit("/", 2)[0] + "/" + "f" * 64 + "/extraction.json"
-start = time.perf_counter()
-try:
-    standing_publication.write_manifest(root, manifest, last)
-    out["select_write_s"] = round(time.perf_counter() - start, 3)
-except standing.Refusal as refusal:
-    out["select_write_s"] = refusal.code  # the manifest is already at the cap
-out["publish_cpu_s"] = round(time.process_time() - cpu0, 2)
-out["peak_rss_mb"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
-print(json.dumps(out))
-"""
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tree", type=Path, default=Path(__file__).resolve().parents[2],
-                        help="checkout whose tools package is measured (fixtures are always built by this one)")
-    parser.add_argument("--sizes", default="5000,10000,15000")
-    parser.add_argument("--lines", type=int, default=0, help="filler lines per document (about 70 bytes each)")
-    parser.add_argument("--label", default="")
-    args = parser.parse_args(argv)
-    tree = args.tree.resolve()
-    from _harness import use_tree
-    use_tree(Path(__file__).resolve().parents[2])
-    for size in (int(n) for n in args.sizes.split(",")):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "instance"
-            root.mkdir()
-            start = time.perf_counter()
-            build(root, size, args.lines)
-            built = time.perf_counter() - start
-            time.sleep(2.5)  # files younger than the freshness proofs' racy window are never reused
-            done = subprocess.run([sys.executable, "-c", CHILD, str(tree), str(root), POLICY, MANIFEST],
-                                  capture_output=True, text=True)
-            if done.returncode:
-                sys.exit(done.stderr[-2000:])
-            print(json.dumps({"label": args.label, "selections": size, "build_s": round(built, 1),
-                              **json.loads(done.stdout)}, sort_keys=True), flush=True)
-
-
-if __name__ == "__main__":
-    main()

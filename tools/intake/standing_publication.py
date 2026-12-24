@@ -95,6 +95,9 @@ def _audience(root, name):
         if kept is not None and kept[0] == signature and _same_directories(path, kept[2]):
             return kept[1]
         directories = _directories(root, path)
+        trusted = proof_cache.TRUSTED_AUDIENCES.get(key)
+        if trusted is not None and directories is not None and trusted[0] == signature:
+            return trusted[1]
         started = proof_cache._now_ns()
         raw = read_private(root, name, 64 * 1024 * 1024)
         audience = json.loads(raw.decode("utf-8"))["source"]["audience"]

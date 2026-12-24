@@ -243,20 +243,6 @@ class PreflightTests(EvidenceCase):
         self.assertEqual(self.ingest()["counts"]["outcome"]["extracted"], 6)
 
 
-class EvalTests(unittest.TestCase):
-    def test_the_synthetic_eval_reports_aggregate_counts_for_this_tree(self):
-        import subprocess
-        import sys
-        from tests.support import ROOT
-        done = subprocess.run([sys.executable, "tools/diagnostics/evidence_batch_eval.py", "--tree", str(ROOT),
-                               "--metrics", "origin,malformed,older_after_newer"], cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        results = json.loads(done.stdout)["results"]
-        self.assertEqual(results["origin"], {"batches_refused": 1, "labelled_declared_remote": 0, "local_path_events": 1})
-        self.assertEqual((results["malformed"]["refused_whole"], results["malformed"]["partial_writes"]), (6, 0))
-        self.assertEqual(results["older_after_newer"], {"cases": 2, "records_with_several_selected": 0})
-
-
 class ReplayAfterNewerTests(EvidenceCase):
     def test_replaying_only_the_older_window_after_a_newer_revision_qualified_stays_superseded(self):
         self.stage([jira(1, 1, "Open")])

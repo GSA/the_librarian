@@ -14,7 +14,7 @@ from unittest.mock import patch
 from tools import backups as snapshots
 from tools.catalog import backups as catalog_backups, catalog_store as catalog
 from tools.catalog.contracts import CatalogError, validate_delta, validate_graph
-from tools.diagnostics.catalog_lock_benchmark import registration
+from tests.fixtures_catalog import registration
 from tools.intake import store
 from tests.test_validation_cost import artifact, receipt, relationship, source
 
@@ -228,18 +228,6 @@ class FastPathEquivalence(Case):
         self.assertEqual(catalog.status(self.root), before)
 
 
-class ProfilerKeepsBehaviour(Case):
-    def test_instrumented_commit_still_attests_the_new_head(self):
-        from tools.diagnostics.catalog_lock_benchmark import instrumented_submit
-        self.write(0)
-        instrumented_submit(self.root, registration(1), "profiled", actor="a", reason="t",
-                            expected_state=catalog.status(self.root)["state_token"])
-        calls, patched = self.writes_inspect()
-        with patched:
-            self.assertEqual(catalog.status(self.root)["revision"], 2)
-        self.assertEqual(calls, [])
-
-
 class TamperDetection(Case):
     def setUp(self):
         super().setUp()
@@ -393,7 +381,7 @@ class CrashSafety(Case):
         self.write(0)
         script = (
             "import sys, os\nfrom pathlib import Path\nsys.path.insert(0, %r)\n"
-            "from tools.catalog import catalog_store as c\nfrom tools.diagnostics.catalog_lock_benchmark import registration\n"
+            "from tools.catalog import catalog_store as c\nfrom tests.fixtures_catalog import registration\n"
             "root = Path(%r)\nc._attest_commit = lambda *a, **k: os._exit(9)\n"
             "c.submit(root, registration(1), actor='a', request_id='r1', reason='t',\n"
             "         expected_state=c.status(root)['state_token'])\n" % (str(ROOT), str(self.root)))

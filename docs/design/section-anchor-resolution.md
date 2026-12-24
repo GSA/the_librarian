@@ -75,8 +75,6 @@ backend serves it, and a backend swap or re-chunking does not strand it.
   `RetrieverContract` resolve cases run by `tests/test_substrate_local_retriever.py` (exact, alias, missing,
   stale, quote, malformed hash, unselected document, returned locators), `tests/test_corrections.py` (a renamed
   or vanished heading stays active by its quote; a claim in several sections is not guessed; a changed claim still drifts).
-  `tests/retriever_eval_golden.json` and `tests/identity_map_eval_golden.json` were regenerated: the only
-  differences are nested sections now listed under their full anchor.
 - **Block rules and content hashes.** `anchors.scan_lines` follows the pinned Goldmark parser for GFM tables (a
   `---` after a table is a thematic break, a table body row starting with `#` is not a heading), leading link
   reference definitions (never Setext text), pipe-less tables, and headings after a list item with a blank line
