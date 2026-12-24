@@ -11,6 +11,7 @@ from unittest import mock
 from tests import docbank_daemon
 from tests.docbank_retriever_fixture import Instance
 from tests.substrate_contract import RetrieverContract
+from tools import signed_json
 from tools.review_events import corrections
 from tools.substrate import docbank_snapshot
 from tools.substrate.errors import RetrieverFailure
@@ -208,7 +209,6 @@ class SnapshotTests(DaemonCase):
         self.assertEqual(record["vault_uid"], self.fixture.client.call("GET", "/api/v1/vault").json()["vault_id"])
         nodes = [d["node_id"] for d in record["documents"]]
         self.assertEqual((len(nodes), len(set(nodes))), (2, 2))
-        self.assertEqual(record["floors"]["include"], sorted(v.version_id for v in self.fixture.versions.values()))
 
     def test_a_selected_rendition_without_a_binding_refuses_publication_and_keeps_the_last_snapshot(self):
         before = docbank_snapshot.load(self.fixture.db)
@@ -221,9 +221,28 @@ class SnapshotTests(DaemonCase):
     def test_ambiguous_bindings_are_refused(self):
         record = docbank_snapshot.load(self.fixture.db)
         first, second = record["documents"]
-        for change in ({"node_id": first["node_id"]}, {"version_id": first["version_id"]}, {"version_id": "nope"}):
+        for change in ({"node_id": first["node_id"]}, {"path": first["path"]}, {"version_id": first["version_id"]}, {"version_id": "nope"}):
             with self.subTest(change=change), self.assertRaises(RetrieverFailure):
                 docbank_snapshot.check([first, {**second, **change}])
+
+    def test_two_receipts_on_one_node_fence_the_later_and_report_the_earlier_uncovered(self):
+        old, new = self.path("orbit.md"), None
+        self.fixture.add("orbit.md", "# Orbit\n\nKepler ellipse rotation. Newer edition.\n", previous="orbit.md")
+        self.fixture.retired.clear()  # both editions stay selected: two receipts, one docbank node
+        record = self.fixture.reindex()
+        fenced = {d["path"]: d for d in record["documents"]}
+        new = next(path for path in fenced if path != self.path("garden.md") and path != old)
+        self.assertEqual(sorted(fenced), sorted([self.path("garden.md"), new]))
+        self.assertEqual(record["uncovered"], [old])
+        found = self.fixture.retriever().search("rotation", limit=10)
+        self.assertEqual((found.details["uncovered_documents"], found.details["uncovered_paths"]), (1, [old]))
+        self.assertNotIn(old, {hit.locator.partition("#")[0] for hit in found.hits})
+
+    def test_a_snapshot_written_with_floors_still_loads(self):
+        path = docbank_snapshot.location(self.fixture.db)
+        record = docbank_snapshot.load(self.fixture.db)
+        signed_json.write(path, {**record, "floors": {"include": [], "exclude": []}})
+        self.assertEqual(docbank_snapshot.load(self.fixture.db)["documents"], record["documents"])
 
     def test_a_missing_or_altered_snapshot_refuses_search_instead_of_searching_unfenced(self):
         path = docbank_snapshot.location(self.fixture.db)
@@ -334,7 +353,7 @@ class PublishCommand(DaemonCase):
         with redirect_stdout(out):
             code = docbank_snapshot.main(["--root", str(fixture.root), "--db", str(fixture.db), "publish"])
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out.getvalue())["floors"], {"include": 1, "exclude": 1})
+        self.assertEqual(json.loads(out.getvalue())["documents"], 1)
         self.assertNotIn("Kepler", out.getvalue())
 
 

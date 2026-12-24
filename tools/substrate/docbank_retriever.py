@@ -46,7 +46,6 @@ class DocbankRetriever(Reads):
         self._check_generation()
         self.documents = {item["version_id"]: item for item in self.record["documents"]}
         self.by_path = {item["path"]: item for item in self.record["documents"]}
-        self._check_vault()
         self._rendition_cache = {}
 
     # -- the snapshot ---------------------------------------------------------------------------------------
@@ -57,11 +56,6 @@ class DocbankRetriever(Reads):
         if self.record["generation"] != wanted:
             raise RetrieverFailure(docbank_snapshot.SNAPSHOT_REFUSED,
                                    "The docbank fence snapshot is not the one published with this index")
-
-    def _check_vault(self):
-        found = self._call("GET", "/api/v1/vault").json().get("vault_id")
-        if found != self.record["vault_uid"]:
-            raise RetrieverFailure(VAULT_MISMATCH, "The docbank vault is not the one the snapshot was published for")
 
     def _call(self, method, path, *, body=None, expect=(200,), query=None):
         """One docbank request; a refusal becomes a ``RetrieverFailure`` (status and problem code only)."""
@@ -77,8 +71,11 @@ class DocbankRetriever(Reads):
         raise RetrieverFailure(VAULT_MISMATCH if code == "foreign_vault" else failure.code, str(failure))
 
     def pending(self):
-        """What the snapshot does not cover yet: documents the manifest selects that are not published."""
-        return {"pending_documents": len(self.state.pending), "pending_paths": self.state.pending[:published.LISTED],
+        """What the snapshot does not cover: documents the manifest selects that are not published yet, and
+        renditions left out because a later receipt holds their docbank node (``uncovered``)."""
+        uncovered = self.record.get("uncovered", [])
+        return {"uncovered_documents": len(uncovered), "uncovered_paths": uncovered[:published.LISTED],
+                "pending_documents": len(self.state.pending), "pending_paths": self.state.pending[:published.LISTED],
                 "stale_paths": self.state.listed(), "index_published_at": self.state.published_at}
 
     # -- the fence ------------------------------------------------------------------------------------------

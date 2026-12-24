@@ -8,10 +8,11 @@ identity, the index generation (``published_at`` and manifest hash) and, per doc
 source hash and index pin it was derived from. A refused publication leaves the previous file in place, so readers
 keep serving the last valid one and report additions as pending.
 
-The two confidence floors of ``confidence-v1`` are stored explicitly: ``include`` (every version) and ``exclude``
-(versions whose published document confidence is normal). Binding problems refuse publication: a selected
-rendition with no docbank binding, a binding whose source hash differs from the one the rendition was extracted
-from, a malformed or duplicated version ID, or two versions of one node.
+A docbank node holds one fenced version: when several selected renditions are bound to one node, the one from the
+later receipt is fenced and the others are listed as ``uncovered`` (path only) instead of refusing publication.
+Readers derive the confidence floors from ``documents``; a snapshot written with a ``floors`` key still loads.
+Binding problems refuse publication: a selected rendition with no docbank binding, a binding whose source hash
+differs from the one the rendition was extracted from, or a malformed or duplicated version ID or path.
 """
 from contextlib import closing
 import json
@@ -27,7 +28,6 @@ FORMAT = 1
 LIMIT = 64 * 1024 * 1024
 MAX_FENCE = 65536  # one search fence (docbank PR 28); the retriever refuses a larger floor at search time
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
-FLOORS = ("include", "exclude")
 
 
 def location(db):
@@ -38,13 +38,8 @@ def _refuse(message):
     return RetrieverFailure(SNAPSHOT_REFUSED, message)
 
 
-def _floors(documents):
-    return {"include": sorted(d["version_id"] for d in documents),
-            "exclude": sorted(d["version_id"] for d in documents if d["level"] == "normal")}
-
-
 def check(documents):
-    """Refuse ambiguous or incomplete bindings: malformed or repeated IDs, or two versions of one node."""
+    """Refuse ambiguous bindings: a malformed or repeated version ID, or a repeated node or path."""
     versions, nodes, paths = set(), set(), set()
     for item in documents:
         if not isinstance(item.get("version_id"), str) or UUID4.fullmatch(item["version_id"]) is None:
@@ -52,6 +47,22 @@ def check(documents):
         if item["version_id"] in versions or item["node_id"] in nodes or item["path"] in paths:
             raise _refuse("Two selected renditions share a docbank version, node or path")
         versions.add(item["version_id"]), nodes.add(item["node_id"]), paths.add(item["path"])
+
+
+def _receipt_number(receipt_id):
+    return int(receipt_id[1:]) if re.fullmatch(r"D\d+", receipt_id) else -1
+
+
+def _one_per_node(documents):
+    """``(documents, uncovered paths)``: docbank accepts one version per node in a fence, so the later receipt of a
+    node is fenced and the others are reported uncovered. Repeated version IDs or paths still reach ``check``."""
+    seen = {}
+    for item in documents:
+        held = seen.get(item["node_id"])
+        if held is None or _receipt_number(item["receipt_id"]) > _receipt_number(held["receipt_id"]):
+            seen[item["node_id"]] = item
+    kept = [item for item in documents if seen[item["node_id"]] is item]
+    return kept, sorted(item["path"] for item in documents if seen[item["node_id"]] is not item)
 
 
 def derive(root, connection, vault_uid):
@@ -78,11 +89,12 @@ def derive(root, connection, vault_uid):
                           "source_sha256": row["source_sha256"], "node_id": int(row["backend_document_id"]),
                           "version_id": row["backend_version_id"], "level": levels[path], "pin": pins[path],
                           "document_hash": hashes[path]})
+    documents, uncovered = _one_per_node(documents)
     check(documents)
     metadata = dict(connection.execute("SELECT key,value FROM metadata"))
     return {"format": FORMAT, "vault_uid": vault_uid,
             "generation": {"published_at": metadata["published_at"], "manifest_hash": metadata["manifest_hash"]},
-            "documents": documents, "floors": _floors(documents)}
+            "documents": documents, "uncovered": uncovered}
 
 
 def publish(root, db, client):
@@ -98,7 +110,7 @@ def publish(root, db, client):
 
 
 def load(db):
-    """The last valid snapshot beside ``db`` or a coded refusal; its floors must match its documents."""
+    """The last valid snapshot beside ``db`` or a coded refusal."""
     try:
         record = signed_json.read(location(db), FORMAT, LIMIT)
     except (OSError, ValueError):
@@ -106,7 +118,7 @@ def load(db):
     if record is None:
         raise RetrieverFailure(NO_SNAPSHOT, "No valid docbank fence snapshot is published for this index")
     try:
-        if record["floors"] != _floors(record["documents"]) or UUID4.fullmatch(record["vault_uid"]) is None:
+        if UUID4.fullmatch(record["vault_uid"]) is None or not isinstance(record.get("uncovered", []), list):
             raise ValueError
         check(record["documents"])
     except (KeyError, TypeError, ValueError):
@@ -136,7 +148,8 @@ def main(argv=None):
         print(f"docbank-snapshot: {type(error).__name__}: {error}")
         return 1
     print(json.dumps({"vault_uid": record["vault_uid"], "generation": record["generation"],
-                      "documents": len(record["documents"]), "floors": {k: len(v) for k, v in record["floors"].items()}}))
+                      "documents": len(record["documents"]), "uncovered": len(record.get("uncovered", [])),
+                      "uncovered_paths": record.get("uncovered", [])[:20]}))
     return 0
 
 

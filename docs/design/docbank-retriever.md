@@ -12,15 +12,17 @@ It adds no docbank table, no metadata filter and no docbank-side selection.
 (`python -m tools.substrate.docbank_snapshot --root ROOT publish`, after `build` or `standing-publish`). It writes
 `<index>.docbank-fence.json` atomically (private, checksummed, `signed_json`): the vault UUID, the index generation
 (`published_at`, `manifest_hash`) and, per selected rendition, its receipt, artifact, docbank node and version,
-source hash and index pin, plus the explicit `include` and `exclude` floor lists.
+source hash and index pin, and the `uncovered` paths. The confidence floors are derived from the documents at search time.
 
 - Publication refuses (`snapshot-refused`, nothing written, the previous snapshot stays) when a selected rendition
   has no docbank binding of its original, a binding holds other bytes than the rendition was extracted from, a
-  version ID is not a UUIDv4, or one node, version or path appears twice. A node therefore contributes exactly the
-  version that was reviewed, never its current one.
+  version ID is not a UUIDv4, or a version or path appears twice. A node contributes exactly one version, the one
+  reviewed: when two selected renditions share a node (docbank refuses a fence with two versions of one node), the
+  later receipt is fenced and the earlier one is `uncovered` (`details.uncovered_documents`, `uncovered_paths`;
+  the publish command prints the same counts). A snapshot written before this change, with a `floors` key, still loads.
 - A reader loads the snapshot with the index. A missing, altered or inconsistent file is `no-snapshot` /
   `snapshot-refused`, a snapshot of another index generation is `snapshot-refused`, and a different vault is
-  `vault-mismatch`. Nothing falls back to an unfenced search.
+  `vault-mismatch` (docbank's `foreign_vault` refusal on the first request). Nothing falls back to an unfenced search.
 - Snapshot reads follow [the published snapshot reads](published-snapshot-reads.md): a document added since
   publication is pending (`details.pending_documents`, `pending_paths`), never a reason to refuse; a replaced,
   withdrawn or changed document is document-stale: left out of search, `stale` on `get`, and its new version is
