@@ -699,7 +699,7 @@ def read_review_events(root):
 
 
 def read_index(root):
-    from tools.context_index import context_index as index
+    from tools.context_index import context_index as index, index_counts
     try:
         root = index.no_symlinks(root)
         manifest = policy.selection_path(root, None)
@@ -712,7 +712,7 @@ def read_index(root):
             return {"available": False, "error": "not_private", "fresh": False}
         with index.open_index(root, manifest, db, config, checksum, reuse=True) as (connection, stale):
             reasons = stale()
-            counts = index.count_index(connection)
+            counts = index_counts.readiness(connection)
             integrity = index.integrity_flags.load(connection).summary()
     except (index.IndexError_, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         return {**failure(error), "fresh": False}

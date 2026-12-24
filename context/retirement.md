@@ -221,7 +221,7 @@ live tree or the live instance: restore into a new root and compare. Use the dri
    `python -m tools.context_index.integrity --root NEWROOT audit` (`clean: true`, 0 mismatches) once the
    retained files below are in place.
 4. Rebuild the derived index (`python -m tools.context_index.cli --root NEWROOT build`; it is not
-   a backed-up store) and run the smoke test: `status` (`fresh: true`, document and section counts
+   a backed-up store) and run the smoke test: `status --statistics` (`fresh: true`, document and section counts
    equal the live index), `search` (hits with locators) and `cohort docs-status`.
    `build` refuses to publish while any selected extraction is missing or differs from its pin, so
    it is also the proof that the restored instance holds every retained rendition.

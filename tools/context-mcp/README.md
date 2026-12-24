@@ -55,7 +55,8 @@ receipt and do not appear in `catalog`.
 
 `--expose-catalog` (off by default) lifts both limits: whole-catalog records and counts, all events,
 no freshness check on `catalog`, and the same untrusted-text wrapping. `status` returns
-`expose_catalog`, and every audit record carries it. Clients that listed unselected receipts through
+`expose_catalog`, and every audit record carries it. `status` reads no section; pass `statistics=true` for exact
+section and low-confidence-reason counts (see [status readiness and statistics](../../docs/design/status-statistics.md)). Clients that listed unselected receipts through
 `catalog` must now ask the operator for this flag.
 
 ## Why is a path not indexed? (`omission`)

@@ -9,10 +9,10 @@ import sqlite3
 import sys
 
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, count_index, engine_fingerprint, envelope, fail,
+    IndexError_, LOW_CONFIDENCE, build, engine_fingerprint, envelope, fail,
     load_catalog, load_compaction, load_event_reader, no_symlinks, publication_lock, readonly, search,
 )
-from tools.context_index import snapshot as published
+from tools.context_index import index_counts, snapshot as published
 from tools.context_index import (
     answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
@@ -33,7 +33,10 @@ def _add_as_of(parser):
 
 
 def _add_retrieval_parsers(commands):
-    state = commands.add_parser("status")
+    state = commands.add_parser("status", help="Readiness and freshness; cheap, so it is safe to poll")
+    state.add_argument("--statistics", action="store_true",
+                       help="Also report exact document, section and confidence-reason counts of the published "
+                            "snapshot; scans every section, so it is slow on a large index")
     _add_as_of(state)
     find = commands.add_parser("search")
     find.add_argument("query")
@@ -261,9 +264,17 @@ def _run_catalog(root, args):
     return 0
 
 
-def _status_packet(connection, root, db, state, as_of):
+def _status_packet(connection, root, db, state, as_of, statistics=False):
+    """Readiness and freshness. By default no section is read: ``documents`` and the confidence levels come
+    from per-document rows and ``statistics`` says what was left out. ``statistics`` adds the exact reporting
+    counts (``sections``, ``confidence.low_reasons``) of the very snapshot this connection holds."""
     superseded_count = connection.execute("SELECT count(*) FROM superseded_receipts").fetchone()[0]
-    return envelope(root=root, command="status", fresh=True, database=str(db), **count_index(connection),
+    counts = index_counts.statistics(connection) if statistics else index_counts.readiness(connection)
+    report = ({"included": True, "basis": "published snapshot", "index_published_at": state.published_at}
+              if statistics else
+              {"included": False, "omitted": ["sections", "confidence.low_reasons"],
+               "request": "status --statistics (MCP: status statistics=true); scans every section"})
+    return envelope(root=root, command="status", fresh=True, database=str(db), **counts, statistics=report,
                     superseded_receipts=superseded_count,
                     claim_corrections=corrections.summary(connection, corrections.load(root)),
                     validity=document_validity.read(connection, root, as_of).summary(connection),
@@ -286,7 +297,7 @@ def _dispatch_query(connection, root, db, state, args, preflight):
     retriever = _retriever(connection, root, db, state, args) if args.command in RETRIEVER_COMMANDS else None
     command = args.command
     if command == "status":
-        return _status_packet(connection, root, db, state, args.as_of)
+        return _status_packet(connection, root, db, state, args.as_of, args.statistics)
     if command == "search":
         return search(connection, args.query, args.limit, args.path, root=root,
                       low_confidence=args.low_confidence, as_of=args.as_of, retriever=retriever)
@@ -312,7 +323,7 @@ def _report_stale(root, args, db, connection, state):
     """``status`` prints its stale report before the refusal; every other command only refuses."""
     if args.command == "status":
         print(json.dumps(envelope(root=root, command="status", fresh=False, reasons=state.reasons,
-                                  database=str(db), **count_index(connection)), ensure_ascii=False))
+                                  database=str(db), **index_counts.readiness(connection)), ensure_ascii=False))
 
 
 def _run_index_command(root, args, preflight):

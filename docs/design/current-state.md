@@ -40,6 +40,7 @@ Each capability added after this file was split out has its own file in
 - [Small cohort updates: publication cost](small-update-publication.md): where a publication spends its time and which repeated verifications it no longer pays (Kata 09np).
 - [Snapshot reader](published-snapshot-reader.md): one open, assess, recheck and stamp session for published reads, and the shared version boundary (Kata 52v7).
 - [Snapshot reads](published-snapshot-reads.md)
+- [Status readiness and statistics](status-statistics.md): `status` reads no section; exact section and low-confidence-reason counts are opt-in with `--statistics` (Kata x9yz).
 - [Substrate identity map](substrate-identity-map.md)
 
 ## Topic files
