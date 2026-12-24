@@ -46,8 +46,9 @@ document count, resolvable contexts for the written documents). It replaces the 
   `NotIncremental` and the clean build runs, which replaces the file as before (a held reader keeps the
   old file). It is never a mix.
 * **Failure and interruption.** Any refusal before `COMMIT` rolls back and leaves the last good generation
-  published. A process killed mid-transaction leaves a hot `-journal`; the next open rolls it back
-  (`recover_journal`, only when no publisher holds the lock), restoring the last generation exactly.
+  published. A process killed mid-transaction leaves a hot `-journal`. A publisher rolls it back itself on
+  taking the publication lock (`roll_back_journal`); a reader does so only when no publisher holds the lock
+  (`recover_journal`). Either restores the last generation exactly.
 * **Retries.** The update is idempotent: the same inputs give the same index (or `unchanged`, which writes
   nothing, not even a transaction commit).
 * **No stale or revoked content as current.** Deselected, superseded or re-reviewed documents are deleted
