@@ -25,7 +25,7 @@ CORRECTION_WRITE_TOOLS = frozenset({"propose_correction"})
 # README or AGENTS files, which change with every documentation edit.
 SAMPLE_DOCUMENTS = {
     "README.md": ("# The Librarian\n\nA synthetic overview of a documentation toolkit.\n\n## Setup\n\n"
-                  "Install the adapter and initialize an instance before searching.\n\n## Interfaces\n\n"
+                  "Install the adapter and initialize an instance first, before searching.\n\n## Interfaces\n\n"
                   "The command line and the read-only server answer the same questions.\n"
                   "Every answer cites a locator that stays valid until the document changes.\n\n"
                   "## Integrity audit\n\nThe audit compares retained originals with their catalog hashes.\n"),
