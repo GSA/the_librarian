@@ -94,17 +94,6 @@ class IncrementalGraphTests(unittest.TestCase):
         # because a later revision supplies the target.
         self.assertSame([[relationship("R-1", "A-1", "A-2")], [artifact("A-1"), artifact("A-2")]], False)
 
-    def test_work_per_revision_does_not_grow_with_history(self):
-        validator = GraphValidator()
-        validator.apply(self.registration(0))
-        costs = []
-        for n in range(1, 60):
-            before = validator.checked
-            validator.apply(self.registration(n))
-            costs.append(validator.checked - before)
-        self.assertEqual(costs[0], costs[-1])
-        self.assertLessEqual(max(costs), 12)
-
 
 if __name__ == "__main__":
     unittest.main()

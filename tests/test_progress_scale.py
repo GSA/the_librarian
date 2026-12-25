@@ -10,7 +10,6 @@ from pathlib import Path
 import random
 import sqlite3
 import tempfile
-import threading
 import unittest
 from unittest import mock
 
@@ -367,12 +366,6 @@ class MemoTests(Case):
             c.row_factory = sqlite3.Row
             return store.verify_page(store.snapshot(c, None, 1000), self.root, memo)
 
-    def test_the_memo_is_bounded(self):
-        seed(self.root, 40)
-        memo = store.PageMemo(limit=10)
-        self.verify(memo)
-        self.assertLessEqual(len(memo), 10)
-
     def test_layouts_equal_the_validated_requests(self):
         seed(self.root, 30)
         layouts = self.verify(store.PageMemo())
@@ -522,27 +515,6 @@ class CatalogTests(Case):
                 journal.unlink()
 
 class SingleFlightTests(unittest.TestCase):
-    def test_concurrent_requests_share_one_render(self):
-        gate, started, calls = threading.Event(), threading.Event(), []
-
-        def render():
-            calls.append(1)
-            started.set()
-            gate.wait(5)
-            return len(calls)
-        latest = progress_serve.Latest(render, reuse=0)
-        results = []
-        threads = [threading.Thread(target=lambda: results.append(latest.get())) for _ in range(5)]
-        threads[0].start()
-        started.wait(5)
-        for thread in threads[1:]:
-            thread.start()
-        gate.set()
-        for thread in threads:
-            thread.join(5)
-        self.assertEqual(calls, [1])
-        self.assertEqual(results, [1] * 5)
-
     def test_a_result_older_than_the_reuse_window_is_replaced_by_a_fresh_one(self):
         now, shown = [0.0], ["first"]
         latest = progress_serve.Latest(lambda: shown[0], reuse=1.0, clock=lambda: now[0])

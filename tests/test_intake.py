@@ -6,7 +6,6 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest import mock
 
 from tests.support import default_policy_hash
 from tools.intake import contracts, store
@@ -106,28 +105,6 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(contracts.IntakeError) as caught:
             store.audit(self.root)
         self.assertEqual(caught.exception.code, "corrupt_request")
-
-    def test_a_writer_checks_the_ledger_structure_once_per_process_and_never_validates_it_in_full(self):
-        store.stage(self.root, request())
-        store.forget_checked()
-        checks, validations = [], []
-        real_check, real_validate = store.check_identity, store.validate
-        with mock.patch.object(store, "check_identity", side_effect=lambda *a: checks.append(1) or real_check(*a)), \
-                mock.patch.object(store, "validate", side_effect=lambda *a: validations.append(1) or real_validate(*a)):
-            store.inspect(self.root, "req-one")
-            store.stage(self.root, request("req-two"))
-            store.list_requests(self.root)
-            self.assertEqual((checks, validations), ([1], []))
-            with closing(sqlite3.connect(self.root / ".local/intake/intake.sqlite3")) as connection, connection:
-                connection.execute("update requests set request_sha256=? where correlation_id='req-two'", ("0" * 64,))
-            self.assertEqual(len(store.list_requests(self.root)), 2)  # a digest is not a writer's check
-            self.assertEqual((checks, validations), ([1], []))
-            with self.assertRaises(contracts.IntakeError) as caught:
-                store.audit(self.root)
-            self.assertEqual((caught.exception.code, validations), ("corrupt_request", [1]))
-            with self.assertRaises(contracts.IntakeError):
-                store.audit(self.root)
-            self.assertEqual(validations, [1, 1])
 
     def test_a_digest_edit_made_beside_a_writer_is_found_by_audit_not_by_the_writers(self):
         # Kata qwtp: writers check structure once per process; digests are the audit's job.

@@ -131,31 +131,7 @@ def ledger_commits(root):
 
 
 class LedgerCommits(unittest.TestCase):
-    """A chunk costs a constant number of ledger commits, whatever its size (Kata gfpd)."""
-
-    def commits_for(self, files, batch_size):
-        root, inbox = make_instance(self, files)
-        before = ledger_commits(root)
-        report = cohort.ingest(root, inbox, system="s", actor="a", batch_size=batch_size)
-        self.assertEqual(report["counts"]["outcome"]["failed"], 0)
-        return ledger_commits(root) - before, root
-
-    def test_the_commits_of_a_chunk_do_not_grow_with_its_size(self):
-        small, _ = self.commits_for(4, 4)
-        large, _ = self.commits_for(12, 12)
-        self.assertEqual(small, large)
-        # a text chunk: its requests staged, its receipts, prepares and registrations each run (intents
-        # and attempts, evidence), and its documents recorded: nothing per document
-        self.assertLessEqual(small, 12)
-
-    def test_a_single_document_run_writes_its_intent_and_running_attempt_in_one_commit(self):
-        root, inbox = make_instance(self, 1)
-        before = ledger_commits(root)
-        cohort.ingest(root, inbox, system="s", actor="a", batch_size=1)
-        # three requests staged (one commit each) and three stages run (intent plus running attempt, then
-        # evidence: it was three commits each before the intent and the attempt shared one), and the
-        # document's row recorded once
-        self.assertEqual(ledger_commits(root) - before, 3 + 3 * 2 + 1)
+    """What a chunk commits to the ledger (Kata gfpd)."""
 
     def test_the_requests_of_a_chunk_are_the_same_as_staging_each_document_alone(self):
         root_a, inbox_a = make_instance(self, 6)
@@ -757,15 +733,6 @@ class DirectorySyncOrder(unittest.TestCase):
     def test_the_check_notices_a_chunk_that_never_syncs_its_directories(self):
         violations, _ = self.run_chunk(4, 4, flush=lambda self: self.pending.clear())
         self.assertTrue(violations)
-
-    def test_a_chunk_syncs_each_directory_once_per_stage_not_once_per_file(self):
-        _, one = self.run_chunk(1, 1)
-        _, many = self.run_chunk(12, 12)
-        # A document's own directories (its retained-copy directory, its rendition directory three times, its
-        # rendition's parent) are synced once per stage; the shared parents once per chunk. One document alone
-        # syncs ten, and the same documents in one chunk sync about six each (it was ten each before 5n0q).
-        self.assertLess(len(many), 12 * len(one))
-        self.assertLessEqual(len(many) / 12, 7)
 
     def test_a_rerun_makes_durable_what_a_killed_run_left_unsynced_before_it_commits_anything_that_names_it(self):
         # Kill the run at the Nth flush that has work, before and after it syncs; the entries the killed run

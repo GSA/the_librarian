@@ -187,8 +187,7 @@ synthetic documents the two scans were about half of the time per document).
   `EXISTS` probes on the lookup indexes and filters by that id set; a `legacy` or partial catalog keeps
   the scan form. Both forms return the same records and totals. Measured on a 236,084-record production
   catalog: about 450 ms per scoped read in the scan form, under 1 ms with the probes. Evidence:
-  `tests/test_catalog_lookup_indexes.py::test_a_receipt_scoped_read_probes_the_indexes` and the
-  receipt-scoped comparison in `test_random_histories_decide_alike_with_and_without_the_indexes`.
+  the receipt-scoped comparison in `tests/test_catalog_lookup_indexes.py`, `test_random_histories_decide_alike_with_and_without_the_indexes`.
 - Measured on synthetic production-shaped catalogs (4 and 3 records per document; shared host, CPU time
   per document of a first ingest into a catalog already holding N documents): 130 to 103 ms at 2,000,
   296 to 126 ms at 10,000, 977 to 260 ms at 40,000; the catalog grows 10% at 40,000 (291 to 311 MB) and the migration

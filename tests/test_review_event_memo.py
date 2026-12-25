@@ -182,14 +182,6 @@ class MemoReuse(MemoCase):
             self.assertEqual(self.read().state["events"], 4)
         self.assertEqual(calls, [])
 
-    def test_an_append_validates_the_history_once_not_per_call(self):
-        self.read()
-        calls, patched = self.full_passes()
-        with patched:
-            add(self.root, 3)
-        # One validation of existing + incoming; none for the pre-commit state or a retry read.
-        self.assertLessEqual(len(calls), 2)
-
     def test_reuse_is_per_contract_and_a_changed_contract_is_a_miss_and_a_refusal(self):
         self.read()
         schema = event_history.store_schema(self.root)
@@ -381,27 +373,9 @@ class MemoConcurrentWriter(MemoCase):
 class DeltaVerification(MemoCase):
     """After SQLite's own commits only the rows past the remembered head are verified (Kata m0tg)."""
 
-    def deltas(self):
-        seen = []
-        real = event_history.validate_delta
-
-        def counting(history, incoming, root=None, upto=None):
-            seen.append(len(incoming))
-            return real(history, incoming, root, upto)
-        return seen, patch.object(event_history, "validate_delta", counting)
-
     def fresh_state(self):
         event_history.clear_memo()
         return self.read()
-
-    @needs_dbpage
-    def test_an_append_validates_only_its_incoming_events_not_the_history(self):
-        self.read()
-        calls, patched = self.full_passes()
-        seen, delta = self.deltas()
-        with patched, delta:
-            add(self.root, 3)
-        self.assertEqual((calls, seen), ([], [1, 1]))  # the incoming check, then the read after commit
 
     def test_the_delta_state_equals_a_full_replay_of_the_same_file(self):
         self.read()

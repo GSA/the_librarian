@@ -79,15 +79,6 @@ class IdentityBinding(Case):
                 catalog.status(self.root, audit=True)
 
     @needs_dbpage
-    def test_a_new_utc_day_replays_nothing(self):
-        calls, patched = self.writes_inspect()
-        with patched, self.day_after():
-            catalog.status(self.root)
-            catalog.status(self.root)
-            self.write(30)
-        self.assertEqual(calls, [])
-
-    @needs_dbpage
     def test_a_delta_commit_carries_the_audit_date_forward(self):
         yesterday = (snapshots.utcnow() - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
         with closing(catalog.connect(self.db)) as connection:

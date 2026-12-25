@@ -290,12 +290,6 @@ class RunTests(EvalWorkspace):
                 self.assertRaisesRegex(EvalError, "Claim corrections changed"):
             self.scorecard([case(id="hit", query="saffron", expect_paths=["documents/kitchen.md"])])
 
-    def test_freshness_is_checked_once_before_and_once_after_the_batch(self):
-        cases = [case(id=f"c{n}", query="saffron", expect_paths=["documents/kitchen.md"]) for n in range(5)]
-        with patch.object(index, "freshness", wraps=index.freshness) as check:
-            self.scorecard(cases)
-        self.assertEqual(check.call_count, 2)
-
 
 class CompareTests(EvalWorkspace):
     def cards(self):

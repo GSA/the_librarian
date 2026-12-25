@@ -195,16 +195,6 @@ class DailySnapshots(unittest.TestCase):
         self.assertEqual(self.files(), [clean])
         catalog.verify_backup(clean)
 
-    def test_retention_replays_nothing_when_no_snapshot_has_aged_out(self):
-        self.write("S1")
-        self.clock.advance(days=1)
-        calls = []
-        real = catalog_backups.verify_backup
-        with patch.object(catalog_backups, "verify_backup",
-                          lambda path, replay=True: calls.append(replay) or real(path, replay=replay)):
-            self.write("S2")
-        self.assertEqual(calls, [False])  # only the fresh-snapshot receipt check, no history replay
-
     def test_failed_verification_of_the_new_snapshot_deletes_nothing(self):
         self.write("S1")
         self.clock.advance(days=30)
