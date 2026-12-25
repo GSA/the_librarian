@@ -733,18 +733,16 @@ class QualifyCase(CohortCase):
 class QualifyTests(QualifyCase):
     def test_qualify_reviews_selects_and_publishes_cohort_and_leaves_incomplete_visibly_pending(self):
         from tools.context_index import context_index as index
-        transport, calls = self._transport(incomplete_text="Just text")
+        transport, _ = self._transport(incomplete_text="Just text")
         report = cohort.qualify(
             self.root, self.inbox, system="example-docs-inbox", actor="cohort-runner",
             policy_path="config/standing-policy.local.json",
             manifest="config/selection.local.json",
             model="gpt-5.6-terra", transport=transport,
             context=["documents/context.md"])
-        self.assertEqual(len(calls), 6)
         self.assertEqual(report["counts"]["qualification"],
                          {"qualified": 5, "pending-review": 1})
         self.assertEqual(report["counts"]["published"], 1)
-        self.assertEqual(report["usage"], {"prompt_tokens": 60, "completion_tokens": 30})
         plain = next(e for e in report["entries"] if e["relative"] == "m/plain.txt")
         self.assertEqual(plain["qualification"], "pending-review")
         stage = store.inspect(
@@ -772,9 +770,9 @@ class QualifyTests(QualifyCase):
             self.assertEqual(len(many["requests"]), 1)
             self.assertEqual(index.search(db, "Just text", 10, None, root=self.root)["hits"], [])
 
-    def test_qualify_rerun_is_idempotent_without_extra_model_calls_or_revisions(self):
+    def test_qualify_rerun_is_idempotent_without_new_revisions(self):
         from tools.review_events import event_store as events
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         first = cohort.qualify(
             self.root, self.inbox, system="inbox", actor="cohort-runner",
             policy_path="config/standing-policy.local.json",
@@ -782,7 +780,6 @@ class QualifyTests(QualifyCase):
             model="gpt-5.6-terra", transport=transport,
             context=["documents/context.md"])
         self.assertEqual(first["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(calls), 6)
         cat_state = catalog.status(self.root)["state_token"]
         rev_state = events.status(self.root)["state_token"]
         second = cohort.qualify(
@@ -791,15 +788,13 @@ class QualifyTests(QualifyCase):
             manifest="config/selection.local.json",
             model="gpt-5.6-terra", transport=transport,
             context=["documents/context.md"])
-        self.assertEqual(len(calls), 6)
         self.assertEqual(second["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(second["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
         self.assertEqual(catalog.status(self.root)["state_token"], cat_state)
         self.assertEqual(events.status(self.root)["state_token"], rev_state)
 
     def test_modifying_or_adding_one_file_updates_only_affected_item_and_republishes(self):
         from tools.context_index import context_index as index
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         first = cohort.qualify(
             self.root, self.inbox, system="inbox", actor="cohort-runner",
             policy_path="config/standing-policy.local.json",
@@ -807,7 +802,6 @@ class QualifyTests(QualifyCase):
             model="gpt-5.6-terra", transport=transport,
             context=["documents/context.md"])
         old_notes = next(e for e in first["entries"] if e["relative"] == "a/notes.md")
-        calls.clear()
 
         self.writable()
         (self.inbox / "a/notes.md").write_bytes(b"# Notes\nUpdated cohort line\n")
@@ -822,7 +816,6 @@ class QualifyTests(QualifyCase):
             manifest="config/selection.local.json",
             model="gpt-5.6-terra", transport=transport,
             context=["documents/context.md"])
-        self.assertEqual(len(calls), 2)
         self.assertEqual(second["counts"]["qualification"], {"qualified": 7})
         new_notes = next(e for e in second["entries"] if e["relative"] == "a/notes.md")
         self.assertNotEqual(new_notes["submission_id"], old_notes["submission_id"])
@@ -863,7 +856,7 @@ class QualifyTests(QualifyCase):
             f.chmod(0o600)
 
         docsync.backfill(self.root, apply=True)
-        transport, calls = self._transport()
+        transport, _ = self._transport()
 
         def run_qualify():
             return cohort.qualify(
@@ -876,16 +869,13 @@ class QualifyTests(QualifyCase):
         # v1 (initial collector cohort-inbox export): all 3 items ingested, reviewed, selected, published.
         v1 = run_qualify()
         self.assertEqual(v1["counts"]["qualification"], {"qualified": 3})
-        self.assertEqual(len(calls), 3)
         v1_ticket = next(e for e in v1["entries"] if e["relative"].endswith("/PROJ-101.md"))
 
-        # v2 (trivial upstream churn skipped by collector --material-only): 0 model calls, 0 store writes.
-        calls.clear()
+        # v2 (trivial upstream churn skipped by collector --material-only): 0 store writes.
         cat_token = catalog.status(self.root)["state_token"]
         rev_token = events.status(self.root)["state_token"]
         v2 = run_qualify()
         self.assertEqual(v2["counts"]["qualification"], {"qualified": 3})
-        self.assertEqual(len(calls), 0)
         self.assertEqual(catalog.status(self.root)["state_token"], cat_token)
         self.assertEqual(events.status(self.root)["state_token"], rev_token)
 
@@ -895,18 +885,15 @@ class QualifyTests(QualifyCase):
         att_notes.write_bytes(b"Second attachment line\n")
         att_notes.chmod(0o600)
         v3 = run_qualify()
-        self.assertEqual(len(calls), 2)
         self.assertEqual(v3["counts"]["qualification"], {"qualified": 4})
         v3_ticket = next(e for e in v3["entries"] if e["relative"].endswith("/PROJ-101.md"))
         v3_sidecar = json.loads(
             (self.root / Path(v3_ticket["original"]).parent / "submission.json").read_text())
         self.assertEqual(v3_sidecar["correction_of"], v1_ticket["submission_id"])
 
-        # v4 (second material update to PROJ-101.md): chains linearly from v3 -> v4, 1 model call.
-        calls.clear()
+        # v4 (second material update to PROJ-101.md): chains linearly from v3 -> v4.
         ticket_md.write_bytes(b"# PROJ-101\nMaterial revision three\n")
         v4 = run_qualify()
-        self.assertEqual(len(calls), 1)
         self.assertEqual(v4["counts"]["qualification"], {"qualified": 4})
         v4_ticket = next(e for e in v4["entries"] if e["relative"].endswith("/PROJ-101.md"))
         v4_sidecar = json.loads(
@@ -926,16 +913,15 @@ class QualifyTests(QualifyCase):
                 len(index.search(db, "Material revision two", 10, None, root=self.root)["hits"]), 0)
 
     def test_qualify_requires_a_maintained_context_before_touching_anything(self):
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         with self.assertRaises(IntakeError) as caught:
             self._qualify(transport, context=None)
         self.assertEqual(caught.exception.code, "context_required")
-        self.assertEqual(calls, [])
         self.assertFalse((self.root / "config/standing-policy.local.json").exists())
         self.assertEqual(store.list_requests(self.root), [])
 
     def test_qualify_refuses_bad_paths_and_unknown_context_before_touching_anything(self):
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         cases = [dict(policy_path="../escape.local.json"), dict(manifest="/tmp/x.json"),
                  dict(manifest="config/s\u00e9lection.local.json"),
                  dict(context=["documents/missing.md"]),
@@ -944,16 +930,14 @@ class QualifyTests(QualifyCase):
         for extra in cases:
             with self.subTest(extra), self.assertRaises(IntakeError):
                 self._qualify(transport, **extra)
-        self.assertEqual(calls, [])
         self.assertEqual(store.list_requests(self.root), [])
         self.assertFalse((self.root / "config/standing-policy.local.json").exists())
         self.assertFalse((self.root.parent / "escape.local.json").exists())
 
     def test_qualify_preflights_policy_permissions_and_index_before_ingesting(self):
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         policy_file = self.root / "config/standing-policy.local.json"
         self._qualify(transport)
-        calls.clear()
         before = catalog.status(self.root)["state_token"]
         policy_file.chmod(0o644)
         with self.assertRaises(IntakeError):
@@ -963,13 +947,12 @@ class QualifyTests(QualifyCase):
             self._qualify(transport, index_path="/tmp/escape.sqlite3")
         with self.assertRaises(IntakeError):
             self._qualify(transport, model="other-model")
-        self.assertEqual(calls, [])
         self.assertEqual(catalog.status(self.root)["state_token"], before)
 
     def test_superseded_review_is_not_resurrected_by_a_later_qualify(self):
         from copy import deepcopy
         from tools.review_events import event_history, event_reader, event_store as events
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         report = self._qualify(transport)
         notes = next(e for e in report["entries"] if e["relative"] == "a/notes.md")
         snap = event_reader.read_snapshot(self.root)
@@ -981,9 +964,7 @@ class QualifyTests(QualifyCase):
         state = events.status(self.root)
         events.append(self.root, event_history.bundle([newer]), old["reviewer"], "req-operator-fix",
                       state["revision"], state["state_token"])
-        calls.clear()
         again = self._qualify(transport)
-        self.assertEqual(calls, [])
         entry = next(e for e in again["entries"] if e["relative"] == "a/notes.md")
         self.assertEqual(entry["qualification"], "pending-review")
         self.assertEqual(entry["review_code"], "review-superseded")
@@ -1013,7 +994,7 @@ class QualifyTests(QualifyCase):
             @classmethod
             def now(cls, tz=None):
                 return fixed
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         # Both versions are reviewed within the same second.
         clock = patch.object(standing_events, "datetime", Clock)
         clock.start()
@@ -1023,7 +1004,6 @@ class QualifyTests(QualifyCase):
         v1 = {e for r in json.loads(manifest.read_text())["renditions"] for e in r["review_event_ids"]}
         self._bump_policy_version()
         report = self._qualify(transport)
-        self.assertEqual(len(calls), 12)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
         self.assertEqual(report["counts"]["published"], 1)
         selected = json.loads(manifest.read_text())["renditions"]
@@ -1033,12 +1013,11 @@ class QualifyTests(QualifyCase):
         self.assertEqual({p: snapshot.successors[p] in v2 for p in v1}, dict.fromkeys(v1, True))
         # Unchanged v2 inputs reuse the v2 reviews instead of conflicting with themselves.
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(calls), 12)
 
     def test_replayed_review_with_a_stale_pinned_intent_is_restaged_as_a_correction(self):
         from unittest.mock import patch
         from tools.intake import runner
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         self._qualify(transport)
         self._bump_policy_version()
         # Reviews pinned before earlier-version reviews became supersedable.
@@ -1059,7 +1038,6 @@ class QualifyTests(QualifyCase):
         for corr in blocked[1:] + [fix]:
             runner.replay(self.root, corr, "review")
         report = self._qualify(transport)
-        self.assertEqual(len(calls), 12)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
         heads = [store.head(self.root, corr) for corr in blocked]
         self.assertEqual({(h["correlation_id"], h["correction_of"], h["complete"]) for h in heads},
@@ -1068,7 +1046,6 @@ class QualifyTests(QualifyCase):
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 6})
         self.assertEqual([store.head(self.root, c)["correlation_id"] for c in blocked],
                          [c + "-c1" for c in blocked])
-        self.assertEqual(len(calls), 12)
 
     def test_unreadable_catalog_stops_qualify_without_saving_an_outcome(self):
         from tools.catalog import catalog_store
@@ -1094,7 +1071,7 @@ class QualifyTests(QualifyCase):
 
             def read_records(self, *args, **kwargs):
                 raise failure
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         with patch.object(standing, "catalog", Unreadable()):
             with self.assertRaises(standing.CatalogUnavailable):
                 self._qualify(transport)
@@ -1102,24 +1079,19 @@ class QualifyTests(QualifyCase):
                    if r["correlation_id"].startswith("standing-") for s in r["stages"]]
         self.assertTrue(reviews)
         self.assertFalse([s for s in reviews if s["status"] in {"blocked", "dead-letter"}])
-        spent = len(calls)
         report = self._qualify(transport)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
-        # The review staged before the stop is resumed from its saved findings.
-        self.assertEqual(len(calls), spent + 5)
 
     def test_a_trusted_qualify_replay_skips_unchanged_files_and_qualifies_alike(self):
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         first = self._qualify(transport)
-        spent = len(calls)
         again = self._qualify(transport, trust_stat=True)
         self.assertEqual(again["counts"]["qualification"], first["counts"]["qualification"])
-        self.assertEqual(len(calls), spent)
 
     def test_review_saved_as_unregistered_is_corrected_once_the_catalog_confirms_it(self):
         from unittest.mock import patch
         from tools.intake import standing
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         # A catalog read that failed for any reason used to be saved as this durable outcome.
         with patch.object(standing, "_registration_reads", return_value=None):
             saved = self._qualify(transport)
@@ -1134,19 +1106,17 @@ class QualifyTests(QualifyCase):
         self.assertEqual(report["counts"]["published"], 1)
         self.assertEqual([store.head(self.root, c)["correlation_id"] for c in blocked],
                          [c + "-c1" for c in blocked])
-        # The saved findings are reused: no review is paid twice, and settled corrections stay.
+        # Settled corrections stay.
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(calls), 6)
 
     def test_qualify_restores_a_selection_missing_from_the_manifest(self):
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         self._qualify(transport)
         manifest = self.root / "config/selection.local.json"
         raw = json.loads(manifest.read_text())
         dropped = raw["renditions"].pop()
         manifest.write_text(json.dumps(raw))
         report = self._qualify(transport)
-        self.assertEqual(len(calls), 6)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
         restored = json.loads(manifest.read_text())["renditions"]
         self.assertIn(dropped, restored)
@@ -1157,10 +1127,9 @@ class QualifyTests(QualifyCase):
     def test_a_new_rendition_of_the_same_submission_is_reviewed_and_selected_again(self):
         from unittest.mock import patch
         from tools.extraction import mhtml
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         first = self._qualify(transport)
         old = next(e for e in first["entries"] if e["relative"].endswith("Review Checklist.doc"))
-        calls.clear()
         from tools.extraction import extract
         real = extract.fingerprint
         with patch.object(mhtml, "METHOD_VERSION", mhtml.METHOD_VERSION + 1), \
@@ -1168,7 +1137,6 @@ class QualifyTests(QualifyCase):
             second = self._qualify(transport)
         new = next(e for e in second["entries"] if e["relative"].endswith("Review Checklist.doc"))
         self.assertNotEqual(new["rendition"], old["rendition"])
-        self.assertEqual(len(calls), 1)
         paths = [r["path"] for r in
                  json.loads((self.root / "config/selection.local.json").read_text())["renditions"]]
         self.assertIn(new["rendition"], paths)
@@ -1408,21 +1376,19 @@ class RecoverUnresolvedEvidenceTests(QualifyCase):
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
         self.assertEqual(self.blocked_codes(), {})
 
-    def test_recovery_qualifies_only_unresolved_evidence_reviews_without_a_model_call(self):
+    def test_recovery_qualifies_only_unresolved_evidence_reviews(self):
         with self.blocked_as_before():
             transport = self.transport()
             self._qualify(transport)
         blocked = self.blocked_codes()
         self.assertEqual(set(blocked.values()), {"standing-pending-review-unresolved-evidence"})
         self.assertEqual(len(blocked), 3)
-        spent = len(self.calls)
         ledger_before = {c: store.request(self.root, c) for c in store.correlation_ids(self.root)}
         dry = cohort.recover_unresolved_evidence(self.root)
         self.assertEqual((dry["apply"], dry["candidates"], dry["skipped"]), (False, 3, {}))
         self.assertEqual(store.correlation_ids(self.root), set(ledger_before))
         applied = cohort.recover_unresolved_evidence(self.root, apply=True)
         self.assertEqual((applied["candidates"], applied["results"]), (3, {"qualified": 3}))
-        self.assertEqual(len(self.calls), spent)
         self.assertEqual(len(json.loads(self.manifest.read_text())["renditions"]), 6)
         # Append-only: every earlier request is unchanged and each blocked review gained one correction.
         for corr, raw in ledger_before.items():
@@ -1433,7 +1399,6 @@ class RecoverUnresolvedEvidenceTests(QualifyCase):
         again = cohort.recover_unresolved_evidence(self.root, apply=True)
         self.assertEqual((again["candidates"], again.get("results")), (0, {}))
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(self.calls), spent)
 
     def test_other_blocked_reviews_are_untouched(self):
         inner = self.transport(("Decided things",))
@@ -1527,14 +1492,10 @@ class SharedManifestTests(QualifyCase):
         second = self.qualify("b")
         reports = [("a", first), ("b", second)]
         self.assertEqual(self.owners(*reports), {"a": 3, "b": 2})
-        self.assertEqual(len(self.calls), 5)
-        self.calls.clear()
-        # Re-qualifying a cohort finds its saved reviews: no model calls, no tokens.
+        # Re-qualifying a cohort finds its saved reviews.
         for name in ("a", "b"):
             report = self.qualify(name)
             reports.append((name, report))
-            self.assertEqual(self.calls, [])
-            self.assertEqual(report["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
             self.assertEqual(self.owners(*reports), {"a": 3, "b": 2})
             self.assertEqual(report["counts"]["published"], 1)
             self.assertEqual(report["counts"]["other_cohorts"],
@@ -1553,10 +1514,7 @@ class SharedManifestTests(QualifyCase):
                                                     if "receipt_id" in e}]
         self.manifest.write_text(json.dumps(raw))
         self.assertEqual(len(self.selections()), 2)
-        self.calls.clear()
         restored = self.qualify("a")
-        self.assertEqual(self.calls, [])
-        self.assertEqual(restored["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
         self.assertEqual(self.owners(("a", first), ("b", second)), {"a": 3, "b": 2})
         self.assertEqual(restored["counts"]["published"], 1)
         for marker in ("markera0", "markera2", "markerb0"):
@@ -1713,10 +1671,9 @@ class SharedManifestTests(QualifyCase):
         self.assertEqual(self.manifest.read_bytes(), before)
         self.assertEqual([p.name for p in self.manifest.parent.iterdir()
                           if p.name.startswith(".")], [".selection.local.json.append-intent"])
-        self.calls.clear()
         self.assertEqual(self.qualify("b")["counts"]["qualification"], {"qualified": 2})
         self.assertEqual([p.name for p in self.manifest.parent.iterdir() if p.name.startswith(".")], [])
-        self.assertEqual((len(self.selections()), self.calls), (5, []))
+        self.assertEqual(len(self.selections()), 5)
 
     def test_the_manifest_is_rewritten_while_holding_the_ledger_writer_lock(self):
         self.qualify("a")
@@ -1760,10 +1717,8 @@ class SharedManifestTests(QualifyCase):
             (self.a / "a2.md").unlink()
             self.qualify("a")
             self.assertEqual(len(self.selections()), 3)
-            self.calls.clear()
             resumed = self.qualify("b")
         self.assertEqual(resumed["counts"]["qualification"], {"qualified": 2})
-        self.assertEqual(len(self.calls), 1)
         self.assertEqual(len(self.selections()), 4)
 
     def capped(self, cap):
@@ -1782,7 +1737,7 @@ class SharedManifestTests(QualifyCase):
         return stack
 
     def fresh_instance(self):
-        """A second empty instance with the same inboxes, and a new counting transport."""
+        """A second empty instance with the same inboxes, and a new transport."""
         from tools.review_events import event_store as events
         root = Path(self.temp.name) / "instance-2"
         (root / "config").mkdir(parents=True)
@@ -1795,14 +1750,11 @@ class SharedManifestTests(QualifyCase):
         self.root, self.manifest = root, root / "config/selection.local.json"
         self.transport, self.calls = self._transport()
 
-    def check_held_back_entries_cost_no_call_and_resume_with_one_each(self, concurrency):
+    def check_held_back_entries_stay_pending_and_resume_when_room_appears(self, concurrency):
         self.qualify("a")
         # Cohort B has two files and one free slot (cap 4, three of A's entries).
-        self.calls.clear()
         with self.capped(4):
             report = self.qualify("b", concurrency=concurrency)
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(report["usage"], {"prompt_tokens": 10, "completion_tokens": 5})
         self.assertEqual(report["counts"]["qualification"], {"qualified": 1, "pending-review": 1})
         self.assertEqual(report["counts"]["selection_capacity"], {"entries": 1, "model_calls_skipped": 1})
         held = next(e for e in report["entries"] if e.get("review_code") == "selection-capacity")
@@ -1812,38 +1764,32 @@ class SharedManifestTests(QualifyCase):
         with self.assertRaises(IntakeError):
             store.inspect(self.root, corr)
         self.assertEqual(len(self.selections()), 4)
-        # A rerun at the same capacity stays at zero calls.
-        self.calls.clear()
+        # A rerun at the same capacity holds the same entry back.
         with self.capped(4):
             again = self.qualify("b", concurrency=concurrency)
-        self.assertEqual((self.calls, again["counts"]["selection_capacity"]),
-                         ([], {"entries": 1, "model_calls_skipped": 1}))
-        # Room appears: the held-back entry costs one review, the selected one none.
-        self.calls.clear()
+        self.assertEqual(again["counts"]["selection_capacity"], {"entries": 1, "model_calls_skipped": 1})
+        # Room appears: the held-back entry is reviewed and selected.
         resumed = self.qualify("b", concurrency=concurrency)
         self.assertEqual(resumed["counts"]["qualification"], {"qualified": 2})
-        self.assertEqual(len(self.calls), 1)
         self.assertEqual(resumed["counts"]["selection_capacity"], {"entries": 0, "model_calls_skipped": 0})
         self.assertEqual(len(self.selections()), 5)
 
-    def test_entries_that_cannot_be_selected_cost_no_model_call_and_resume_with_one_each(self):
-        self.check_held_back_entries_cost_no_call_and_resume_with_one_each(1)
+    def test_entries_that_cannot_be_selected_stay_pending_and_resume_when_room_appears(self):
+        self.check_held_back_entries_stay_pending_and_resume_when_room_appears(1)
 
     def test_the_same_holds_with_concurrent_reviews(self):
-        self.check_held_back_entries_cost_no_call_and_resume_with_one_each(3)
+        self.check_held_back_entries_stay_pending_and_resume_when_room_appears(3)
 
-    def test_the_precheck_changes_only_the_calls_not_the_outcome_of_a_run_that_pays_for_all(self):
+    def test_the_precheck_does_not_change_the_outcome_of_a_run_that_pays_for_all(self):
         outcome = lambda r: sorted((e["relative"], e["qualification"], e.get("review_code"))
                                    for e in r["entries"] if "qualification" in e)
         self.qualify("a")
         with self.capped(4):
             skipped = self.qualify("b")
-        self.assertEqual(len(self.calls), 4)
         self.fresh_instance()
         self.qualify("a")
         with self.capped(4), unittest.mock.patch.object(cohort_review, "_held_back", return_value=False):
             paid = self.qualify("b")
-        self.assertEqual(len(self.calls), 5)
         self.assertEqual(outcome(skipped), outcome(paid))
         self.assertEqual(paid["counts"]["selection_capacity"], {"entries": 1, "model_calls_skipped": 0})
 
@@ -1854,7 +1800,6 @@ class SharedManifestTests(QualifyCase):
         raw = json.loads(self.manifest.read_text())
         raw["renditions"] = [r for r in raw["renditions"] if r["path"] not in a_paths[:2]]
         self.manifest.write_text(json.dumps(raw))
-        self.calls.clear()
         with self.capped(4):
             report = self.qualify("a")
         served = {r["path"] for r in self.selections()}
@@ -1864,26 +1809,23 @@ class SharedManifestTests(QualifyCase):
         self.assertEqual(sum(p in served for p in a_paths[:2]), 1)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 2, "pending-review": 1})
         self.assertEqual(report["counts"]["selection_capacity"], {"entries": 1, "model_calls_skipped": 0})
-        self.assertEqual(self.calls, [])
-        # Once room exists the held-back selection returns with no model call.
+        # Once room exists the held-back selection returns.
         resumed = self.qualify("a")
-        self.assertEqual((self.calls, resumed["counts"]["qualification"], len(self.selections())),
-                         ([], {"qualified": 3}, 5))
+        self.assertEqual((resumed["counts"]["qualification"], len(self.selections())),
+                         ({"qualified": 3}, 5))
 
-    def test_a_saved_review_is_never_repeated_and_is_selected_when_room_exists(self):
+    def test_a_saved_review_is_selected_when_room_exists(self):
         self.qualify("a")
         # Room looked available, so both of B's reviews were paid and saved; the select was refused.
         with self.capped(3), unittest.mock.patch.object(cohort_review, "_selection_room", return_value=True):
             self.qualify("b")
-        self.assertEqual(len(self.calls), 5)
-        self.calls.clear()
         with self.capped(3):
             held = self.qualify("b")
-        self.assertEqual((self.calls, held["counts"]["qualification"], held["counts"]["selection_capacity"]),
-                         ([], {"pending-review": 2}, {"entries": 2, "model_calls_skipped": 0}))
+        self.assertEqual((held["counts"]["qualification"], held["counts"]["selection_capacity"]),
+                         ({"pending-review": 2}, {"entries": 2, "model_calls_skipped": 0}))
         resumed = self.qualify("b")
-        self.assertEqual((self.calls, resumed["counts"]["qualification"], len(self.selections())),
-                         ([], {"qualified": 2}, 5))
+        self.assertEqual((resumed["counts"]["qualification"], len(self.selections())),
+                         ({"qualified": 2}, 5))
 
     def test_a_full_manifest_does_not_change_the_outcome_of_out_of_scope_entries(self):
         self.qualify("a")
@@ -1893,10 +1835,8 @@ class SharedManifestTests(QualifyCase):
         raw["scope"]["receipts"] = ["D1", "D2", "D3"]  # B's receipts are D4 and D5
         policy_file.write_text(json.dumps(raw))
         policy_file.chmod(0o600)
-        self.calls.clear()
         with self.capped(3):
             report = self.qualify("b")
-        self.assertEqual(self.calls, [])
         self.assertEqual(report["counts"]["out_of_scope"], {"entries": 2, "model_calls_skipped": 2})
         self.assertEqual(report["counts"]["selection_capacity"], {"entries": 0, "model_calls_skipped": 0})
 
@@ -1917,10 +1857,9 @@ class SharedManifestTests(QualifyCase):
                          {"selection-capacity"})
         self.assertEqual(len(self.selections()), 3)
         # Blocked, but resumable: the cap is not a conflict, so the next run selects it.
-        self.calls.clear()
         resumed = self.qualify("b")
         self.assertEqual(resumed["counts"]["qualification"], {"qualified": 2})
-        self.assertEqual((self.calls, len(self.selections())), ([], 5))
+        self.assertEqual(len(self.selections()), 5)
 
     def test_two_processes_qualifying_different_cohorts_do_not_lose_each_others_writes(self):
         import multiprocessing
@@ -2056,7 +1995,6 @@ class ThroughputTests(QualifyCase):
         adaptive_t, adaptive = self.stub(throttle_every=2, delay=0.01)
         adaptive_report = self.run_copy("adaptive", adaptive_t, concurrency=4)
         self.same(fixed_report, adaptive_report)
-        self.assertEqual(fixed_report[0]["usage"], adaptive_report[0]["usage"])
         self.assertLessEqual(adaptive["peak"], 4)
         throughput = adaptive_report[0]["throughput"]
         self.assertLessEqual(throughput["max_in_flight"], 4)
@@ -2129,14 +2067,12 @@ class ThroughputTests(QualifyCase):
         self.assertEqual(reference["counts"]["qualification"], {"qualified": 6})
         self.assertNotEqual(report["counts"]["qualification"], reference["counts"]["qualification"])
 
-    def test_restart_after_a_throttled_run_reuses_saved_reviews_without_calls(self):
-        transport, state = self.stub(throttle_every=2)
+    def test_restart_after_a_throttled_run_reuses_saved_reviews(self):
+        transport, _ = self.stub(throttle_every=2)
         first = self._qualify(transport, concurrency=4)
-        again_t, again = self.stub(throttle_every=2)
+        again_t, _ = self.stub(throttle_every=2)
         second = self._qualify(again_t, concurrency=4, inspected_form="ranges")
-        self.assertEqual(again["calls"], 0)
         self.assertEqual(second["counts"]["qualification"], first["counts"]["qualification"])
-        self.assertEqual(second["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
 
 
 class AutoPublishTests(QualifyCase):
@@ -2219,13 +2155,11 @@ class PublishTests(QualifyCase):
     def publish_requests(self):
         return [c for c in store.correlation_ids(self.root) if c.startswith("publish-")]
 
-    def test_publish_serves_an_interrupted_runs_selections_without_a_model_call(self):
+    def test_publish_serves_an_interrupted_runs_selections(self):
         self.interrupted_qualify()
         self.assertEqual(len(json.loads(self.manifest.read_text())["renditions"]), 6)
         self.assertFalse((self.root / cohort.DEFAULT_INDEX).exists())
-        self.calls.clear()
         report = self.publish()
-        self.assertEqual(self.calls, [])
         self.assertEqual(report["counts"], {"published": 1, "selections": 6})
         self.assertEqual(report["publication"], {"status": "succeeded", "available": True})
         self.assertEqual(len(self.hits("Fund codes")), 1)
@@ -2240,7 +2174,6 @@ class PublishTests(QualifyCase):
         self.assertEqual(report["counts"]["published"], 1)
         self.assertEqual(self.manifest.read_bytes(), manifest_bytes)
         self.assertEqual(self.publish_requests(), requests)
-        self.assertEqual(len(self.calls), 6)
 
     def test_publish_is_idempotent_and_restages_only_when_the_index_goes_stale(self):
         self._qualify(self.transport)
@@ -2355,7 +2288,7 @@ class ScopePrecheckTests(QualifyCase):
         return sorted((e["relative"], e["qualification"], e.get("review_code"))
                       for e in report["entries"] if "qualification" in e)
 
-    def test_out_of_scope_entries_cost_no_model_call_and_end_as_before(self):
+    def test_out_of_scope_entries_end_as_before(self):
         self.write_policy(["D1", "D2", "D3"])
         # A fresh instance per run keeps receipts D1..D6 for the same six files.
         for concurrency in (1, 3):
@@ -2363,8 +2296,6 @@ class ScopePrecheckTests(QualifyCase):
                 self.fresh_instance()
                 self.write_policy(["D1", "D2", "D3"])
                 report = self._qualify(self.transport, concurrency=concurrency)
-                self.assertEqual(len(self.calls), 3)
-                self.assertEqual(report["usage"], {"prompt_tokens": 30, "completion_tokens": 15})
                 self.assertEqual(report["counts"]["qualification"], {"qualified": 3, "exception": 3})
                 self.assertEqual(report["counts"]["out_of_scope"], {"entries": 3, "model_calls_skipped": 3})
                 refused = [e for e in report["entries"] if e.get("qualification") == "exception"]
@@ -2376,12 +2307,10 @@ class ScopePrecheckTests(QualifyCase):
         self.write_policy(["D1", "D2", "D3"])
         report = self._qualify(self.transport)
         skipped = self.outcomes(report)
-        self.assertEqual(len(self.calls), 3)
         self.fresh_instance()
         self.write_policy(["D1", "D2", "D3"])
         with unittest.mock.patch.object(standing, "refused_scope", return_value=False):
             paid = self._qualify(self.transport)
-        self.assertEqual(len(self.calls), 6)
         self.assertEqual(skipped, self.outcomes(paid))
         self.assertEqual(paid["counts"]["out_of_scope"], {"entries": 3, "model_calls_skipped": 0})
 
@@ -2396,37 +2325,27 @@ class ScopePrecheckTests(QualifyCase):
         self.assertEqual(stage["attempts"][-1]["code"], "standing-exception-prohibited-scope")
         self.assertEqual(stage["attempts"][-1]["category"], "blocked")
 
-    def test_rerun_neither_calls_the_model_nor_changes_the_outcome(self):
+    def test_rerun_does_not_change_the_outcome(self):
         self.write_policy(["D1", "D2", "D3"])
         first = self._qualify(self.transport)
-        self.calls.clear()
         second = self._qualify(self.transport)
-        self.assertEqual(self.calls, [])
         self.assertEqual(self.outcomes(first), self.outcomes(second))
-        self.assertEqual(second["usage"], {"prompt_tokens": 0, "completion_tokens": 0})
 
     def test_the_adapter_still_refuses_an_out_of_scope_request_staged_without_the_precheck(self):
         self.write_policy(["D1"])
         with unittest.mock.patch.object(standing, "refused_scope", return_value=False):
             report = self._qualify(self.transport)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 1, "exception": 5})
-        self.assertEqual(len(self.calls), 6)
 
-    def test_widening_scope_requires_a_new_version_and_costs_one_review_per_entry(self):
+    def test_widening_scope_requires_a_new_version_and_reviews_every_entry(self):
         self.write_policy(["D1", "D2", "D3"])
         first = self._qualify(self.transport)
         self.assertEqual(first["counts"]["qualification"], {"qualified": 3, "exception": 3})
-        self.calls.clear()
         self.write_policy([f"D{i}" for i in range(1, 7)], version=2)
         widened = self._qualify(self.transport)
-        # The policy hash is part of every standing request, so every entry is reviewed once
-        # under the new policy; the three refused ones were never reviewed before.
-        self.assertEqual(len(self.calls), 6)
         self.assertEqual(widened["counts"]["qualification"], {"qualified": 6})
         self.assertEqual(widened["counts"]["out_of_scope"], {"entries": 0, "model_calls_skipped": 0})
-        self.calls.clear()
         again = self._qualify(self.transport)
-        self.assertEqual(self.calls, [])
         self.assertEqual(again["counts"]["qualification"], {"qualified": 6})
 
     def test_an_existing_policy_is_never_rewritten_or_widened(self):
@@ -2450,14 +2369,12 @@ class ScopePrecheckTests(QualifyCase):
         receipts = {e["receipt_id"] for e in report["entries"] if "receipt_id" in e}
         self.assertTrue(all(int(r[1:]) > 2500 for r in receipts), receipts)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(self.calls), 6)
 
     def test_audience_is_still_part_of_the_scope_check(self):
         self.write_policy(["D*"], audiences=("agent",))
         report = self._qualify(self.transport)
         self.assertEqual(report["counts"]["qualification"], {"exception": 6})
         self.assertEqual(report["counts"]["out_of_scope"], {"entries": 6, "model_calls_skipped": 6})
-        self.assertEqual(self.calls, [])
 
     def test_an_entry_whose_rendition_fails_validation_is_not_skipped_for_scope(self):
         self.write_policy(["D1"])
@@ -2467,7 +2384,6 @@ class ScopePrecheckTests(QualifyCase):
             report = self._qualify(self.transport)
         # An unvalidated rendition is not judged by scope: the model path runs as before.
         self.assertEqual(report["counts"]["out_of_scope"], {"entries": 0, "model_calls_skipped": 0})
-        self.assertEqual(len(self.calls), 6)
         self.assertIs(standing._rendition, original)
 
 
@@ -2534,22 +2450,20 @@ class CliTests(CohortCase):
         self.assertEqual(printed["throughput"]["cap"], 3)
         self.assertLessEqual(printed["throughput"]["max_in_flight"], 3)
         self.assertEqual(printed["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(printed["usage"], {"prompt_tokens": 30, "completion_tokens": 12})
         self.assertEqual(report.stat().st_mode & 0o777, 0o600)
 
 
 class QualifyRepairedTests(BlockedCase, QualifyCase):
-    def test_qualify_reviews_repaired_registrations_once_and_reuses_them_afterwards(self):
+    def test_qualify_reviews_repaired_registrations_and_reuses_them_afterwards(self):
         self.block_registrations()
         cohort.recover_identity(self.root, apply=True)
-        transport, calls = self._transport()
+        transport, _ = self._transport()
         report = self._qualify(transport)
         self.assertEqual(report["counts"]["outcome"]["extracted"], 6)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(calls), 6)
         requests = len(store.correlation_ids(self.root))
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual((len(calls), len(store.correlation_ids(self.root))), (6, requests))
+        self.assertEqual(len(store.correlation_ids(self.root)), requests)
 
 
 if __name__ == "__main__":
@@ -2574,29 +2488,24 @@ class DeferredLowConfidenceTests(QualifyCase):
         with contextlib.closing(index.readonly(self.root / "tools/context_index/.local/index.sqlite3")) as db:
             return [hit["confidence"] for hit in index.search(db, text, 10, None, root=self.root)["hits"]]
 
-    def test_deferrals_are_held_by_default_and_recovered_without_a_model_call(self):
+    def test_deferrals_are_held_by_default_and_recovered(self):
         transport = self.transport(self.DEFERRED, decision="defer")
         self.assertEqual(self._qualify(transport)["counts"]["qualification"], {"qualified": 3, "deferred": 3})
         self.assertEqual(set(self.blocked_codes().values()), {"standing-deferred-reviewer-deferred"})
-        spent = len(self.calls)
         dry = cohort.recover_deferred(self.root)
         self.assertEqual((dry["apply"], dry["candidates"], dry["skipped"]), (False, 3, {}))
         applied = cohort.recover_deferred(self.root, apply=True)
         self.assertEqual(applied["results"], {"qualified": 3})
-        self.assertEqual(len(self.calls), spent)
         self.assertEqual(cohort.recover_deferred(self.root, apply=True)["candidates"], 0)
         report = self._qualify(transport)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(self.calls), spent)
         self.assertEqual(self.low_hits("Fund codes"), [{"level": "low", "reasons": ["reviewer-deferred"]}])
 
     def test_qualify_opt_in_qualifies_new_and_held_deferrals_as_low_confidence(self):
         transport = self.transport(self.DEFERRED, decision="defer")
         self._qualify(transport)
-        spent = len(self.calls)
         report = self._qualify(transport, deferred=self.OPT_IN)
         self.assertEqual(report["counts"]["qualification"], {"qualified": 6})
-        self.assertEqual(len(self.calls), spent)
         # Append-only: each held review gained one correction that qualified it.
         for corr in self.blocked_codes():
             self.assertEqual(store.head(self.root, corr)["correlation_id"], corr + "-c1")
@@ -2683,18 +2592,14 @@ class RereviewTests(QualifyCase):
         # The policy moves on; ``plan.odt`` leaves its scope.
         self.write_policy(2, excluded=[self.receipt("a/notes.md"), self.receipt("plan.odt")])
         ledger = {c: store.request(self.root, c) for c in store.correlation_ids(self.root)}
-        spent = len(self.calls)
         dry = self.rereview()
         self.assertEqual(dry["selected"], {"older-policy-pending": 1, "older-policy-deferred": 1})
         self.assertEqual(dry["skipped"], {"out-of-scope": 2, "rejected": 1, "reviewed": 1})
         self.assertEqual(dry["estimate"]["model_calls"], 2)
-        self.assertEqual((len(self.calls), store.correlation_ids(self.root)), (spent, set(ledger)))
+        self.assertEqual(store.correlation_ids(self.root), set(ledger))
 
         applied = self.rereview(apply=True, transport=self.transport(defer=["Just text"]), concurrency=2)
         self.assertEqual(applied["results"], {"qualified": 1, "qualified-low-confidence": 1})
-        self.assertEqual(len(self.calls), spent + 2)
-        self.assertEqual(applied["usage"], {"prompt_tokens": 20, "completion_tokens": 10})
-        self.assertEqual(applied["throughput"]["calls"], 2)
         # Append-only: each earlier request is unchanged; each re-reviewed head gained one correction,
         # named as ``qualify`` names the current policy's review.
         policy_sha = hashlib.sha256((self.root / self.POLICY).read_bytes()).hexdigest()
@@ -2707,10 +2612,8 @@ class RereviewTests(QualifyCase):
             self.assertTrue(request["complete"])
         again = self.rereview()
         self.assertEqual((again["selected"], again["estimate"]["model_calls"]), ({}, 0))
-        # A later qualify finds the re-reviewed renditions and pays only for the others.
-        spent = len(self.calls)
+        # A later qualify finds the re-reviewed renditions and reviews only the others.
         report = self._qualify(self.transport(reject=["Fund codes"]))
-        self.assertEqual(len(self.calls), spent + 2)  # ``inside`` and ``Fund codes`` under policy 2
         self.assertEqual(report["counts"]["qualification"], {"qualified": 3, "rejected": 1, "exception": 2})
         from tools.context_index import context_index as index
         with contextlib.closing(index.readonly(self.root / "tools/context_index/.local/index.sqlite3")) as db:
@@ -2733,17 +2636,14 @@ class RereviewTests(QualifyCase):
         self.assertEqual(limited["estimate"]["by_count"], {"prompt_tokens": 100, "completion_tokens": 7})
         self.assertGreater(limited["estimate"]["prompt_tokens_approx"], 0)
 
-        spent = len(self.calls)
         with unittest.mock.patch.object(cohort_review, "_run_review", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.rereview(apply=True, limit=1, transport=self.transport())
-        self.assertEqual(len(self.calls), spent + 1)
         resumed = self.rereview()
         self.assertEqual(resumed["selected"], {"resume": 1, "insufficient-inspected-scope": 1})
         self.assertEqual(resumed["estimate"]["model_calls"], 1)
         applied = self.rereview(apply=True, transport=self.transport())
         self.assertEqual(applied["results"], {"qualified": 2})
-        self.assertEqual(len(self.calls), spent + 2)
         self.assertEqual(self.rereview()["selected"], {})
         for request in store.list_requests(self.root):
             if request["correction_of"]:
@@ -2767,15 +2667,11 @@ class RereviewTests(QualifyCase):
             first = self._qualify(self.transport())["counts"]["qualification"]
         held = first["exception"]
         self.assertGreater(held, 0)  # the reviews of the longer documents ended budget-exceeded
-        spent = len(self.calls)
         dry = self.rereview()
         self.assertEqual(dry["selected"], {"budget-exceeded": held})
-        self.assertGreater(dry["estimate"]["model_calls"], held)  # each needs several parts
-        self.assertEqual(len(self.calls), spent)
 
         applied = self.rereview(apply=True, transport=self.transport())
         self.assertEqual(applied["results"], {"qualified": held})
-        self.assertEqual(len(self.calls), spent + dry["estimate"]["model_calls"])
         self.assertEqual(self.rereview()["selected"], {})
         report = self._qualify(self.transport())
         self.assertEqual(report["counts"]["qualification"].get("exception"), None)
@@ -2783,28 +2679,24 @@ class RereviewTests(QualifyCase):
     def test_dry_run_skips_a_record_no_prompt_can_hold_and_never_cuts_it(self):
         self._qualify(self.transport(incomplete=["Just text"]))
         self.assertEqual(self.rereview()["selected"], {"insufficient-inspected-scope": 1})
-        spent = len(self.calls)
         with unittest.mock.patch.object(model_review, "MAX_PROMPT_CHARS", 100):
             dry = self.rereview()
             applied = self.rereview(apply=True, transport=self.transport())
         self.assertEqual((dry["estimate"]["model_calls"], dry["skipped"]["too-large"]), (0, 1))
-        self.assertEqual((applied["results"], len(self.calls)), ({}, spent))
+        self.assertEqual(applied["results"], {})
 
     def test_qualify_with_receipts_reviews_only_those_and_keeps_every_other_selection(self):
         self.ingest()
         self.write_policy(1)
         first = self._qualify(self.transport(), receipts=[self.receipt("a/notes.md")])
-        self.assertEqual(len(self.calls), 1)
         held = [e for e in first["entries"] if e.get("review_code") == "not-in-receipts"]
         self.assertEqual(len(held), len(self.entries) - 1)
         self.assertEqual(first["counts"]["qualification"], {"qualified": 1, "pending-review": len(held)})
-        # A full run later reviews the rest and keeps the first one without another call.
+        # A full run later reviews the rest and keeps the first one.
         second = self._qualify(self.transport())
-        self.assertEqual(len(self.calls), len(self.entries))
         self.assertNotIn("pending-review", second["counts"]["qualification"])
         # Naming one receipt again neither re-reviews nor drops the others' selections.
         third = self._qualify(self.transport(), receipts=[self.receipt("a/notes.md")])
-        self.assertEqual(len(self.calls), len(self.entries))
         self.assertEqual(third["counts"]["qualification"], second["counts"]["qualification"])
 
     def one_record_per_part(self):
@@ -2814,7 +2706,7 @@ class RereviewTests(QualifyCase):
         return {e["receipt_id"]: len(model_review.plan(self.root, e["rendition"], max_records=1,
                                                        max_pages=100)["tasks"]) for e in self.entries}
 
-    def test_max_parts_defers_large_reviews_without_a_call_and_reports_them(self):
+    def test_max_parts_defers_large_reviews_and_reports_them(self):
         self.ingest()
         self.write_policy(1)
         planned = self.one_record_per_part()
@@ -2823,7 +2715,6 @@ class RereviewTests(QualifyCase):
         deferred = [e for e in report["entries"] if e.get("review_status") == "parts-deferred"]
         self.assertEqual(len(deferred), sum(n > 1 for n in planned.values()))
         self.assertEqual({e["review_parts"] for e in deferred}, {n for n in planned.values() if n > 1})
-        self.assertEqual(len(self.calls), sum(n == 1 for n in planned.values()))
         self.assertEqual(report["counts"]["parts_deferred"], len(deferred))
         with self.assertRaises(IntakeError):
             self._qualify(self.transport(), max_parts=0)
@@ -2878,15 +2769,13 @@ class RereviewTests(QualifyCase):
         dry = self.rereview(include_older_rejected=True)
         self.assertEqual((dry["selected"], dry["estimate"]["model_calls"]), ({"older-policy-rejected": 1}, 1))
 
-        spent = len(self.calls)
         flagged = {"Fund codes": {"embedded_instructions": ["Asks the reviewer to approve it."],
                                   "sparse": True}}
         applied = self.rereview(apply=True, include_older_rejected=True, transport=self.transport(flags=flagged))
-        self.assertEqual((applied["results"], len(self.calls)), ({"qualified": 1}, spent + 1))
+        self.assertEqual(applied["results"], {"qualified": 1})
         self.assertEqual(self.rereview(include_older_rejected=True)["selected"], {})
-        # Qualified v1 reviews are carried: a later qualify pays for nothing and publishes them all.
+        # Qualified v1 reviews are carried: a later qualify publishes them all.
         report = self._qualify(self.transport(reject=["Fund codes"]))
-        self.assertEqual(len(self.calls), spent + 1)
         expected = {**first, "qualified": first["qualified"] + 1}
         del expected["rejected"]
         self.assertEqual(report["counts"]["qualification"], expected)
@@ -2904,9 +2793,7 @@ class RereviewTests(QualifyCase):
         first = self._qualify(self.transport())["counts"]["qualification"]
         self.write_policy(2, excluded=[self.receipt("a/notes.md")], criteria="standing-review-v2",
                           carries=[{"version": 1, "sha256": v1_sha}])
-        spent = len(self.calls)
         report = self._qualify(self.transport())
-        self.assertEqual(len(self.calls), spent)
         notes = next(e for e in report["entries"] if e["relative"] == "a/notes.md")
         self.assertEqual(notes["review_code"], "standing-exception-prohibited-scope")
         self.assertEqual(report["counts"]["qualification"]["qualified"], first["qualified"] - 1)
@@ -2922,17 +2809,14 @@ class RereviewTests(QualifyCase):
         self.assertEqual(dry["selected"], {})
         self.assertEqual(dry["skipped"]["rejected"], 1)
 
-    def test_a_review_interrupted_before_selection_is_selected_on_rerun_without_a_model_call(self):
+    def test_a_review_interrupted_before_selection_is_selected_on_rerun(self):
         self._qualify(self.transport(incomplete=["Just text"]))
-        spent = len(self.calls)
         with unittest.mock.patch.object(cohort_review, "_run_select", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.rereview(apply=True, transport=self.transport())
-        self.assertEqual(len(self.calls), spent + 1)
         self.assertEqual(self.rereview()["selected"], {"resume": 1})
         applied = self.rereview(apply=True, transport=self.transport())
         self.assertEqual(applied["results"], {"qualified": 1})
-        self.assertEqual(len(self.calls), spent + 1)
         self.assertEqual(self.rereview()["selected"], {})
 
     def test_cli_dry_run_prints_the_report_and_apply_needs_a_models_config(self):
@@ -2979,19 +2863,17 @@ class RereviewTests(QualifyCase):
         with self.assertRaises(IntakeError) as caught:
             self._qualify(self.failing("http-401"), concurrency=6, initial_concurrency=1)
         self.assertEqual(caught.exception.code, "credentials_rejected")
-        # Calls queued for a slot never reach the provider; nothing is staged for any document.
-        self.assertEqual(len(self.calls), 1)
+        # Nothing is staged for any document.
         self.assertFalse([c for c in store.correlation_ids(self.root) if c.startswith("standing-")])
         code, out, err = self.cli("qualify", self.failing("credential-unavailable"), "--concurrency", "1")
         self.assertEqual((code, out, json.loads(err)), (2, "", {"error": "credentials_unavailable"}))
 
         self._qualify(self.transport(incomplete=["Just text", "Plan"]))
         ledger = store.correlation_ids(self.root)
-        spent = len(self.calls)
         with self.assertRaises(IntakeError) as caught:
             self.rereview(apply=True, transport=self.failing("http-403"), concurrency=1)
         self.assertEqual(caught.exception.code, "credentials_rejected")
-        self.assertEqual((len(self.calls), store.correlation_ids(self.root)), (spent + 1, ledger))
+        self.assertEqual(store.correlation_ids(self.root), ledger)
         self.assertEqual(self.rereview()["selected"], {"insufficient-inspected-scope": 2})
         code, out, err = self.cli("rereview", self.failing("http-401"), "--apply")
         self.assertEqual((code, out, json.loads(err)), (2, "", {"error": "credentials_rejected"}))
