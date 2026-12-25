@@ -11,15 +11,19 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unittest
 
 SKIP = "no docbank binary: set DOCBANK_BIN or put docbank on PATH"
 
 
 # The built-in ``local-text`` profile needs an embedding server download, so extraction tests configure the same
-# readers as a plain rendition profile. ``DESCRIPTOR`` is the identity of ``document/localtext`` without the Office
-# reader (docbank prints it as ``localtext.Descriptor(localtext.Profile{})``); a build whose readers differ refuses
-# to start, and ``Daemon`` says so.
-DESCRIPTOR = "efc727d4c386b4b538b15de6fdf9928fc45b887ab282a16da964a65e87908f54"
+# readers as a plain rendition profile. ``DESCRIPTOR`` is the identity of ``document/localtext`` with the native Office
+# reader (DOCX, XLSX and PPTX, fork PR #50; docbank computes it as ``localtext.Descriptor(localtext.Profile{})``).
+# A build whose readers differ (one without the Office reader is ``efc727d4...``) refuses to start; ``Daemon`` then
+# raises ``UnsupportedBuild``, which skips the case with that reason.
+DESCRIPTOR = "1ec79a2291265a02ee66f3b65c8704aee73bd34f7c4915030a9f1db6f90c5ffe"
+UNSUPPORTED_BUILD = ("this docbank build lacks the native Office reader (DOCX, XLSX, PPTX): "
+                     "build from the fork main (go build -tags fts5 ./cmd/docbank) and set DOCBANK_BIN")
 RENDITION_PROFILE = "librarian-local-text"
 RENDITION_CONFIG = f"""
 [credential_bindings.local-text]
@@ -61,6 +65,10 @@ trust_boundary = "vault"
 """
 
 
+class UnsupportedBuild(unittest.SkipTest, RuntimeError):
+    """The binary's local-text readers differ from ``DESCRIPTOR``; as a ``SkipTest`` it skips the case that needs it."""
+
+
 def binary():
     found = os.environ.get("DOCBANK_BIN") or shutil.which("docbank")
     return found if found and os.access(found, os.X_OK) else None
@@ -98,8 +106,11 @@ class Daemon:
                 if (self.directory / "log").read_text().count("daemon listening"):
                     return "http://" + address
             time.sleep(0.1)
-        failure = (self.directory / "log").read_text(errors="replace").strip().splitlines()[-1:]
+        log = (self.directory / "log").read_text(errors="replace")
+        failure = log.strip().splitlines()[-1:]
         self.stop()
+        if "descriptor differs from portable binding" in log:
+            raise UnsupportedBuild(UNSUPPORTED_BUILD)
         raise RuntimeError("the scratch docbank daemon did not start: " + (failure[0][:300] if failure else "no output"))
 
     def key_file(self):
