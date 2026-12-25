@@ -1018,7 +1018,7 @@
   `rereview` head is skipped as `parts-deferred`), so the costliest documents need their own
   approval. Evidence: `tests/test_intake_cohort.py::RereviewTests`
   (`test_qualify_with_receipts_reviews_only_those_and_keeps_every_other_selection`,
-  `test_max_parts_defers_large_reviews_without_a_call_and_reports_them`,
+  `test_max_parts_defers_large_reviews_and_reports_them`,
   `test_rereview_receipts_and_max_parts_narrow_the_selection`,
   `test_cli_narrowing_options_reach_qualify_and_rereview`).
 - **Exclusion rules can match rotated and numbered copies.** An exclusion rule may set

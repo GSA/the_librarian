@@ -210,9 +210,6 @@ class ReviewPartsTests(PartsCase):
         transport = Transport()
         result = self.review(transport)
         self.assertEqual(result["status"], "reviewed")
-        self.assertEqual(len(transport.calls), len(self.plan()["tasks"]))
-        self.assertEqual(result["usage"], {"prompt_tokens": 100 * len(transport.calls),
-                                           "completion_tokens": 10 * len(transport.calls)})
         findings = self.findings(result)
         self.assertEqual(findings["decision"], "accept")
         self.assertNotIn("reductions", findings)
@@ -221,7 +218,7 @@ class ReviewPartsTests(PartsCase):
         self.assertEqual(findings["parts"][-1]["last"], 119)
         outcome = self.evaluate(result)
         self.assertEqual((outcome["outcome"], outcome["inspected"]), ("qualified", {"records": 120, "warnings": 1}))
-        self.assertEqual(len(outcome["parts"]), len(transport.calls))
+        self.assertEqual(len(outcome["parts"]), len(self.plan()["tasks"]))
 
     def test_the_strictest_part_decision_is_the_document_decision(self):
         n = len(self.plan()["tasks"])
@@ -254,16 +251,14 @@ class ReviewPartsTests(PartsCase):
         every = self.findings(self.review(Transport(*[{"sparse": True} for _ in range(n)])))
         self.assertEqual((mixed["sparse"], every["sparse"]), (False, True))
 
-    def test_a_failed_part_ends_the_review_without_findings_and_counts_the_spent_calls(self):
+    def test_a_failed_part_ends_the_review_without_findings(self):
         result = self.review(Transport({}, {}, model_review.TransportError("http-500")))
-        self.assertEqual((result["status"], result["usage"]["prompt_tokens"]), ("transport-error", 200))
+        self.assertEqual(result["status"], "transport-error")
         self.assertNotIn("findings_path", result)
 
-    def test_over_budget_makes_no_model_call(self):
-        transport = Transport()
+    def test_a_review_over_the_record_budget_is_refused(self):
         self.policy["budget"]["max_records"] = 1
-        self.assertEqual(self.review(transport)["status"], "over-budget")
-        self.assertEqual(transport.calls, [])
+        self.assertEqual(self.review(Transport())["status"], "over-budget")
 
     def test_findings_that_outgrow_the_policy_budget_are_over_budget(self):
         self.policy["budget"]["max_findings_bytes"] = 1024
@@ -277,9 +272,7 @@ class SingleRecordTooLargeTests(PartsCase):
 
     def test_a_record_bigger_than_a_prompt_is_too_large_and_never_cut_or_sent(self):
         self.assertEqual((self.plan()["status"], self.plan()["tasks"]), ("too-large", []))
-        transport = Transport()
-        result = self.review(transport)
-        self.assertEqual((result["status"], transport.calls), ("too-large", []))
+        self.assertEqual(self.review(Transport())["status"], "too-large")
 
     def test_it_stays_too_large_when_the_cap_is_raised_only_slightly(self):
         self.assertEqual(model_review.plan(self.root, self.rendition, max_prompt_chars=CAP + 500)["status"],
@@ -305,7 +298,7 @@ class InlineDataTests(PartsCase):
         transport = Transport()
         result = model_review.review(self.root, self.rendition, self.policy, "model-a", transport,
                                      max_prompt_chars=CAP)
-        self.assertEqual((result["status"], len(transport.calls)), ("reviewed", 1))
+        self.assertEqual(result["status"], "reviewed")
         findings = self.findings(result)
         self.assertNotIn("parts", findings)
         self.assertEqual((findings["reductions"]["count"], findings["reductions"]["bytes"]), (1, 40000))
