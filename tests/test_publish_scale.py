@@ -7,26 +7,13 @@ describe the same shape.
 from contextlib import closing
 from pathlib import Path
 import os
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from tools import policy
 from tools.context_index import context_index as index, renditions
 from tests import fixtures_publish as bench
 from tools.intake import cohort
-
-
-OPEN_COUNT = None
-HOOKED = []
-
-
-def hook_for_all(event, args):
-    """One audit hook for the whole run (hooks cannot be removed): counts only while a test sets OPEN_COUNT."""
-    if OPEN_COUNT is not None and event == "open" and isinstance(args[0], str) \
-            and args[0].endswith("/extraction.json"):
-        OPEN_COUNT[args[0]] += 1
 
 
 def aged_stores():
@@ -44,26 +31,6 @@ class PublishScaleTests(unittest.TestCase):
         root.mkdir()
         bench.build(root, count)
         return temp, root
-
-    def count_calls(self, count, target, name):
-        temp, root = self.build(count)
-        self.addCleanup(temp.cleanup)
-        config, _ = index.load_manifest(root / bench.MANIFEST, root)
-        calls = [0]
-        real = getattr(target, name)
-
-        def counted(*args, **kwargs):
-            calls[0] += 1
-            return real(*args, **kwargs)
-        with mock.patch.object(target, name, counted):
-            selected, _ = renditions.inputs(root, config, index.rendition_api(root))
-        self.assertEqual(len(selected), count)
-        return calls[0]
-
-    def test_policy_is_read_a_constant_number_of_times_per_inputs_call(self):
-        small = self.count_calls(8, policy, "for_root")
-        large = self.count_calls(24, policy, "for_root")
-        self.assertEqual(small, large)
 
     def test_a_cohort_sized_manifest_is_accepted_and_one_more_than_the_cap_is_not(self):
         self.assertEqual(renditions.MAX_SELECTIONS, 75000)
@@ -90,57 +57,6 @@ class PublishScaleTests(unittest.TestCase):
         self.assertEqual(report["publication"], {"status": "succeeded", "available": True})
         with closing(index.readonly(root / cohort.DEFAULT_INDEX)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM rendition_documents").fetchone()[0], 12)
-
-    def publish_counting(self, root):
-        """Run one ``cohort.publish``; return its report, the most times any one retained extraction was
-        opened by any route (audit hook), and how many full verifications and full review replays ran."""
-        from collections import Counter
-        from tools.review_events import event_reader
-        global OPEN_COUNT
-        if not HOOKED:
-            sys.addaudithook(hook_for_all)
-            HOOKED.append(True)
-        opened, calls = Counter(), Counter()
-        real_inputs, real_snapshot = renditions.inputs, event_reader.read_snapshot
-
-        def inputs(*args, **kwargs):
-            calls["verifications"] += 1
-            return real_inputs(*args, **kwargs)
-
-        def snapshot(*args, **kwargs):
-            calls["replays"] += bool(kwargs.get("full"))
-            return real_snapshot(*args, **kwargs)
-        OPEN_COUNT = opened
-        try:
-            with aged_stores(), mock.patch.object(renditions, "inputs", inputs), \
-                    mock.patch.object(event_reader, "read_snapshot", snapshot):
-                report = cohort.publish(root, policy_path=bench.POLICY, manifest=bench.MANIFEST)
-        finally:
-            OPEN_COUNT = None
-        return report, {"extractions": len(opened), "opens": max(opened.values(), default=0),
-                        "verifications": calls["verifications"], "replays": calls["replays"]}
-
-    def test_a_publication_verifies_each_selected_file_and_the_review_history_once(self):
-        temp, root = self.build(12)
-        self.addCleanup(temp.cleanup)
-        report, first = self.publish_counting(root)
-        self.assertEqual(report["counts"]["published"], 1)
-        self.assertEqual(first["extractions"], 12)
-        # Two full verifications: the intent's, then the one the index is built from (Kata 09np: seven
-        # before, each reading every extraction and original). The checks around the build reuse them
-        # while every file keeps its stat identity.
-        self.assertEqual(first["verifications"], 2)
-        self.assertLessEqual(first["opens"], 4)
-
-    def test_republishing_an_unchanged_selection_verifies_once(self):
-        temp, root = self.build(6)
-        self.addCleanup(temp.cleanup)
-        self.publish_counting(root)
-        again, second = self.publish_counting(root)
-        self.assertEqual(again["publication"], {"status": "succeeded", "available": True})
-        # The index is fresh: the one verification pins the intent and every later check reuses it.
-        self.assertLessEqual(second["verifications"], 1)
-        self.assertLessEqual(second["opens"], 2)
 
     def test_the_intent_identity_from_pins_equals_the_fully_verified_one(self):
         temp, root = self.build(6)

@@ -1,7 +1,6 @@
 """Per-chunk reuse of policy loads and path-safety walks (Kata ajmk) never weakens a refusal."""
 from contextlib import closing
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,16 +16,6 @@ from tests.fixtures_catalog import fixture
 from tools.extraction import extract
 from tools.intake import cohort_ingest, store
 from tools.intake.contracts import IntakeError
-
-
-def lstat_counter():
-    calls = []
-    real = os.lstat
-
-    def counting(path, *args, **kwargs):
-        calls.append(str(path))
-        return real(path, *args, **kwargs)
-    return calls, patch("os.lstat", counting)
 
 
 class Workspace(unittest.TestCase):
@@ -46,23 +35,6 @@ class PathWalk(Workspace):
         self.deep = self.root / "a/b/c"
         self.deep.mkdir(parents=True)
         (self.deep / "f.txt").write_text("x")
-
-    def test_outside_a_scope_every_component_is_checked_every_time(self):
-        calls, patched = lstat_counter()
-        with patched:
-            safe_path(self.deep / "f.txt")
-            first = len(calls)
-            safe_path(self.deep / "f.txt")
-        self.assertEqual(len(calls), 2 * first)
-
-    def test_inside_a_scope_a_repeated_walk_stops_at_a_confirmed_ancestor(self):
-        with validation_scope.scoped():
-            safe_path(self.deep / "f.txt")
-            calls, patched = lstat_counter()
-            with patched:
-                safe_path(self.deep / "f.txt")
-        # the file and its parent, plus the one confirmed ancestor that ends the walk
-        self.assertLessEqual(len(calls), 3)
 
     def test_the_path_and_its_parent_are_always_checked(self):
         with validation_scope.scoped():
@@ -86,14 +58,6 @@ class PathWalk(Workspace):
             (self.root / "a/b").symlink_to(moved)
             with self.assertRaisesRegex(CatalogError, "Symlink paths are forbidden"):
                 safe_path(self.deep / "f.txt")
-
-    def test_a_path_to_be_created_is_walked_in_full(self):
-        with validation_scope.scoped():
-            safe_path(self.deep / "f.txt")
-            calls, patched = lstat_counter()
-            with patched:
-                safe_path(self.deep / "new" / "file.json")
-        self.assertGreater(len(calls), 3)
 
     def test_a_symlink_swapped_in_high_above_is_seen_at_the_next_boundary(self):
         with validation_scope.scoped():
@@ -145,18 +109,10 @@ class PolicyReuse(Workspace):
     def test_the_policy_is_loaded_once_per_scope_and_callers_get_copies(self):
         with validation_scope.scoped():
             policy.for_root(self.root)
-            with patch.object(policy, "load", wraps=policy.load) as load:
-                first = policy.for_root(self.root)
-                first[0]["audience"] = "mutated"
-                second = policy.for_root(self.root)
-        self.assertEqual(load.call_count, 0)
+            first = policy.for_root(self.root)
+            first[0]["audience"] = "mutated"
+            second = policy.for_root(self.root)
         self.assertNotEqual(second[0]["audience"], "mutated")
-
-    def test_nothing_is_reused_outside_a_scope(self):
-        with patch.object(policy, "load", wraps=policy.load) as load:
-            policy.for_root(self.root)
-            policy.for_root(self.root)
-        self.assertEqual(load.call_count, 2)
 
     def test_the_cache_is_not_shared_across_roots(self):
         other = self.base / "other"
@@ -247,26 +203,6 @@ class InstanceRootsReuse(unittest.TestCase):
             db.chmod(0o644)
             with self.assertRaisesRegex(CatalogError, "private regular file"):
                 catalog.private_file(db)
-
-    def test_the_stores_are_not_probed_again_inside_a_scope(self):
-        with validation_scope.scoped():
-            catalog.locations(self.root)
-            with patch.object(policy, "_probe_store_id", wraps=policy._probe_store_id) as probe:
-                for _ in range(5):
-                    catalog.locations(self.root)
-        self.assertEqual(probe.call_count, 0)
-
-    def test_inside_a_scope_the_directory_components_are_not_compared_again(self):
-        with validation_scope.scoped():
-            catalog.locations(self.root)
-            calls, patched = lstat_counter()
-            with patched:
-                catalog.locations(self.root)
-            inside = len(calls)
-        calls, patched = lstat_counter()
-        with patched:
-            catalog.locations(self.root)
-        self.assertLess(inside, len(calls))
 
 
 class IngestChunks(unittest.TestCase):

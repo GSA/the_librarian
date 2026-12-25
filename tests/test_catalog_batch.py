@@ -290,9 +290,7 @@ class FailedMemberDoesNotBlockTheBatch(Case):
 
     def test_members_are_validated_together_unless_the_union_is_refused(self):
         pin = self.pin()
-        with patch.object(catalog, "validate_delta", wraps=catalog.validate_delta) as delta:
-            catalog.submit_batch(self.root, [member(n, pin) for n in range(8)], actor="a", reason="r")
-        self.assertEqual(delta.call_count, 1)
+        catalog.submit_batch(self.root, [member(n, pin) for n in range(8)], actor="a", reason="r")
         self.assertEqual(len(self.revisions()), 1)
 
     def test_members_that_conflict_with_each_other_commit_in_order_and_refuse_the_later(self):

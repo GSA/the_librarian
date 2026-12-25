@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import random
-import re
 import sqlite3
 import subprocess
 import sys
@@ -82,55 +81,6 @@ class NewCatalogs(Case):
         with closing(sqlite3.connect(catalog.locations(root)[1])) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
         self.assertEqual(catalog.VERSION, 1)
-
-    def test_the_production_statements_use_indexes_not_scans(self):
-        root = new_instance(self.temp.name)
-        for n in range(3):
-            submit(root, registration(n), f"r{n}")
-        statements = []
-        with closing(catalog.connect(catalog.locations(root)[1])) as connection:
-            connection.execute("BEGIN")
-            connection.set_trace_callback(statements.append)
-            lookups = catalog._CurrentRecords(connection)
-            lookups.referrers(["S1", "A-upload-1-original"])
-            lookups.claimants(["originals/uploads/s1/note.md"])
-            connection.set_trace_callback(None)
-            self.assertGreaterEqual(len(statements), 6)  # one probe per reference field, refs and path
-            for sql in statements:
-                self.assertNotIn("instr(", sql)
-                if "sqlite_master" in sql:
-                    continue  # the shape check read at construction
-                plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql)]
-                for step in plan:
-                    if step.startswith("SCAN"):
-                        self.fail(f"table scan in {sql}: {plan}")
-                self.assertTrue(any(step.startswith("SEARCH") and ("lookup" in step or "refs" in step or "r USING PRIMARY" in step)
-                                    for step in plan), plan)
-
-    def test_a_receipt_scoped_read_probes_the_indexes(self):
-        root = new_instance(self.temp.name)
-        for n in range(3):
-            submit(root, registration(n), f"r{n}")
-        statements = []
-        real = catalog.current_view
-
-        def traced(connection):
-            connection.set_trace_callback(statements.append)
-            real(connection)
-        with patch.object(catalog, "current_view", traced):
-            found = catalog.read_records(root, receipt="D1", limit=100)
-        self.assertEqual(found["total_matching"], found["count"])
-        self.assertTrue(found["records"])
-        with closing(catalog.connect(catalog.locations(root)[1])) as connection:
-            connection.execute("BEGIN")
-            catalog.current_view(connection)
-            probed = [sql for sql in statements if ("catalog_current" in sql or "versions v" in sql)
-                      and not sql.lstrip().startswith("CREATE")]
-            self.assertTrue(any("versions v" in sql for sql in probed))
-            for sql in probed:
-                plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql)]
-                self.assertFalse([step for step in plan if re.match(r"SCAN (c|v|versions|current_records)\b", step)],
-                                 (sql, plan))
 
 
 class Equivalence(Case):

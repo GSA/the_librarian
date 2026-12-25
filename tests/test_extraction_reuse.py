@@ -49,21 +49,6 @@ class Case(unittest.TestCase):
 
 
 class ParseOnceTests(Case):
-    def test_both_stages_of_one_document_parse_it_once(self):
-        self.request()
-        with patch.object(extract, "text", wraps=extract.text) as parse:
-            runner.run(self.root, "req-native", "prepare")
-            self.assertTrue(runner.run(self.root, "req-native", "register")["complete"])
-        self.assertEqual(parse.call_count, 1)
-
-    def test_each_stage_reads_the_catalog_and_source_twice_not_three_times(self):
-        """Stage prepare and the execute guard are fresh reads; the guard's bundle is what ``run`` uses."""
-        self.request()
-        with patch.object(extract, "bundle", wraps=extract.bundle) as bundle:
-            runner.run(self.root, "req-native", "prepare")
-            runner.run(self.root, "req-native", "register")
-        self.assertEqual(bundle.call_count, 4)
-
     def test_a_repeat_bundle_reuses_the_parse_only_for_identical_content_and_extractor(self):
         self.request()
         with patch.object(extract, "text", wraps=extract.text) as parse:

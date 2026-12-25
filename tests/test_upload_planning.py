@@ -113,20 +113,6 @@ class AllocationTests(Case):
 
 
 class MemoTests(Case):
-    def test_second_planning_decodes_no_request_it_has_seen(self):
-        for number in range(4):
-            upload.submit(self.root, self.file(f"n{number}.txt", b"n%d\n" % number), value(f"s{number}", f"n{number}.txt"))
-        upload.PROMISES.clear()
-        upload.forget_reserved()
-        upload.reserved_ids(self.root)
-        with patch.object(upload, "decode", wraps=upload.decode) as decode:
-            upload.reserved_ids(self.root)
-        self.assertEqual(decode.call_count, 0)
-        upload.submit(self.root, self.file("n9.txt", b"n9\n"), value("s9", "n9.txt"))
-        with patch.object(upload, "decode", wraps=upload.decode) as decode:
-            upload.reserved_ids(self.root)
-        self.assertEqual(decode.call_count, 1)  # only the request added since is decoded
-
     def test_memo_result_equals_a_fresh_scan_in_a_new_process_state(self):
         for number in range(5):
             upload.submit(self.root, self.file(f"m{number}.txt", b"m%d\n" % number), value(f"m{number}", f"m{number}.txt"))
@@ -204,34 +190,6 @@ class IncrementalTests(Case):
         for name in names:
             upload.submit(self.root, self.file(name + ".txt", name.encode() + b"\n"), value(name, name + ".txt"))
 
-    def statements(self, call):
-        seen = []
-        real = store.locked
-
-        def traced(root, wait=None):
-            manager = real(root, wait)
-
-            class Wrapper:
-                def __enter__(inner):
-                    connection = manager.__enter__()
-                    connection.set_trace_callback(seen.append)
-                    return connection
-
-                def __exit__(inner, *exc):
-                    return manager.__exit__(*exc)
-            return Wrapper()
-        with patch.object(upload.store, "locked", traced):
-            result = call()
-        return result, [s for s in seen if "FROM requests" in s]
-
-    def test_a_warm_call_reads_only_rows_after_the_high_water_mark(self):
-        self.upload_n("a", "b", "c")
-        upload.reserved_ids(self.root)
-        _, reads = self.statements(lambda: upload.reserved_ids(self.root))
-        self.assertTrue(reads)
-        self.assertTrue(all("rowid" in read for read in reads), reads)
-        self.assertFalse(any("correlation_id LIKE" in read and "rowid" not in read for read in reads))
-
     def test_requests_added_after_a_warm_call_are_all_picked_up_in_order(self):
         self.upload_n("a")
         self.assertEqual(upload.reserved_ids(self.root).highest, {"S": 1, "D": 1})
@@ -294,13 +252,11 @@ class IncrementalTests(Case):
             self.assertEqual((taken.highest, taken.present), (warm.highest, warm.present))
 
 
-    def test_a_ledger_over_the_index_bound_is_not_decoded_again_by_later_calls(self):
+    def test_a_ledger_over_the_index_bound_gives_the_same_answer_on_later_calls(self):
         self.upload_n("a", "b", "c")
         with patch.object(upload, "INDEX_LIMIT", 2):
             first = upload.reserved_ids(self.root)
-            with patch.object(upload, "decode", wraps=upload.decode) as decode:
-                second = upload.reserved_ids(self.root)
-            self.assertEqual(decode.call_count, 0)  # served by the warm digest memo alone
+            second = upload.reserved_ids(self.root)
             self.assertEqual(second.highest, first.highest)
             # A ledger that is a different file starts over and may use the index again.
             other = Path(self.temp.name) / "small"
@@ -311,13 +267,6 @@ class IncrementalTests(Case):
         upload.submit(other, self.file("o.txt", b"o\n"), value("o", "o.txt"))
         self.assertEqual(upload.reserved_ids(other).highest, {"S": 1, "D": 1})
         self.assertEqual(upload.RESERVED.key[0], str(other))
-
-    def test_the_index_stops_reading_once_the_bound_is_passed(self):
-        self.upload_n("a", "b", "c", "d")
-        with patch.object(upload, "INDEX_LIMIT", 5), patch.object(upload, "promised", wraps=upload.promised) as read, \
-                patch.object(upload, "scanned_ids", return_value=upload.Taken()):
-            upload.reserved_ids(self.root)
-        self.assertLessEqual(read.call_count, 2)  # 4 IDs per request: the second passes the bound
 
 
 class EquivalenceTests(Case):

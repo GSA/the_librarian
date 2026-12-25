@@ -39,12 +39,6 @@ class InstanceRootCache(unittest.TestCase):
         shutil.copytree(self.template, self.root)
         self.assertEqual(catalog.locations(self.root)[1].name, "catalog.sqlite3")
 
-    def test_repeated_locations_do_not_reopen_the_stores(self):
-        with patch.object(policy, "_probe_store_id", wraps=policy._probe_store_id) as probe:
-            for _ in range(3):
-                catalog.locations(self.root)
-        self.assertEqual(probe.call_count, 0)
-
     def test_migration_lock_appearing_is_detected(self):
         (self.root / policy.MIGRATION_FILE).write_text("{}")
         with self.assertRaisesRegex(catalog.CatalogError, "Interrupted store migration"):

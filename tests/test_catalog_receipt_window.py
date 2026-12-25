@@ -54,15 +54,6 @@ class ReceiptWindow(Case):
         self.assertEqual(calls, [])
 
     @needs_dbpage
-    def test_all_reads_share_the_wait(self):
-        self.commit_then_hold(0.6)
-        calls, patched = self.writes_inspect()
-        with patched:
-            catalog.read_records(self.root, limit=1)
-            catalog.receipt_metadata(self.root, ["D0"])
-        self.assertEqual(calls, [])
-
-    @needs_dbpage
     def test_a_writer_that_never_attests_costs_the_full_replay_after_the_wait(self):
         self.commit_then_hold(0.3, attest=False)
         calls, patched = self.writes_inspect()

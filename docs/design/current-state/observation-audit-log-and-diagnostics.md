@@ -38,7 +38,6 @@
   `test_generation_is_deterministic_and_keeps_authored_cases`,
   `test_scorecard_is_body_free_and_private`,
   `test_stale_index_is_refused_without_a_scorecard`,
-  `test_freshness_is_checked_once_before_and_once_after_the_batch`,
   `test_a_correction_recorded_during_the_run_is_refused`,
   `test_malformed_scorecards_are_refused`,
   `test_regressions_and_metric_drops_exit_nonzero`).

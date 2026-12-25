@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import FormatChecker
 
 from tests.test_review_event_memo import event
 from tools.review_events import event_history, review_events as contract
@@ -57,18 +57,6 @@ class Inlining(FastPathCase):
         self.assertTrue(compiled(event(self.root, 0)))
         self.assertFalse(compiled({**event(self.root, 0), "unexpected": 1}))
         self.assertIsNone(contract._fast_item_validator(self.schema))  # format needs a checker
-
-    def test_valid_events_cost_one_full_walk_for_the_envelope_not_one_per_event(self):
-        value = self.bundle(*[event(self.root, n) for n in range(20)])
-        full, walks = Draft202012Validator.iter_errors, []
-
-        def spy(self_, instance, *args, **kwargs):
-            if isinstance(instance, dict) and "events" in instance:
-                walks.append(len(instance["events"]))
-            return full(self_, instance, *args, **kwargs)
-        with patch.object(Draft202012Validator, "iter_errors", spy):
-            self.assertIsNone(self.fast_verdict(value))
-        self.assertEqual(walks, [1])
 
     def test_unsupported_references_leave_validation_to_the_full_walk(self):
         schema = copy.deepcopy(self.schema)

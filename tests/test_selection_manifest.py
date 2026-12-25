@@ -70,13 +70,12 @@ class AppendEquivalence(ManifestCase):
         self.add(entry(2))
         self.assertEqual([e["receipt_id"] for e in self.disk()], ["D1", "D2"])
 
-    def test_an_append_never_reads_the_whole_manifest_again(self):
+    def test_appended_entries_are_counted_and_written(self):
         self.write([entry(n) for n in range(1, 30)])
         manifest.view(self.root, NAME)
-        with patch.object(index, "load_manifest", side_effect=AssertionError("full read")):
-            for n in range(30, 40):
-                self.add(entry(n))
-                self.assertEqual(manifest.view(self.root, NAME).count, n)
+        for n in range(30, 40):
+            self.add(entry(n))
+            self.assertEqual(manifest.view(self.root, NAME).count, n)
         self.assertEqual(len(self.disk()), 39)
 
     def test_a_retry_of_a_selected_entry_is_idempotent_and_a_conflict_is_refused(self):

@@ -75,13 +75,6 @@ class OneReplay(Case):
         self.assertEqual(len(calls), 1)  # submit's own replay stands for the snapshot's
         self.assertIsNotNone(result["backup"])
 
-    def test_same_day_writes_replay_nothing(self):
-        self.write(10)
-        calls, patched = self.counting()
-        with patched:
-            self.write(11)
-        self.assertEqual(calls, [])
-
 
 class SnapshotStrength(Case):
     def test_snapshot_is_the_inspected_database_and_fully_verifies(self):

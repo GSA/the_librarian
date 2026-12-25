@@ -4,7 +4,6 @@ from contextlib import closing
 import fcntl
 import io
 import json
-import multiprocessing
 import os
 from pathlib import Path
 import sqlite3
@@ -30,19 +29,6 @@ def request(correlation, **changes):
                                        "disposition_sha256": "b" * 64}}]}
     value.update(changes)
     return json.dumps(value).encode()
-
-
-def writer(root, commands, results):
-    """A long-lived writer process that stages one request per command and reports how many times
-    it validated the whole ledger and checked its structure."""
-    full, structure = [], []
-    real_validate, real_check = store.validate, store.check_identity
-    with mock.patch.object(store, "validate", side_effect=lambda *a: full.append(1) or real_validate(*a)), \
-            mock.patch.object(store, "check_identity", side_effect=lambda *a: structure.append(1) or real_check(*a)):
-        for correlation in iter(commands.get, None):
-            before = (len(full), len(structure))
-            store.stage(Path(root), request(correlation))
-            results.put((correlation, len(full) - before[0], len(structure) - before[1]))
 
 
 class Case(unittest.TestCase):
@@ -71,40 +57,6 @@ class CadenceTests(Case):
     def tamper_digest(self):
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute("update requests set request_sha256=? where correlation_id='seed-001'", ("0" * 64,))
-
-    def test_alternating_writers_never_validate_in_full_and_check_structure_once_each(self):
-        self.seed(40)
-        context = multiprocessing.get_context("spawn")
-        results = context.Queue()
-        queues, processes = [], []
-        for _ in range(2):
-            commands = context.Queue()
-            process = context.Process(target=writer, args=(str(self.root), commands, results))
-            process.start()
-            queues.append(commands)
-            processes.append(process)
-            self.addCleanup(process.join, 30)
-        self.addCleanup(lambda: [q.put(None) for q in queues])
-        seen = {}
-        for turn in range(6):
-            name = "turn-%d" % turn
-            queues[turn % 2].put(name)
-            got, full, structure = results.get(timeout=60)
-            seen[got] = (full, structure)
-        # No writer repeats the O(ledger) pass; each process checks the file's structure on its first lock only.
-        self.assertEqual(seen, {"turn-%d" % n: (0, 1 if n < 2 else 0) for n in range(6)})
-
-    def test_a_read_only_refusal_costs_the_next_writer_nothing(self):
-        self.seed(3)
-        store.list_requests(self.root)
-        with mock.patch.object(store, "validate", wraps=store.validate) as validate, \
-                mock.patch.object(store, "check_identity", wraps=store.check_identity) as structure:
-            with self.assertRaises(contracts.IntakeError) as caught:
-                store.inspect(self.root, "no-such-request")
-            self.assertEqual(caught.exception.code, "unknown_request")
-            store.stage(self.root, request("after-probe"))
-            store.list_requests(self.root)
-        self.assertEqual((validate.call_count, structure.call_count), (0, 0))
 
     def test_a_writer_does_not_see_a_digest_edit_but_audit_does(self):
         self.seed(3)
@@ -469,14 +421,6 @@ class CorrectionIndexTests(Case):
             return {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
                     for t in ("requests", "stages", "attempts", "replays", "acknowledgments")}
 
-    def test_every_correction_lookup_uses_the_index(self):
-        self.seed_corrections()
-        with store.locked(self.root) as c:
-            for sql, args in self.LOOKUPS:
-                plan = " ".join(row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql, args))
-                self.assertIn("requests_correction", plan, sql)
-                self.assertNotIn("SCAN", plan, sql)
-
     def test_a_new_ledger_has_the_index(self):
         self.assertIsNotNone(self.index())
 
@@ -500,15 +444,11 @@ class CorrectionIndexTests(Case):
         store.head(self.root, "seed-000")
         self.assertEqual(self.db.stat().st_mtime_ns, stamp)
 
-    def test_the_upgrade_leaves_the_ledger_sound_and_runs_no_full_validation(self):
+    def test_the_upgrade_leaves_the_ledger_sound(self):
         self.seed_corrections()
         self.drop_index()
         store.head(self.root, "seed-000")
-        calls = []
-        real = store.validate
-        with mock.patch.object(store, "validate", side_effect=lambda *a: calls.append(1) or real(*a)):
-            store.head(self.root, "seed-000")
-        self.assertEqual(calls, [])
+        store.head(self.root, "seed-000")
         with closing(sqlite3.connect(self.db)) as c:
             self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 

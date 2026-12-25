@@ -405,7 +405,6 @@ class GraphValidator:
 
     def __init__(self):
         self.records, self.paths, self.parents, self.referrers = {}, {}, {}, {}
-        self.checked = 0
 
     def apply(self, batch):
         changed = []
@@ -433,16 +432,13 @@ class GraphValidator:
                 if path is not None:
                     require(path not in self.paths, f"Distinct artifacts share path: {path}")
                     self.paths[path] = record_id
-                    self.checked += 1
                 if record["data"]["parent_id"] is not None:
                     self.parents[record_id] = record["data"]["parent_id"]
         for record_id in affected:
             _links(self.records, record_id, self.records[record_id])
-            self.checked += 1
         for record_id in changed:
             active, cursor = set(), record_id
             while cursor in self.parents:
                 require(cursor not in active, "Cyclic artifact parent relationship")
                 active.add(cursor)
                 cursor = self.parents[cursor]
-                self.checked += 1
