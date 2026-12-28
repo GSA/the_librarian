@@ -30,10 +30,12 @@ Readers keep the previous index, as before.
 
 ## A later pass retries
 
-A publication blocked for a transient reason (`TRANSIENT`: the manifest, sources or toolkit moved during the run, `native-input` of older records too). A lock held by another build keeps its existing retryable `native-busy` code and the stage's attempt limit (3), then needs an explicit `replay` (the report shows `dead-letter` and `qualify` exits 1) is staged again as the next revision of its request on the next
-`publish` or `qualify`, at most `MAX_REVISIONS` (5) revisions. A real input error (`publish-files-differ`,
-`publish-input-invalid`, `publish-integrity`, ...) stops at once and is not retried. A retryable failure keeps the stage's own
-attempt limit (3).
+A publication blocked for a transient reason (`TRANSIENT`: the manifest, sources or toolkit moved during the run;
+`native-input` of older records too) is staged again as the next revision of its request on the next `publish` or
+`qualify`, at most `MAX_REVISIONS` (5) revisions. A real input error (`publish-files-differ`, `publish-input-invalid`,
+`publish-integrity`, ...) stops at once and is not retried. A lock held by another build keeps its existing retryable
+`native-busy` code and the stage's attempt limit (3); after that the stage is `dead-letter` (the report shows it and
+`qualify` exits 1) until an explicit `replay`.
 
 ## Toolkit changed during a publication
 
