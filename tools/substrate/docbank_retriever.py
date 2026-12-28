@@ -301,11 +301,11 @@ class DocbankRetriever(LocalSide, Reads):
             found = self._lexical(term, ids) if ids else []
             counts[term] = len(found)
             sections.update((item["content_version_id"], (item.get("locator") or {}).get("anchor_id")) for item in found)
+        bounded = any(count >= PAGE for count in counts.values())  # one request returns at most PAGE sections
         local_sections = 0
         if self.local_documents and (path is None or path in self.local_documents):
             seen, local_sections = self._local_presence(terms, path, versions, floor == "exclude")
             counts = {term: count + seen[term] for term, count in counts.items()}  # absent only when both miss
-        bounded = any(count >= PAGE for count in counts.values())  # one request returns at most PAGE sections
         absent = [term for term, count in counts.items() if not count]
         classification = ("absent-corpus" if len(absent) == len(terms)
                           else "absent-partial" if absent else "present-uncombined")

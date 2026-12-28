@@ -483,6 +483,31 @@ class LocalRouting(DaemonCase):
         self.assertEqual([(item["path"], item["kind"]) for item in record["local"]], [(self.path("page.html"), "html")])
         self.assertEqual(docbank_snapshot.counts(record), {"docbank": 2, "local": 1, "local_formats": {"html": 1}})
 
+    def test_a_document_that_is_not_a_selected_rendition_never_enters_the_local_side(self):
+        ordinary = self.fixture.root / "documents/ordinary.md"
+        ordinary.write_text("# Ordinary\n\nZephyrword only here.\n")
+        self.fixture.config["documents"].append({"path": "documents/ordinary.md", "role": "doc", "context": []})
+        self.fixture.reindex()
+        reader = self.fixture.retriever()
+        self.assertEqual(reader.search("zephyrword", limit=5).hits, ())
+        self.assertEqual(reader.absence("zephyrword")["classification"], "absent-corpus")
+
+    def test_a_fresh_low_confidence_local_path_is_an_empty_scope_under_the_exclude_floor(self):
+        locator = self.reader.search("sourdough", limit=1).hits[0].locator
+        with mock.patch.object(type(self.reader), "_low_paths",
+                               return_value=({self.path("page.html")}, None, None)):
+            found = self.reader.absence("sourdough", filters={"path": self.path("page.html"), "confidence": "exclude"})
+        self.assertEqual((found["classification"], found["sections_matching_any"]), ("absent-corpus", 0))
+        self.assertTrue(locator)
+
+    def test_local_counts_never_make_the_docbank_lower_bound_claim(self):
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 2):
+            found = self.reader.absence("rotation")  # docbank: 2 sections (the cap), local: 1
+        self.assertIs(found["sections_matching_any_is_lower_bound"], True)
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 1):
+            local_only = self.reader.absence("sourdough")  # docbank has none, local has 1 (the cap)
+        self.assertIs(local_only["sections_matching_any_is_lower_bound"], False)
+
 
 class StatusCounts(DaemonCase):
     def test_status_reports_how_many_documents_go_to_each_backend(self):

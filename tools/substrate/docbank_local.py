@@ -32,12 +32,14 @@ class LocalSide:
         """The index connection with every document docbank serves (and every stale or uncovered one) left out of
         its searches, restored on exit. ``normal_only`` also leaves out the local documents that are low
         confidence at read time (the ``exclude`` floor of an absence check)."""
-        left = {*self.state.stale, *(item["path"] for item in self.record["documents"]),
-                *self.record.get("uncovered", [])}
+        every = {row[0] for row in self.connection.execute("SELECT path FROM documents")}
+        left = {*self.state.stale, *(every - set(self.local_documents))}  # only the local documents stay
+        low = set()
         if normal_only:
             low, _, _ = self._low_paths()
-            left |= {item["path"] for item in self.local_documents.values()
-                     if item.get("level") == "low" or item["path"] in low}
+            low = {item["path"] for item in self.local_documents.values()
+                   if item.get("level") == "low" or item["path"] in low}
+            left |= low
         reasons = dict(self.state.stale)
         self.connection.execute("CREATE TEMP TABLE IF NOT EXISTS stale_documents (path TEXT PRIMARY KEY, reason TEXT)")
         self.connection.execute("DELETE FROM temp.stale_documents")
@@ -47,6 +49,10 @@ class LocalSide:
             yield
         finally:
             published.install(self.connection, self.state)
+
+    def _is_low(self, path):
+        low, _, _ = self._low_paths()
+        return self.local_documents[path].get("level") == "low" or path in low
 
     def _local_search(self, query, limit, path, versions, floor):
         """``(hits, excluded)`` of the local index over the local documents only, hits carrying their label."""
@@ -65,7 +71,10 @@ class LocalSide:
         return hits, found.excluded or 0
 
     def _local_presence(self, terms, path, versions, normal_only=False):
-        """``({term: sections}, sections matching any term)`` over the local documents only."""
+        """``({term: sections}, sections matching any term)`` over the local documents only. A path the
+        confidence floor leaves out is an empty scope, not a stale one."""
+        if normal_only and path is not None and self._is_low(path):
+            return dict.fromkeys(terms, 0), 0
         with self._local_only(normal_only):
             counts = self.local._refusable(lambda: index.term_presence(
                 self.connection, terms, path, index.check_versions(versions)))
