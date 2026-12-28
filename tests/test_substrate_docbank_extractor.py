@@ -13,9 +13,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import io
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 from tests import docbank_daemon, pdf_fixtures
 from tests.substrate_contract import ExtractorContract, Fixture
@@ -40,6 +42,28 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+OFFICE_MAIN = {"docx": ("word/document.xml", "wordprocessingml.document"), "xlsx": ("xl/workbook.xml", "spreadsheetml.sheet"),
+               "pptx": ("ppt/presentation.xml", "presentationml.presentation")}
+
+
+def office(format, raw):
+    """A ``tests.test_convert`` synthetic package as a well-formed OPC package: docbank's reader detects the format
+    from the declared main content type and the relationship types, which the converter fixtures leave generic."""
+    part, kind = OFFICE_MAIN[format]
+    types = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/%s" '
+             'ContentType="application/vnd.openxmlformats-officedocument.%s.main+xml"/></Types>' % (part, kind))
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(out, "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry)
+            if entry.filename == "[Content_Types].xml":
+                data = types.encode()
+            elif entry.filename.endswith(".rels"):
+                data = data.replace(b"http://x/", b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/")
+            target.writestr(entry, data)
+    return out.getvalue()
+
+
 def fixtures(claimed, *, scanned):
     """The synthetic input of every format in ``claimed``. ``scanned`` (the local Docling worker behind the port) gives
     PDF and image the page and OCR stand-ins of the local contract; otherwise a PDF is a text-layer PDF, which is all a
@@ -55,9 +79,10 @@ def fixtures(claimed, *, scanned):
         Fixture("mhtml", "export.doc", message(html_part(HTML), image_part()), "Widget Handbook",
                 refused=(b"MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nx", "export.mht", "malformed-input")),
         Fixture("odt", "plan.odt", odt(), "Plan overview"),
-        Fixture("docx", "plan.docx", docx(), "Plan overview", reasons=converted),
-        Fixture("xlsx", "book.xlsx", xlsx(), "| ", reasons=converted),
-        Fixture("pptx", "deck.pptx", pptx(), "\n", reasons=converted),
+        Fixture("docx", "plan.docx", office("docx", docx()), "Plan overview", reasons=converted,
+                refused=(b"not an office package", "bad.docx", "malformed-input")),
+        Fixture("xlsx", "book.xlsx", office("xlsx", xlsx()), "Rent", reasons=converted),
+        Fixture("pptx", "deck.pptx", office("pptx", pptx()), "First title", reasons=converted),
         Fixture("vsdx", "flow.vsdx", vsdx(), "\n", reasons=converted),
         Fixture("rtf", "memo.rtf", RTF, "\n", reasons=converted),
         Fixture("office-legacy", "old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64, "Plan overview", reasons=converted),
@@ -142,13 +167,14 @@ class DocbankExtractorContract(ExtractorContract, DaemonCase):
                     self.assertNotEqual(state, "qualified")
 
     def test_the_daemon_claims_what_its_coverage_snapshot_qualifies(self):
-        self.assertEqual(set(self.backend.capabilities()), {"mhtml", "pdf"})
+        self.assertEqual(set(self.backend.capabilities()), {"mhtml", "pdf", "docx", "xlsx", "pptx"})
         self.assertEqual(self.backend.capabilities()["pdf"], {"retain", "text", "pages"})
+        self.assertEqual(self.backend.capabilities()["docx"], {"retain", "text"})
 
     def test_a_format_that_is_not_claimed_is_refused_with_its_coverage_state(self):
-        content = docx()
+        content = odt()
         with self.assertRaises(ExtractionFailure) as raised:
-            self.backend.extract(self.version(content, "plan.docx"), content, format="docx", name="plan.docx")
+            self.backend.extract(self.version(content, "plan.odt"), content, format="odt", name="plan.odt")
         self.assertEqual(raised.exception.code, "docbank-text-unsupported")
 
 
@@ -176,7 +202,7 @@ class DocbankLocalLayoutContract(DocbankExtractorContract):
         return self.profile_fingerprint()
 
     def test_the_daemon_claims_what_its_coverage_snapshot_qualifies(self):
-        self.assertEqual(set(self.backend.capabilities()), {"mhtml", "pdf", "image"})
+        self.assertEqual(set(self.backend.capabilities()), {"mhtml", "pdf", "image", "docx", "xlsx", "pptx"})
         self.assertEqual(self.backend.capabilities()["image"], {"detect", "retain", "text", "pages"})
 
     def test_a_format_that_is_not_claimed_is_refused_with_its_coverage_state(self):
