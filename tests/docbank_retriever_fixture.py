@@ -81,7 +81,7 @@ class Instance(WorkspaceCase):
         version = self.store.put(raw, expected_sha256=sha(raw), provenance=provenance)
         self.sids[name] = sid
         if not select:
-            self.process(version)
+            self.read(name, version)
             return ids, version
         prepared = extract.run(self.root, "prepare", ids["receipt_id"], "text")
         extract.run(self.root, "verify", ids["receipt_id"], "text")
@@ -100,8 +100,13 @@ class Instance(WorkspaceCase):
         self.by_version[version.version_id] = self.config["renditions"][-1]
         self.history.setdefault(name, []).append(version)
         self.versions[name], self.paths[name], self.raw[name] = version, prepared["rendition"], raw
-        self.process(version)
+        self.read(name, version)
         return ids, version
+
+    def read(self, name, version):
+        """Have docbank read ``version``, except the HTML a daemon profile cannot read: the Librarian serves it."""
+        if not name.lower().endswith((".html", ".htm")):
+            self.process(version)
 
     def revise(self, name, text):
         """A new version of ``name``: same docbank node, a new receipt that corrects the previous one."""

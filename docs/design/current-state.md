@@ -27,6 +27,7 @@ Each capability added after this file was split out has its own file in
 - [Docbank backup split](docbank-backup-split.md): the vault in docbank, the Librarian stores local, and the restore order (Kata r40f).
 - [Docbank DocumentStore backend](docbank-document-store.md)
 - [Docbank Extractor backend](docbank-extractor.md): renditions from a docbank daemon, warnings as confidence reasons, `layout = local` for PDF and scans (Kata 40v7).
+- [Docbank local routing](docbank-local-routing.md): images, HTML and other formats the daemon cannot read stay in the local index, merged into one docbank search by rank position (Kata 3yvr).
 - [Docbank parity gate and backend choice](docbank-parity-gate.md): one numbers-only gate, then one setting, per instance (Kata 8v3h).
 - [Docbank Retriever backend](docbank-retriever.md): section search fenced to exact versions from the published snapshot, pending additions, lexical-only absence (Kata ghvn).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).

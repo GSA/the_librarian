@@ -4,7 +4,8 @@ Descriptive: change code and tests first, then this file. `registry.retriever("d
 db=..., state=...)` searches and reads the exact docbank content versions the Librarian published with its index.
 It uses the docbank HTTP API only: `POST /api/v1/search` (`granularity=section`, docbank#k50q), the explicit source
 `fence` (docbank#t4e8), `POST /api/v1/text-citations/{outline,section}` (docbank#622q) and `GET /api/v1/coverage`.
-It adds no docbank table, no metadata filter and no docbank-side selection.
+It adds no docbank table, no metadata filter and no docbank-side selection. Documents the daemon cannot read are
+served from the local index inside the same search ([local routing](docbank-local-routing.md)).
 
 ## The published snapshot
 

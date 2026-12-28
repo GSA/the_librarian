@@ -264,6 +264,18 @@ def _run_catalog(root, args):
     return 0
 
 
+def _backend_counts(root, db):
+    """``retrieval_backends``: with the docbank Retriever, how many documents the published fence snapshot sends to
+    docbank and how many the local index serves, by format (numbers only); nothing for the local backend."""
+    if registry.configured("retriever", root) != "docbank":
+        return {}
+    from tools.substrate import docbank_snapshot
+    try:
+        return {"retrieval_backends": docbank_snapshot.counts(docbank_snapshot.load(db))}
+    except RetrieverFailure as failure:
+        return {"retrieval_backends": {"unavailable": failure.code}}
+
+
 def _status_packet(connection, root, db, state, as_of, statistics=False):
     """Readiness and freshness. By default no section is read: ``documents`` and the confidence levels come
     from per-document rows and ``statistics`` says what was left out. ``statistics`` adds the exact reporting
@@ -275,6 +287,7 @@ def _status_packet(connection, root, db, state, as_of, statistics=False):
               {"included": False, "omitted": ["sections", "confidence.low_reasons"],
                "request": "status --statistics (MCP: status statistics=true); scans every section"})
     return envelope(root=root, command="status", fresh=True, database=str(db), **counts, statistics=report,
+                    **_backend_counts(root, db),
                     superseded_receipts=superseded_count,
                     claim_corrections=corrections.summary(connection, corrections.load(root)),
                     validity=document_validity.read(connection, root, as_of).summary(connection),

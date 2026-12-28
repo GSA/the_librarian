@@ -7,15 +7,21 @@ search fence; nothing is truncated, sharded or widened. Reads (``get``, ``resolv
 versions and read text with ``read_text_section``; claim corrections, confidence and integrity labels are the
 Librarian's own read-time overlays, applied to what docbank returns.
 
+Formats the daemon cannot read (images, HTML, anything its coverage does not qualify) are marked ``local`` in the
+snapshot and never fenced: a search also runs the local FTS index over only those documents and merges the two
+lists by rank position (``tools.substrate.docbank_routing``); absence needs both sides to miss; reads of a local
+document use the local reader (``tools.substrate.docbank_local``).
+
 Every refusal is a ``RetrieverFailure`` with a short code and a body-free message. The pieces are
-``docbank_retriever`` (search, absence, the fence) and ``docbank_reads`` (get, outline, resolve).
+``docbank_retriever`` (search, absence, the fence), ``docbank_reads`` (get, outline, resolve) and ``docbank_local``.
 """
 import json
 import re
 
 from tools.context_index import context_index as index, corrections, flags as integrity_flags, snapshot as published
 from tools.context_index import confidence, validity as document_validity
-from tools.substrate import docbank_client, docbank_snapshot
+from tools.substrate import docbank_client, docbank_routing, docbank_snapshot
+from tools.substrate.docbank_local import LocalSide
 from tools.substrate.docbank_reads import Reads
 from tools.substrate.errors import (
     BACKEND_CONFIG, COVERAGE_INCOMPLETE, FENCE_CAPACITY, FENCE_LEAK, NOT_LEXICAL, REFUSED, UNKNOWN_FILTER, VAULT_MISMATCH,
@@ -31,7 +37,7 @@ COVERAGE_CHUNK = 256  # coverage keeps a 4,096 bound and sends the versions in t
 JSON = {"Content-Type": "application/json"}
 
 
-class DocbankRetriever(Reads):
+class DocbankRetriever(LocalSide, Reads):
     name = "docbank"
     lanes = frozenset({LEXICAL, HYBRID})
 
@@ -47,6 +53,7 @@ class DocbankRetriever(Reads):
         self.documents = {item["version_id"]: item for item in self.record["documents"]}
         self.by_path = {item["path"]: item for item in self.record["documents"]}
         self._rendition_cache = {}
+        self._init_local()
 
     # -- the snapshot ---------------------------------------------------------------------------------------
 
@@ -93,7 +100,7 @@ class DocbankRetriever(Reads):
             raise RetrieverFailure(REFUSED, "--low-confidence must be one of " + ", ".join(index.LOW_CONFIDENCE))
         if path is not None:
             LocalRetriever._refusable(lambda: index.relative_name(path))
-            if path not in self.by_path:
+            if path not in self.by_path and path not in self.local_documents:
                 raise RetrieverFailure(REFUSED, f"Search path is not in the selection: {path}")
             if path in self.state.stale:
                 raise RetrieverFailure(REFUSED, f"Search path changed since publication (stale): {path}; run build")
@@ -166,6 +173,7 @@ class DocbankRetriever(Reads):
         self._terms(query)
         tiers = {"include": ("all",), "exclude": ("normal",), "last": ("normal", "low")}[floor]
         reports, hits, actual, requests = [], [], None, []
+        searched_local = bool(self.local_documents) and (path is None or path in self.local_documents)
         for tier in tiers:
             ids = self.fence(path, versions, tier)
             if not ids or len(hits) >= limit:
@@ -176,6 +184,9 @@ class DocbankRetriever(Reads):
             actual = report["actual_mode"]
             hits.extend(self._hit(item, floor, actual) for item in report["results"])
         excluded = self._excluded(query, path, versions, mode, minimum, requests) if floor == "exclude" else None
+        details = {}
+        if self.local_documents:
+            hits, excluded, details = self._merge(hits, excluded, query, limit, path, versions, floor, searched_local)
         actuals = {request["actual_mode"] for request in requests}  # one request that fell back makes the answer mixed
         actual = "mixed" if len(actuals) > 1 else actual
         lane = actual or (HYBRID if mode == HYBRID else LEXICAL)
@@ -194,7 +205,22 @@ class DocbankRetriever(Reads):
                 "requested_mode": mode, "actual_mode": actual or mode, "requests": requests, "similarity_floor": minimum,
                 "snapshot": self.record["generation"], "vault_uid": self.record["vault_uid"],
                 "degradations": sorted({d for r in reports for d in r.get("degradations", [])}),
-                "coverage": [r.get("coverage") for r in reports], **self.pending()})
+                "coverage": [r.get("coverage") for r in reports], **details, **self.pending()})
+
+    def _merge(self, docbank, excluded, query, limit, path, versions, floor, searched_local):
+        """The docbank list and the local list as one, by rank position. Only a snapshot with local documents gets
+        here: without any, the hits keep docbank's raw scores. ``details`` counts documents and hits per backend."""
+        found, skipped = ([], 0) if not searched_local else self._local_search(query, limit, path, versions, floor)
+        for hit in docbank:
+            hit.record["backend"] = "docbank"
+        merged = docbank_routing.fuse([docbank, found], floor)[:limit]
+        total = (excluded or 0) + skipped if floor == "exclude" else None
+        counts = docbank_snapshot.counts(self.record)
+        backends = {name: {"documents": counts[name], "hits": sum(h.record["backend"] == name for h in merged),
+                           "lane": lane}
+                    for name, lane in (("docbank", "lexical or hybrid"), ("local", "lexical"))}
+        backends["local"]["formats"] = counts["local_formats"]
+        return merged, total, {"fusion": "reciprocal-rank", "backends": backends}
 
     @staticmethod
     def _terms(query):
@@ -275,6 +301,10 @@ class DocbankRetriever(Reads):
             found = self._lexical(term, ids) if ids else []
             counts[term] = len(found)
             sections.update((item["content_version_id"], (item.get("locator") or {}).get("anchor_id")) for item in found)
+        local_sections = 0
+        if self.local_documents and (path is None or path in self.local_documents):
+            seen, local_sections = self._local_presence(terms, path, versions, floor == "exclude")
+            counts = {term: count + seen[term] for term, count in counts.items()}  # absent only when both miss
         bounded = any(count >= PAGE for count in counts.values())  # one request returns at most PAGE sections
         absent = [term for term, count in counts.items() if not count]
         classification = ("absent-corpus" if len(absent) == len(terms)
@@ -282,7 +312,7 @@ class DocbankRetriever(Reads):
         if absent:
             self._require_complete(ids)  # an absence over unread renditions would be a guess
         return {"classification": classification, "terms": len(terms), "absent_terms": len(absent),
-                "sections_matching_any": len(sections), "sections_matching_any_is_lower_bound": bounded,
+                "sections_matching_any": len(sections) + local_sections, "sections_matching_any_is_lower_bound": bounded,
                 "scope": "path" if path is not None else "versions" if versions is not None else "selection",
                 "caveat": index.ABSENCE[classification], "lane": LEXICAL, **self.pending()}
 

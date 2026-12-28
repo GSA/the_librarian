@@ -52,7 +52,8 @@ class SearchHit:
     """A section-level result: where it is, the raw score and the lane and mode that produced it.
 
     ``score`` is the lane's own raw value, never normalized across lanes (the local lexical lane reports
-    SQLite FTS5 ``bm25``, where lower ranks better). ``version_id`` is the source SHA-256 of the document the
+    SQLite FTS5 ``bm25``, where lower ranks better; the docbank backend's merged list of two backends reports the fused
+    rank value instead, higher ranks better, and keeps each raw score in ``record``). ``version_id`` is the source SHA-256 of the document the
     section came from. ``record`` is the backend's complete discovery record for the hit."""
     locator: str
     version_id: str
