@@ -398,3 +398,129 @@ class ReviewedDefects(DaemonCase):
             found = reader.absence("rotation")
         self.assertIs(found["sections_matching_any_is_lower_bound"], True)
         self.assertIs(reader.absence("rotation")["sections_matching_any_is_lower_bound"], False)
+
+
+class LocalRouting(DaemonCase):
+    """Formats a docbank daemon cannot read (HTML here) are served from the local index inside the same search
+    (Kata 3yvr). Everything is synthetic."""
+
+    HTML = "<html><body><h1>Lab</h1><p>Sourdough fermentation rotation notes.</p></body></html>"
+
+    def setUp(self):
+        self.fixture = self.instance({
+            "orbit.md": "# Orbit\n\nKepler ellipse. Shared rotation notes.\n",
+            "garden.md": "# Garden\n\nTomato trellis. Rotation rotation compost.\n",
+            "page.html": self.HTML}, correct=False)
+        self.reader = self.fixture.retriever()
+        self.calls = []
+        original = self.reader._call
+        self.reader._call = lambda method, path, **kw: (self.calls.append((method, path, kw.get("body"))),
+                                                         original(method, path, **kw))[1]
+
+    def paths(self, found):
+        return [hit.locator.partition("#")[0] for hit in found.hits]
+
+    def test_a_format_docbank_cannot_read_is_found_in_the_same_search(self):
+        found = self.reader.search("sourdough", limit=5)
+        self.assertEqual(self.paths(found), [self.path("page.html")])
+        self.assertEqual(found.hits[0].record["backend"], "local")
+
+    def test_a_local_document_is_never_sent_in_the_fence(self):
+        self.reader.search("rotation", limit=10)
+        sent = {version for _, path, body in self.calls if path == "/api/v1/search"
+                for version in body["fence"]["content_version_ids"]}
+        self.assertTrue(sent)
+        self.assertNotIn(self.fixture.versions["page.html"].version_id, sent)
+        self.assertEqual(sent, {self.fixture.versions[n].version_id for n in ("orbit.md", "garden.md")})
+
+    def test_the_merged_ranking_follows_rank_position_and_is_stable(self):
+        first = self.reader.search("rotation", limit=10)
+        again = self.fixture.retriever().search("rotation", limit=10)
+        self.assertEqual([hit.locator for hit in first.hits], [hit.locator for hit in again.hits])
+        backends = [hit.record["backend"] for hit in first.hits]
+        self.assertEqual(backends, ["docbank", "local", "docbank"])  # rank 1 of each list, then docbank's rank 2
+        self.assertEqual(first.details["fusion"], "reciprocal-rank")
+        self.assertEqual([hit.score for hit in first.hits], sorted((hit.score for hit in first.hits), reverse=True))
+
+    def test_the_limit_applies_to_the_merged_list_and_the_counts_say_who_answered(self):
+        found = self.reader.search("rotation", limit=2)
+        self.assertEqual([hit.record["backend"] for hit in found.hits], ["docbank", "local"])
+        backends = found.details["backends"]
+        self.assertEqual((backends["docbank"]["documents"], backends["local"]["documents"]), (2, 1))
+        self.assertTrue(found.details["requests"])  # docbank's fenced requests stay reported
+
+    def test_a_term_is_absent_only_when_both_backends_say_so(self):
+        self.assertEqual(self.reader.absence("sourdough")["classification"], "present-uncombined")  # local only
+        self.assertEqual(self.reader.absence("kepler")["classification"], "present-uncombined")  # docbank only
+        self.assertEqual(self.reader.absence("zzqqxx wwvvuu")["classification"], "absent-corpus")
+        self.assertEqual(self.reader.absence("sourdough zzqqxx")["classification"], "absent-partial")
+
+    def test_a_term_found_locally_needs_no_docbank_coverage_call(self):
+        self.calls.clear()
+        self.assertEqual(self.reader.absence("sourdough")["classification"], "present-uncombined")
+        self.assertEqual([path for _, path, _ in self.calls if path == "/api/v1/coverage"], [])
+
+    def test_a_local_path_filter_searches_only_the_local_index(self):
+        found = self.reader.search("rotation", limit=5, filters={"path": self.path("page.html")})
+        self.assertEqual(self.paths(found), [self.path("page.html")])
+        self.assertEqual([path for _, path, _ in self.calls if path == "/api/v1/search"], [])
+
+    def test_reads_of_a_local_document_use_the_local_reader(self):
+        locator = self.reader.search("sourdough", limit=1).hits[0].locator
+        self.calls.clear()
+        packet = self.reader.get(locator)
+        self.assertIn("Sourdough", packet["pieces"][0]["text"])
+        self.assertEqual(self.reader.outline(self.path("page.html"))["path"], self.path("page.html"))
+        self.assertEqual(self.reader.resolve(locator)["status"], "resolved")
+        many = self.reader.get_many([locator])
+        self.assertEqual(len(many["requests"]), 1)
+        self.assertEqual(self.calls, [])
+
+    def test_the_snapshot_marks_each_document_and_counts_them(self):
+        record = docbank_snapshot.load(self.fixture.db)
+        self.assertEqual(sorted(item["path"] for item in record["documents"]),
+                         sorted([self.path("orbit.md"), self.path("garden.md")]))
+        self.assertEqual([(item["path"], item["kind"]) for item in record["local"]], [(self.path("page.html"), "html")])
+        self.assertEqual(docbank_snapshot.counts(record), {"docbank": 2, "local": 1, "local_formats": {"html": 1}})
+
+    def test_a_document_that_is_not_a_selected_rendition_never_enters_the_local_side(self):
+        ordinary = self.fixture.root / "documents/ordinary.md"
+        ordinary.write_text("# Ordinary\n\nZephyrword only here.\n")
+        self.fixture.config["documents"].append({"path": "documents/ordinary.md", "role": "doc", "context": []})
+        self.fixture.reindex()
+        reader = self.fixture.retriever()
+        self.assertEqual(reader.search("zephyrword", limit=5).hits, ())
+        self.assertEqual(reader.absence("zephyrword")["classification"], "absent-corpus")
+
+    def test_a_fresh_low_confidence_local_path_is_an_empty_scope_under_the_exclude_floor(self):
+        locator = self.reader.search("sourdough", limit=1).hits[0].locator
+        with mock.patch.object(type(self.reader), "_low_paths",
+                               return_value=({self.path("page.html")}, None, None)):
+            found = self.reader.absence("sourdough", filters={"path": self.path("page.html"), "confidence": "exclude"})
+        self.assertEqual((found["classification"], found["sections_matching_any"]), ("absent-corpus", 0))
+        self.assertTrue(locator)
+
+    def test_local_counts_never_make_the_docbank_lower_bound_claim(self):
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 2):
+            found = self.reader.absence("rotation")  # docbank: 2 sections (the cap), local: 1
+        self.assertIs(found["sections_matching_any_is_lower_bound"], True)
+        with mock.patch("tools.substrate.docbank_retriever.PAGE", 1):
+            local_only = self.reader.absence("sourdough")  # docbank has none, local has 1 (the cap)
+        self.assertIs(local_only["sections_matching_any_is_lower_bound"], False)
+
+
+class StatusCounts(DaemonCase):
+    def test_status_reports_how_many_documents_go_to_each_backend(self):
+        import io
+        from contextlib import redirect_stdout
+        from tools.context_index import cli
+        fixture = self.instance({"orbit.md": "# Orbit\n\nKepler ellipse rotation.\n",
+                                 "page.html": LocalRouting.HTML}, correct=False)
+        (fixture.root / "config/substrate.local.json").write_text('{"backend": "docbank"}')
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = cli.main(["--root", str(fixture.root), "--manifest", str(fixture.manifest), "--db", str(fixture.db),
+                             "status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["retrieval_backends"],
+                         {"docbank": 1, "local": 1, "local_formats": {"html": 1}})

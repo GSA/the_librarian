@@ -11,6 +11,11 @@ keep serving the last valid one and report additions as pending.
 A docbank node holds one fenced version: when several selected renditions are bound to one node, the one from the
 later receipt is fenced and the others are listed as ``uncovered`` (path only) instead of refusing publication.
 Readers derive the confidence floors from ``documents``; a snapshot written with a ``floors`` key still loads.
+
+Each selected document is marked ``docbank`` or ``local`` here (``tools.substrate.docbank_routing``). A ``local``
+document (an image, HTML, or any format the daemon's coverage does not qualify for text) is listed under ``local``
+with its format and needs no docbank binding: the Librarian serves it from its own index and never fences it.
+
 Binding problems refuse publication: a selected rendition with no docbank binding, a binding whose source hash
 differs from the one the rendition was extracted from, or a malformed or duplicated version ID or path.
 """
@@ -21,7 +26,7 @@ import re
 
 from tools import signed_json
 from tools.context_index import context_index as index
-from tools.substrate import identity_map
+from tools.substrate import docbank_routing, identity_map
 from tools.substrate.errors import NO_SNAPSHOT, SNAPSHOT_REFUSED, RetrieverFailure
 
 FORMAT = 1
@@ -66,8 +71,9 @@ def _one_per_node(documents):
     return kept, sorted(item["path"] for item in documents if seen[item["node_id"]] is not item)
 
 
-def derive(root, connection, vault_uid):
-    """The snapshot record of the published index ``connection`` reads."""
+def derive(root, connection, vault_uid, coverage=None):
+    """The snapshot record of the published index ``connection`` reads. ``coverage`` is the daemon's
+    ``format-coverage/v1`` snapshot (None: only images and HTML are local)."""
     published = json.loads(connection.execute("SELECT config FROM published_selection").fetchone()[0])
     renditions = {item["path"]: item for item in published.get("renditions", [])}
     pins = dict(connection.execute("SELECT path,pin FROM document_pins"))
@@ -78,9 +84,14 @@ def derive(root, connection, vault_uid):
                                                  receipt_ids=[i["receipt_id"] for i in renditions.values()])
             if row["rendition_path"] is None]
     by_artifact = {row["artifact_id"]: row for row in rows}
-    documents = []
+    documents, local = [], []
+    routes = docbank_routing.coverage_index(coverage) if coverage is not None else None
     for path, item in sorted(renditions.items()):
         source = json.loads(payloads[path])["source"]
+        backend, kind = docbank_routing.route(source["path"], routes, item.get("format"))
+        if backend == docbank_routing.LOCAL:
+            local.append({"path": path, "receipt_id": item["receipt_id"], "kind": kind, "level": levels[path]})
+            continue
         row = by_artifact.get(source["artifact_id"])
         if row is None or row["receipt_id"] != item["receipt_id"]:
             raise _refuse("A selected rendition has no docbank binding of its original; bind it first")
@@ -95,7 +106,7 @@ def derive(root, connection, vault_uid):
     metadata = dict(connection.execute("SELECT key,value FROM metadata"))
     return {"format": FORMAT, "vault_uid": vault_uid,
             "generation": {"published_at": metadata["published_at"], "manifest_hash": metadata["manifest_hash"]},
-            "documents": documents, "uncovered": uncovered}
+            "documents": documents, "uncovered": uncovered, "local": local}
 
 
 def publish(root, db, client):
@@ -105,9 +116,29 @@ def publish(root, db, client):
     if not isinstance(vault, str) or UUID4.fullmatch(vault) is None:
         raise _refuse("docbank did not report a vault identity")
     with closing(index.readonly(Path(db))) as connection:
-        record = derive(root, connection, vault)
+        record = derive(root, connection, vault, coverage(client))
     signed_json.write(location(db), record)
     return record
+
+
+def coverage(client):
+    """The daemon's ``format-coverage/v1`` snapshot, or None when it has no such endpoint (a daemon that cannot say
+    what it reads: only images and HTML are then routed to the local index)."""
+    response = client.send("GET", "/api/v1/formats/capabilities")
+    if response.status == 404:
+        return None
+    if response.status != 200:
+        raise _refuse(f"docbank refused its format coverage (HTTP {response.status})")
+    return response.json()
+
+
+def counts(record):
+    """Documents per backend, and the local ones per format: numbers only."""
+    kinds = {}
+    for item in record.get("local", []):
+        kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
+    return {"docbank": len(record["documents"]), "local": len(record.get("local", [])),
+            "local_formats": dict(sorted(kinds.items()))}
 
 
 def load(db):
@@ -122,6 +153,11 @@ def load(db):
         if UUID4.fullmatch(record["vault_uid"]) is None or not isinstance(record.get("uncovered", []), list):
             raise ValueError
         check(record["documents"])
+        local = record.get("local", [])
+        paths = [item["path"] for item in [*record["documents"], *local]]
+        if not isinstance(local, list) or len(set(paths)) != len(paths) \
+                or not all(isinstance(item.get("kind"), str) for item in local):
+            raise ValueError
     except (KeyError, TypeError, ValueError):
         raise _refuse("The published docbank fence snapshot is inconsistent") from None
     return record
@@ -150,7 +186,7 @@ def main(argv=None):
         return 1
     print(json.dumps({"vault_uid": record["vault_uid"], "generation": record["generation"],
                       "documents": len(record["documents"]), "uncovered": len(record.get("uncovered", [])),
-                      "uncovered_paths": record.get("uncovered", [])[:20]}))
+                      "backends": counts(record), "uncovered_paths": record.get("uncovered", [])[:20]}))
     return 0
 
 
