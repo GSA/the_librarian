@@ -13,8 +13,7 @@ use indexes, not table scans (`LookupIndexTests.test_deleting_a_document_searche
 `context_index build` and the `index-build` stage) adds any missing index to the published index before an in-place
 update, and to the index a clean build just wrote. An index built before this change gets them without a rebuild; one
 that has them is not touched; indexes change no row or metadata (`test_an_index_built_before_the_indexes_gets_them_and_publishes_in_place`).
-A reader that keeps its snapshot past `WAIT` only delays the indexes to the next publication. The measured cost on the
-Falcon index (about 6.95 million sections): 24-33 s to build, about 1 GB; the same 14-document change then took 30 s, not 2 h 12 min.
+A reader that keeps its snapshot past `WAIT` only delays the indexes to the next publication. Measurements stay in the Kata and PR.
 
 ## Why a publication failed
 
@@ -39,7 +38,7 @@ attempt limit (3).
 
 ## Toolkit changed during a publication
 
-The failing run on the Falcon instance coincided with a fast-forward of the toolkit checkout. `proof_cache` keys its
+A failing run on a large instance coincided with a fast-forward of the toolkit checkout. `proof_cache` keys its
 verification and freshness memos on all toolkit source, so a changed checkout changes `engine_fingerprint` inputs and the
 memo key mid-run; the exact cause was not shown. A publication now records a digest of the toolkit's code files when it
 starts and compares it before it commits, in the guard of the build, and before its final freshness check. A change fails the
