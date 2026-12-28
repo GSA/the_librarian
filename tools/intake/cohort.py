@@ -22,7 +22,7 @@ from tools import policy
 from tools.review_events import event_reader
 from tools.catalog import catalog_store as catalog
 from tools.durable import fsync_directory
-from tools.context_index import context_index as index, renditions
+from tools.context_index import context_index as index, publish_failure, renditions
 from . import (agent_copies, agent_origin, cli, cohort_archives, deselect as deselection, exclusions as exclusion_rules, cohort_rereview, cohort_review, docsync, model_review, omissions, runner,
                selection_manifest, standing, store, throttle, upload, usage_log)
 from . import cohort_runtime, contracts, parse_pool
@@ -335,6 +335,20 @@ class _Interim:
         self.count += stage["status"] == "succeeded"
 
 
+def _publication_result(stage, available):
+    """Body-free outcome of a publication: its status, whether readers get it, and the code of a failure."""
+    result = {"status": stage["status"], "available": available}
+    if stage["status"] != "succeeded" and stage.get("attempts"):
+        result["code"] = stage["attempts"][-1]["code"]
+    return result
+
+
+def _transient(stage):
+    """True for a blocked publication whose last failure a fresh attempt may not repeat."""
+    return (stage["status"] == "blocked" and bool(stage["attempts"])
+            and stage["attempts"][-1]["code"] in publish_failure.TRANSIENT)
+
+
 def _publish(root, policy_path, policy_sha, manifest, index_path):
     """Return the publish stage, staging a fresh request when saved success is stale."""
     manifest_sha = hashlib.sha256((root / manifest).read_bytes()).hexdigest()[:16]
@@ -352,7 +366,12 @@ def _publish(root, policy_path, policy_sha, manifest, index_path):
             stage = runner.run(root, corr, "publish")["stages"][0]
             return stage, cli.inspection(root, corr)["stages"][0]
         if stage["status"] != "succeeded":
-            return stage, stage
+            # A publication blocked because the world moved or a lock was busy (not because an input is
+            # wrong) is staged again as the next revision, up to ``MAX_REVISIONS``; anything else stops.
+            if not _transient(stage) or number + 1 >= publish_failure.MAX_REVISIONS:
+                return stage, stage
+            previous = corr
+            continue
         inspected = cli.inspection(root, corr)["stages"][0]
         if inspected.get("availability", {}).get("available"):
             return stage, inspected
@@ -565,6 +584,7 @@ def qualify_ingested(root, report, *, system, policy_path, manifest, model, tran
     if publish:
         pub, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
         done = pub["status"] == "succeeded" and bool(inspected.get("availability", {}).get("available"))
+        report["counts"]["publication"] = _publication_result(pub, done)
     else:
         done = False
     others["orphaned"] = pruned["orphaned"]
@@ -665,9 +685,7 @@ def publish(root, *, policy_path, manifest, index_path=DEFAULT_INDEX):
     stage, inspected = _publish(root, policy_path, policy_sha, manifest, index_path)
     available = bool(inspected.get("availability", {}).get("available"))
     published = stage["status"] == "succeeded" and available
-    publication = {"status": stage["status"], "available": available}
-    if stage["status"] != "succeeded" and stage["attempts"]:
-        publication["code"] = stage["attempts"][-1]["code"]
+    publication = _publication_result(stage, available)
     return {"counts": {"published": int(published), "selections": selections},
             "publication": publication}
 
@@ -1027,8 +1045,11 @@ def main(argv=None):
         if key in report:
             summary[key] = report[key]
     print(json.dumps(summary, sort_keys=True))
-    # Documents whose model call failed in transport stay pending: the run did not succeed.
-    return 1 if report["counts"].get("transport_errors") else 0
+    # Documents whose model call failed in transport stay pending, and a requested publication that did not
+    # reach readers leaves them on the old index: either way the run did not succeed.
+    counts = report["counts"]
+    unpublished = args.command == "qualify" and not args.no_publish and not counts.get("published")
+    return 1 if counts.get("transport_errors") or unpublished else 0
 
 
 if __name__ == "__main__":

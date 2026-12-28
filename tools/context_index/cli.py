@@ -9,7 +9,7 @@ import sqlite3
 import sys
 
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, engine_fingerprint, envelope, fail,
+    IndexError_, LOW_CONFIDENCE, engine_fingerprint, envelope, fail,
     load_catalog, load_compaction, load_event_reader, no_symlinks, publication_lock, readonly, search,
 )
 from tools.context_index import index_counts, lookup_indexes, snapshot as published
