@@ -15,7 +15,7 @@ from tools.review_events import event_history, event_store as events
 from tools.extraction import convert, docling_adapter as docling, docling_bridge
 from tools.extraction import extract
 from tools.extraction import pdf_image, pdf_pages
-from tools.context_index import context_index as index
+from tools.context_index import context_index as index, lookup_indexes, publish_failure
 from tools.substrate import registry
 from . import standing, standing_events, standing_publication
 from .contracts import IntakeError, identifier, require
@@ -316,27 +316,45 @@ def _execute_await_ack(root, stage, intent, _previous, _extra_guard):
 def _execute_index_build(root, stage, intent, _previous, extra_guard):
     args = stage["arguments"]
     require(prepare(root, stage) == intent, "changed_publication_inputs")
+    toolkit = publish_failure.toolkit_stamp()
     manifest = root / args["manifest"]
     db = index.validate_db_path(root, root / args["db"])
     config, checksum = index.load_manifest(manifest, root)
     expected = pinned_metadata(intent, checksum)
-    with index.publication_lock(db):
-        fresh = False
-        publication = {"mode": "unchanged", "fallback": None}
-        if db.exists():
-            with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-                fresh = not stale()
 
-        def guard():
+    def toolkit_unchanged():
+        # An update of the toolkit checkout during a long publication runs the rest of it on a mix of old
+        # and new files; stop it here with a retryable reason instead of publishing from that mix.
+        if publish_failure.toolkit_stamp() != toolkit:
+            raise StageFailure("blocked", "toolkit-changed")
+    try:
+        with index.publication_lock(db):
+            fresh = False
+            publication = {"mode": "unchanged", "fallback": None}
+            if db.exists():
+                with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                    fresh = not stale()
+
+            def guard():
+                toolkit_unchanged()
+                require(prepare(root, stage) == intent, "changed_publication_inputs")
+                if extra_guard is not None:
+                    extra_guard()
+
+            if not fresh:
+                publication = lookup_indexes.publish(root, manifest, db, config, checksum,
+                                                     publication_guard=guard)["publication"]
+            else:
+                lookup_indexes.ensure(db)  # a fresh index built before the lookup indexes still gets them
+            toolkit_unchanged()
             require(prepare(root, stage) == intent, "changed_publication_inputs")
-            if extra_guard is not None:
-                extra_guard()
-
-        if not fresh:
-            publication = index.build(root, manifest, db, config, checksum, publication_guard=guard)["publication"]
-        require(prepare(root, stage) == intent, "changed_publication_inputs")
-        with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-            require(not stale(), "stale_publication")
+            with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                require(not stale(), "stale_publication")
+    except index.IndexError_ as error:
+        if isinstance(error.__context__, BlockingIOError):
+            raise  # another build holds the lock: already a retryable ``native-busy``, not an input fault
+        category, code = publish_failure.classify(error)
+        raise StageFailure(category, code) from error
     return {"boundary": "publication-confirmed", "selection_validated": True,
             "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"],
             "publication": publication}  # how the index was published: incremental, clean (and why), or unchanged

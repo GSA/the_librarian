@@ -9,10 +9,10 @@ import sqlite3
 import sys
 
 from tools.context_index.context_index import (
-    IndexError_, LOW_CONFIDENCE, build, engine_fingerprint, envelope, fail,
+    IndexError_, LOW_CONFIDENCE, engine_fingerprint, envelope, fail,
     load_catalog, load_compaction, load_event_reader, no_symlinks, publication_lock, readonly, search,
 )
-from tools.context_index import index_counts, snapshot as published
+from tools.context_index import index_counts, lookup_indexes, snapshot as published
 from tools.context_index import (
     answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
 )
@@ -343,7 +343,7 @@ def _run_index_command(root, args, preflight):
     manifest, config, manifest_hash, db = _resolve_index_paths(root, args)
     if args.command == "build":
         with publication_lock(db):
-            result = build(root, manifest, db, config, manifest_hash)
+            result = lookup_indexes.publish(root, manifest, db, config, manifest_hash)
     else:
         reader = published.Reader(root, manifest, db, config, manifest_hash)
         with closing(readonly(db)) as connection:

@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from tools.context_index import context_index as index, proof_cache, renditions
+from tools.context_index import context_index as index, lookup_indexes, proof_cache, renditions
 from tests import fixtures_publish as bench
 
 COUNT = 10
@@ -77,7 +77,7 @@ def snapshot(db):
         }
 
 
-class IncrementalTests(unittest.TestCase):
+class PublishCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -105,6 +105,8 @@ class IncrementalTests(unittest.TestCase):
         self.publish(other, **{index.FULL_BUILD: "1"})
         return snapshot(other)
 
+
+class IncrementalTests(PublishCase):
     def test_adding_changing_and_removing_selections_equals_a_clean_build(self):
         self.select(range(1, 9))
         self.assertEqual(self.publish()["mode"], "clean")
@@ -244,6 +246,81 @@ class IncrementalTests(unittest.TestCase):
             report = self.publish()  # cannot commit under the reader's snapshot: falls back, never mixes
         self.assertIn(report["mode"], ("incremental", "clean"))
         self.assertEqual(reader.execute("SELECT count(*) FROM documents").fetchone()[0], before)
+
+
+class LookupIndexTests(PublishCase):
+    """Removing documents must use indexes, not scans (Kata wpv2); an index built before them still publishes."""
+
+    def build(self, **environment):
+        config, checksum = index.load_manifest(self.manifest, self.root)
+        with aged(), mock.patch.dict(os.environ, environment), index.publication_lock(self.db):
+            return lookup_indexes.publish(self.root, self.manifest, self.db, config, checksum)["publication"]
+
+    def names(self):
+        with closing(index.readonly(self.db)) as c:
+            return {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+
+    def drop(self):
+        with closing(sqlite3.connect(self.db)) as c:
+            for name in lookup_indexes.INDEXES:
+                c.execute(f"DROP INDEX {name}")
+            c.commit()
+
+    def test_a_clean_build_and_an_incremental_update_leave_the_indexes(self):
+        self.select(range(1, 6))
+        self.assertEqual(self.build()["mode"], "clean")
+        self.assertLessEqual(set(lookup_indexes.INDEXES), self.names())
+        self.assertEqual(self.build()["lookup_indexes_added"], [])  # already there: nothing written
+        self.select(range(1, 8))
+        self.assertEqual(self.build()["mode"], "incremental")
+        self.assertLessEqual(set(lookup_indexes.INDEXES), self.names())
+
+    def test_an_index_built_before_the_indexes_gets_them_and_publishes_in_place(self):
+        self.select(range(1, 9))
+        self.build()
+        self.drop()
+        self.assertFalse(set(lookup_indexes.INDEXES) & self.names())
+        self.select([1, 2, 3, 5, 6, 7, 8, 9, 10])  # removes 4, adds 9 and 10: the delete path
+        report = self.build()
+        self.assertEqual((report["mode"], report["documents_removed"]), ("incremental", 1))
+        self.assertEqual(sorted(report["lookup_indexes_added"]), sorted(lookup_indexes.INDEXES))
+        self.assertEqual(snapshot(self.db), self.clean_copy())
+
+    def test_deleting_a_document_searches_by_index_including_the_foreign_key_children(self):
+        self.select(range(1, 4))
+        self.build()
+        with closing(index.readonly(self.db)) as c:
+            probes = (  # what remove_documents runs, and what foreign_keys=ON runs per deleted section
+                "DELETE FROM sections WHERE path='x'", "DELETE FROM aliases WHERE section_id=1",
+                "SELECT 1 FROM sections WHERE parent_id=1", "SELECT 1 FROM aliases WHERE section_id=1",
+                "SELECT 1 FROM sections WHERE path='x'")
+            for sql in probes:
+                with self.subTest(sql=sql):
+                    plan = " ".join(row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql))
+                    self.assertIn("USING", plan)
+                    self.assertNotRegex(plan, r"SCAN (sections|aliases)\b")
+
+    def test_a_database_that_is_not_an_index_is_left_unchanged(self):
+        other = self.root / "tools/context_index/.local/other.sqlite3"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(other)) as c:
+            c.executescript("CREATE TABLE sections(id INTEGER PRIMARY KEY, path TEXT, parent_id INTEGER);"
+                            "CREATE TABLE aliases(locator TEXT, section_id INTEGER);")
+        before = other.read_bytes()
+        self.assertEqual(lookup_indexes.ensure(other), [])
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_a_reader_holding_the_index_does_not_stop_publication(self):
+        self.select(range(1, 6))
+        self.build()
+        self.drop()
+        reader = index.readonly(self.db)
+        self.addCleanup(reader.close)
+        self.select(range(1, 8))
+        with mock.patch.object(lookup_indexes, "WAIT", 0.2), mock.patch.object(index, "LOCK_WAIT", 0.2):
+            report = self.build()
+        self.assertIn(report["mode"], ("incremental", "clean"))
+        self.assertEqual(self.build()["mode"], "unchanged")
 
 
 if __name__ == "__main__":
