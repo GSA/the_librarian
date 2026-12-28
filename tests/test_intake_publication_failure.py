@@ -81,6 +81,37 @@ class PublicationFailureTests(base.QualifyCase):
         self.assertEqual(report["publication"], {"status": "dead-letter", "available": False, "code": "publish-locked"})
         self.assertEqual(self.command()[0], 1)
 
+    def test_a_publication_lock_held_by_a_real_build_is_retried_within_the_attempt_limit(self):
+        db = self.root / cohort.DEFAULT_INDEX
+        with index.publication_lock(db):
+            for _ in range(6):
+                report = self.publish()
+        stage = store.inspect(self.root, self.requests()[0])["stages"][0]
+        self.assertEqual((stage["status"], len(stage["attempts"]), stage["attempts"][-1]["code"]),
+                         ("dead-letter", 3, "native-busy"))
+        self.assertEqual(report["publication"]["code"], "native-busy")
+
+    def test_a_fresh_index_without_the_lookup_indexes_gets_them_when_its_stage_runs(self):
+        import sqlite3
+        from tools.context_index import lookup_indexes
+        from tools.intake import runner
+        self.assertEqual(self.publish()["counts"]["published"], 1)
+        db = self.root / cohort.DEFAULT_INDEX
+        with contextlib.closing(sqlite3.connect(db)) as c:
+            for name in lookup_indexes.INDEXES:
+                c.execute(f"DROP INDEX {name}")
+            c.commit()
+        before = db.read_bytes()
+        store.stage_request(self.root, "again", [{"id": "publish", "kind": "publication", "operation": "index-build",
+                                                  "arguments": {"manifest": "config/selection.local.json",
+                                                                "db": str(cohort.DEFAULT_INDEX)}}])
+        stage = runner.run(self.root, "again", "publish")["stages"][0]
+        self.assertEqual((stage["status"], stage["evidence"]["publication"]["mode"]), ("succeeded", "unchanged"))
+        with contextlib.closing(sqlite3.connect(db)) as c:
+            names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertTrue(set(lookup_indexes.INDEXES) <= names)
+        self.assertNotEqual(db.read_bytes(), before)
+
     def test_a_moving_input_that_never_settles_stops_after_the_revision_limit(self):
         with self.failing("Manifest changed during build"):
             for _ in range(12):
@@ -112,7 +143,6 @@ class PublicationFailureTests(base.QualifyCase):
         self.assertEqual(report["counts"]["published"], 0)
         self.assertFalse((self.root / cohort.DEFAULT_INDEX).exists())  # readers still have the old (here: no) index
         self.assertEqual(self.publish()["counts"]["published"], 1)
-
 
 if __name__ == "__main__":
     unittest.main()

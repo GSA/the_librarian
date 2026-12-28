@@ -13,7 +13,7 @@ use indexes, not table scans (`LookupIndexTests.test_deleting_a_document_searche
 `context_index build` and the `index-build` stage) adds any missing index to the published index before an in-place
 update, and to the index a clean build just wrote. An index built before this change gets them without a rebuild; one
 that has them is not touched; indexes change no row or metadata (`test_an_index_built_before_the_indexes_gets_them_and_publishes_in_place`).
-A reader that keeps its snapshot past `WAIT` only delays the indexes to the next publication. Measurements stay in the Kata and PR.
+A reader that keeps its snapshot past `WAIT` only delays the indexes to the next publication; a fresh index that lacks them gets them when its `index-build` stage runs (nothing else changes). A database that is not a Librarian index of the supported schema is never touched. Measurements stay in the Kata and PR.
 
 ## Why a publication failed
 
@@ -30,8 +30,7 @@ Readers keep the previous index, as before.
 
 ## A later pass retries
 
-A publication blocked for a transient reason (`TRANSIENT`: the manifest, sources or toolkit moved during the run, or the
-lock was busy; `native-input` of older records too) is staged again as the next revision of its request on the next
+A publication blocked for a transient reason (`TRANSIENT`: the manifest, sources or toolkit moved during the run, `native-input` of older records too). A lock held by another build keeps its existing retryable `native-busy` code and the stage's attempt limit (3), then needs an explicit `replay` (the report shows `dead-letter` and `qualify` exits 1) is staged again as the next revision of its request on the next
 `publish` or `qualify`, at most `MAX_REVISIONS` (5) revisions. A real input error (`publish-files-differ`,
 `publish-input-invalid`, `publish-integrity`, ...) stops at once and is not retried. A retryable failure keeps the stage's own
 attempt limit (3).

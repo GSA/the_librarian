@@ -33,6 +33,10 @@ def ensure(db):
     created = []
     try:
         with closing(sqlite3.connect(db, timeout=WAIT, isolation_level=None)) as connection:
+            # Only a Librarian index of the supported schema: any other database is left exactly as it is.
+            if (connection.execute("PRAGMA application_id").fetchone()[0] != index.APPLICATION_ID
+                    or connection.execute("PRAGMA user_version").fetchone()[0] != index.SCHEMA):
+                return []
             have = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"sections", "aliases"} <= tables:

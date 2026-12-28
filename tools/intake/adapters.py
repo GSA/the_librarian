@@ -327,30 +327,34 @@ def _execute_index_build(root, stage, intent, _previous, extra_guard):
         # and new files; stop it here with a retryable reason instead of publishing from that mix.
         if publish_failure.toolkit_stamp() != toolkit:
             raise StageFailure("blocked", "toolkit-changed")
-    with index.publication_lock(db):
-        fresh = False
-        publication = {"mode": "unchanged", "fallback": None}
-        if db.exists():
-            with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-                fresh = not stale()
+    try:
+        with index.publication_lock(db):
+            fresh = False
+            publication = {"mode": "unchanged", "fallback": None}
+            if db.exists():
+                with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                    fresh = not stale()
 
-        def guard():
-            toolkit_unchanged()
-            require(prepare(root, stage) == intent, "changed_publication_inputs")
-            if extra_guard is not None:
-                extra_guard()
+            def guard():
+                toolkit_unchanged()
+                require(prepare(root, stage) == intent, "changed_publication_inputs")
+                if extra_guard is not None:
+                    extra_guard()
 
-        if not fresh:
-            try:
+            if not fresh:
                 publication = lookup_indexes.publish(root, manifest, db, config, checksum,
                                                      publication_guard=guard)["publication"]
-            except index.IndexError_ as error:
-                category, code = publish_failure.classify(error)
-                raise StageFailure(category, code) from error
-        toolkit_unchanged()
-        require(prepare(root, stage) == intent, "changed_publication_inputs")
-        with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
-            require(not stale(), "stale_publication")
+            else:
+                lookup_indexes.ensure(db)  # a fresh index built before the lookup indexes still gets them
+            toolkit_unchanged()
+            require(prepare(root, stage) == intent, "changed_publication_inputs")
+            with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
+                require(not stale(), "stale_publication")
+    except index.IndexError_ as error:
+        if isinstance(error.__context__, BlockingIOError):
+            raise  # another build holds the lock: already a retryable ``native-busy``, not an input fault
+        category, code = publish_failure.classify(error)
+        raise StageFailure(category, code) from error
     return {"boundary": "publication-confirmed", "selection_validated": True,
             "manifest_sha256": checksum, "metadata": intent["metadata"], "database": args["db"],
             "publication": publication}  # how the index was published: incremental, clean (and why), or unchanged

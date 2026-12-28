@@ -300,6 +300,16 @@ class LookupIndexTests(PublishCase):
                     self.assertIn("USING", plan)
                     self.assertNotRegex(plan, r"SCAN (sections|aliases)\b")
 
+    def test_a_database_that_is_not_an_index_is_left_unchanged(self):
+        other = self.root / "tools/context_index/.local/other.sqlite3"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(other)) as c:
+            c.executescript("CREATE TABLE sections(id INTEGER PRIMARY KEY, path TEXT, parent_id INTEGER);"
+                            "CREATE TABLE aliases(locator TEXT, section_id INTEGER);")
+        before = other.read_bytes()
+        self.assertEqual(lookup_indexes.ensure(other), [])
+        self.assertEqual(other.read_bytes(), before)
+
     def test_a_reader_holding_the_index_does_not_stop_publication(self):
         self.select(range(1, 6))
         self.build()
