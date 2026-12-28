@@ -15,7 +15,7 @@ from tools.review_events import event_history, event_store as events
 from tools.extraction import convert, docling_adapter as docling, docling_bridge
 from tools.extraction import extract
 from tools.extraction import pdf_image, pdf_pages
-from tools.context_index import context_index as index
+from tools.context_index import context_index as index, lookup_indexes
 from tools.substrate import registry
 from . import standing, standing_events, standing_publication
 from .contracts import IntakeError, identifier, require
@@ -333,7 +333,8 @@ def _execute_index_build(root, stage, intent, _previous, extra_guard):
                 extra_guard()
 
         if not fresh:
-            publication = index.build(root, manifest, db, config, checksum, publication_guard=guard)["publication"]
+            publication = lookup_indexes.publish(root, manifest, db, config, checksum,
+                                                 publication_guard=guard)["publication"]
         require(prepare(root, stage) == intent, "changed_publication_inputs")
         with index.open_index(root, manifest, db, config, checksum, expected) as (_, stale):
             require(not stale(), "stale_publication")

@@ -288,6 +288,7 @@
   "tools/context_index/proof_cache.py",
   "tools/context_index/snapshot.py",
   "tools/context_index/index_counts.py",
+"tools/context_index/lookup_indexes.py",
   "tools/context_index/silver.py",
   "tools/context_index/silver_queries.py",
   "tools/context_index/silver_records.py",

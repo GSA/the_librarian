@@ -188,7 +188,7 @@ class NativeTests(unittest.TestCase):
         db = self.root / "tools/context_index/.local/index.sqlite3"
         config, checksum = index.load_manifest(manifest)
         with index.publication_lock(db):
-            index.build(self.root, manifest, db, config, checksum)
+            adapters.lookup_indexes.publish(self.root, manifest, db, config, checksum)
         before = db.read_bytes()
         real_build = index.build
         def drift(*args, **kwargs):
