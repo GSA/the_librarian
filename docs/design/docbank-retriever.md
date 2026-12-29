@@ -52,6 +52,9 @@ the local lane. A hybrid request sends the text as typed, because the same text 
 `absence` uses the lexical lane only and refuses (`not-lexical`) any result whose `actual_mode` is not lexical.
 When a term is missing it first checks `GET /api/v1/coverage` for the fenced versions in groups of 256 (the 4,096
 coverage bound) and refuses `coverage-incomplete` unless every rendition is complete: no absence from a partial read.
+One kind of unread version does not block: docbank's plan says `no_readable_text` when a source holds only tags,
+comments or white space. The answer counts them in `documents_without_text`. Words inside such tags (an attribute
+value) are therefore not seen. Locked, damaged, failed and not yet read versions still refuse.
 
 ## Reads
 
