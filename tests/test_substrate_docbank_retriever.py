@@ -306,6 +306,19 @@ class AbsenceFailsClosed(DaemonCase):
         with self.assertRaises(RetrieverFailure):
             reader.absence("kepler", filters={"mode": "hybrid"})
 
+    def test_a_document_with_no_text_does_not_block_absence_and_an_unread_one_does(self):
+        with mock.patch.object(self.fixture, "process"):  # docbank refuses to start a job for it
+            self.fixture.add("module.md", '<module name="cedar"><path name="oak.jar"/></module>\n')
+        self.fixture.reindex()
+        found = self.fixture.retriever().absence("zzqqxx")
+        self.assertEqual((found["classification"], found["documents_without_text"]), ("absent-corpus", 1))
+        with mock.patch.object(self.fixture, "process"):
+            self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n")
+        self.fixture.reindex()
+        with self.assertRaises(RetrieverFailure) as raised:
+            self.fixture.retriever().absence("zzqqxx")
+        self.assertEqual(raised.exception.code, "coverage-incomplete")
+
     def test_incomplete_coverage_never_reports_absence(self):
         reader = self.fixture.retriever()
         original = reader._call
