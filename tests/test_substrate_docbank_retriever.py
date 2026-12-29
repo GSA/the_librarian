@@ -96,6 +96,13 @@ class FenceTests(DaemonCase):
     def docs(self, found):
         return {hit.locator.partition("#")[0] for hit in found.hits}
 
+    def test_a_word_matches_only_itself_in_search_and_absence(self):
+        self.fixture.add("trellis.md", "# Trellises\n\nTrellised trellises.\n")
+        self.fixture.reindex()
+        reader = self.fixture.retriever()
+        self.assertEqual(self.docs(reader.search("trellis", limit=5)), {self.path("garden.md")})
+        self.assertEqual(reader.absence("trell")["classification"], "absent-corpus")
+
     def test_a_new_unreviewed_version_never_appears_and_the_reviewed_one_is_still_served(self):
         self.fixture.add("orbit.md", "# Orbit\n\nUnreviewed uniqueword arrives. Shared rotation notes.\n",
                          previous="orbit.md", select=False)

@@ -148,6 +148,9 @@ class DocbankRetriever(LocalSide, Reads):
                                    "nothing was truncated or split")
         body = {"query": query, "mode": mode, "profile": self.profile, "limit": limit, "granularity": "section",
                 "fence": {"vault_uid": self.record["vault_uid"], "content_version_ids": ids}}
+        if mode == LEXICAL:
+            # An unquoted word also matches longer words and variants, which pushes exact matches down.
+            body["query"] = " ".join(index.fts_term(term) for term in self._terms(query))
         if min_similarity is not None:
             body["min_similarity"] = min_similarity
         report = self._call("POST", "/api/v1/search", body=body).json()

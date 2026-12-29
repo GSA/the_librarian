@@ -43,6 +43,10 @@ and the vault (`fence-leak`). `SearchHit.score` is docbank's raw `lexical_score`
 degradations and coverage; [measured by](retrieval-parity-measurement.md)), `similarity_floor` (`min_similarity`, hybrid only), docbank's coverage and degradations, the snapshot
 generation and the pending list. Hybrid mode replaces the_librarian#tk68; a daemon without embeddings refuses it.
 
+A lexical request sends each query word in quotes (`index.fts_term`). Docbank widens an unquoted word to other forms
+and to longer words that start with it, and those pushed exact matches down. Quoted, a word matches only itself, as in
+the local lane. A hybrid request sends the text as typed, because the same text is embedded.
+
 ## Absence
 
 `absence` uses the lexical lane only and refuses (`not-lexical`) any result whose `actual_mode` is not lexical.
