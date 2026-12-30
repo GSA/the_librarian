@@ -33,8 +33,6 @@ LEXICAL, HYBRID = "lexical", "hybrid"
 FILTERS = LOCAL_FILTERS | {"mode", "min_similarity"}
 MAX_FENCE = docbank_snapshot.MAX_FENCE
 PAGE = 100  # docbank returns at most 100 results per request; the port's limit is 50, as for the local lane
-NO_READABLE_TEXT = "no_readable_text"  # docbank's reason for a source of only tags, comments or white space
-COVERAGE_CHUNK = 256  # coverage keeps a 4,096 bound and sends the versions in the URL
 JSON = {"Content-Type": "application/json"}
 
 
@@ -294,8 +292,8 @@ class DocbankRetriever(LocalSide, Reads):
 
     def absence(self, query, *, filters=None):
         """Which query terms the fenced corpus holds, by the lexical lane only. A result whose ``actual_mode`` is
-        not lexical, or a fence with a version docbank should have read and did not, is refused: it never reports
-        absence. Versions with no readable text are passed over and counted in ``documents_without_text``."""
+        not lexical, or a snapshot whose fence docbank had not read under this profile, is refused: it never reports
+        absence. Documents docbank has not read are ``local``, so the Librarian's own text answers for them."""
         path, versions, floor = self._scope(filters)
         if (filters or {}).get("mode", LEXICAL) != LEXICAL:
             raise RetrieverFailure(NOT_LEXICAL, "absence is answered by the lexical lane only")
@@ -315,12 +313,12 @@ class DocbankRetriever(LocalSide, Reads):
         classification = ("absent-corpus" if len(absent) == len(terms)
                           else "absent-partial" if absent else "present-uncombined")
         # an absence over unread renditions would be a guess
-        textless = self._require_complete(ids) if absent else 0
+        if absent and ids:
+            self._require_read(ids)
         return {"classification": classification, "terms": len(terms), "absent_terms": len(absent),
                 "sections_matching_any": len(sections) + local_sections, "sections_matching_any_is_lower_bound": bounded,
                 "scope": "path" if path is not None else "versions" if versions is not None else "selection",
-                "caveat": index.ABSENCE[classification], "lane": LEXICAL,
-                **({"documents_without_text": textless} if textless else {}), **self.pending()}
+                "caveat": index.ABSENCE[classification], "lane": LEXICAL, **self.pending()}
 
     def _lexical(self, query, ids):
         report = self._query(query, ids, mode=LEXICAL, limit=PAGE)
@@ -328,24 +326,13 @@ class DocbankRetriever(LocalSide, Reads):
             raise RetrieverFailure(NOT_LEXICAL, "docbank answered with a lane that is not lexical; no absence reported")
         return report["results"]
 
-    def _require_complete(self, ids):
-        """Refuse unless docbank read every fenced version. A version docbank refuses because it has no readable text
-        (only tags, comments or white space) has nothing to read, so it does not block; returns how many there are."""
-        return sum(self._without_text(ids[start:start + COVERAGE_CHUNK]) for start in range(0, len(ids), COVERAGE_CHUNK))
-
-    def _without_text(self, ids):
+    def _require_read(self, ids):
+        """Refuse unless docbank read every fenced version. Publication fences only versions the profile had read, so
+        it is enough that docbank still serves that profile unchanged."""
+        read_by = self.record.get("read_by") or {}
         report = self._call("GET", "/api/v1/coverage", query=[
-            ("profile", self.profile), ("vault_uid", self.record["vault_uid"]),
-            *[("content_version_id", item) for item in ids]]).json()
-        renditions = report.get("renditions", {})
-        if renditions.get("complete") == renditions.get("total") == len(ids):
-            return 0
-        if len(ids) > 1:  # coverage counts but does not name the unread versions: halve until each stands alone
-            middle = len(ids) // 2
-            return self._without_text(ids[:middle]) + self._without_text(ids[middle:])
-        selector = {"node_id": self.documents[ids[0]]["node_id"], "content_version_id": ids[0], "profile": self.profile}
-        plan = self._call("POST", "/api/v1/processing/plans", body={"selector": selector}).json()
-        if plan.get("rendition_ineligible_reason") != NO_READABLE_TEXT:
-            raise RetrieverFailure(COVERAGE_INCOMPLETE, "docbank has not read every fenced version "
-                                   "(renditions incomplete); absence cannot be reported")
-        return 1
+            ("profile", self.profile), ("vault_uid", self.record["vault_uid"]), ("content_version_id", ids[0])]).json()
+        if read_by.get("profile") != self.profile or read_by.get("fingerprint") != report["profile_fingerprint"] \
+                or report["renditions"]["complete"] != 1:
+            raise RetrieverFailure(COVERAGE_INCOMPLETE, "docbank has not read every fenced version under this profile; "
+                                   "publish the fence snapshot again before reporting absence")

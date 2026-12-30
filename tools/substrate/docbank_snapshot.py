@@ -16,6 +16,11 @@ Each selected document is marked ``docbank`` or ``local`` here (``tools.substrat
 document (an image, HTML, or any format the daemon's coverage does not qualify for text) is listed under ``local``
 with its format and needs no docbank binding: the Librarian serves it from its own index and never fences it.
 
+A document docbank has not read under the retrieval profile (it refused the file, or has not reached it yet) is
+``local`` too, with the kind ``docbank-unread``: the Librarian's own text answers for it until a later publication
+finds it read. So every fenced version was read when the snapshot was written, and ``read_by`` names the profile
+that read them. An absence check compares that profile's fingerprint instead of asking about each version again.
+
 Binding problems refuse publication: a selected rendition with no docbank binding, a binding whose source hash
 differs from the one the rendition was extracted from, or a malformed or duplicated version ID or path.
 """
@@ -26,12 +31,14 @@ import re
 
 from tools import signed_json
 from tools.context_index import context_index as index
-from tools.substrate import docbank_routing, identity_map
+from tools.substrate import docbank_client, docbank_routing, identity_map
 from tools.substrate.errors import NO_SNAPSHOT, SNAPSHOT_REFUSED, RetrieverFailure
 
 FORMAT = 1
 LIMIT = 64 * 1024 * 1024
 MAX_FENCE = 65536  # one search fence (docbank PR 28); the retriever refuses a larger floor at search time
+UNREAD = "docbank-unread"
+COVERAGE_CHUNK = 256  # one coverage request carries the version IDs in its URL
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
 
@@ -109,16 +116,73 @@ def derive(root, connection, vault_uid, coverage=None):
             "documents": documents, "uncovered": uncovered, "local": local}
 
 
-def publish(root, db, client):
+def publish(root, db, client, profile=None):
     """Derive and atomically write the snapshot for the index at ``db``; returns the record. The previous snapshot
-    survives any refusal."""
+    survives any refusal. ``profile`` is the retrieval profile (default: the instance's configured one)."""
     vault = client.call("GET", "/api/v1/vault").json().get("vault_id")
     if not isinstance(vault, str) or UUID4.fullmatch(vault) is None:
         raise _refuse("docbank did not report a vault identity")
     with closing(index.readonly(Path(db))) as connection:
         record = derive(root, connection, vault, coverage(client))
+    if profile is None:
+        settings = docbank_client.load_config(root)
+        profile = settings.get("retrieval_profile", settings.get("extraction_profile"))
+    if profile is not None:
+        try:
+            previous = load(db)
+        except RetrieverFailure:
+            previous = None
+        _serve_unread_locally(record, client, profile, previous)
     signed_json.write(location(db), record)
     return record
+
+
+def read_counts(client, vault_uid, profile, ids):
+    """``(profile fingerprint, versions docbank has read)`` for at most ``COVERAGE_CHUNK`` version IDs."""
+    report = client.call("GET", "/api/v1/coverage", query=[
+        ("profile", profile), ("vault_uid", vault_uid), *[("content_version_id", item) for item in ids]]).json()
+    renditions = report["renditions"]
+    # A version being read again still serves its previous text, but only ``complete`` proves it: treat it as unread.
+    return report["profile_fingerprint"], renditions["complete"]
+
+
+def _serve_unread_locally(record, client, profile, previous):
+    """Move every version docbank has not read from ``documents`` to ``local`` and record the profile. A version
+    the previous snapshot fenced under the same vault and profile stays read: its text is immutable."""
+    items = {item["version_id"]: item for item in record["documents"]}
+    if not items:
+        return
+    fingerprint, _ = read_counts(client, record["vault_uid"], profile, [next(iter(items))])
+    known, refused = set(), set()
+    if previous is not None and previous["vault_uid"] == record["vault_uid"] \
+            and previous.get("read_by") == {"profile": profile, "fingerprint": fingerprint}:
+        known = {item["version_id"] for item in previous["documents"]}
+        refused = {item.get("version_id") for item in previous.get("local", []) if item["kind"] == UNREAD}
+    unread = set()
+
+    def split(ids):  # coverage counts the read versions but does not name them: halve a mixed group
+        if not ids:
+            return
+        found, complete = read_counts(client, record["vault_uid"], profile, ids)
+        if found != fingerprint:
+            raise _refuse("The docbank retrieval profile changed during publication")
+        if complete == len(ids):
+            return
+        if complete == 0:
+            unread.update(ids)
+            return
+        middle = len(ids) // 2
+        split(ids[:middle]), split(ids[middle:])
+
+    # Versions that were unread last time are asked about together, so a steady state costs a few requests.
+    for group in ([i for i in items if i in refused], [i for i in items if i not in refused and i not in known]):
+        for start in range(0, len(group), COVERAGE_CHUNK):
+            split(group[start:start + COVERAGE_CHUNK])
+    record["documents"] = [item for item in record["documents"] if item["version_id"] not in unread]
+    record["local"].extend({"path": item["path"], "receipt_id": item["receipt_id"], "kind": UNREAD,
+                            "level": item["level"], "version_id": item["version_id"]}
+                           for version, item in items.items() if version in unread)
+    record["read_by"] = {"profile": profile, "fingerprint": fingerprint}
 
 
 def coverage(client):
