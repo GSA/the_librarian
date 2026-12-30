@@ -50,11 +50,10 @@ the local lane. A hybrid request sends the text as typed, because the same text 
 ## Absence
 
 `absence` uses the lexical lane only and refuses (`not-lexical`) any result whose `actual_mode` is not lexical.
-When a term is missing it first checks `GET /api/v1/coverage` for the fenced versions in groups of 256 (the 4,096
-coverage bound) and refuses `coverage-incomplete` unless every rendition is complete: no absence from a partial read.
-One kind of unread version does not block: docbank's plan says `no_readable_text` when a source holds only tags,
-comments or white space. The answer counts them in `documents_without_text`. Words inside such tags (an attribute
-value) are therefore not seen. Locked, damaged, failed and not yet read versions still refuse.
+Publication fences only versions docbank had read and serves the others from the local index
+([unread documents](docbank-local-routing.md#unread-documents)), so when a term is missing one `GET /api/v1/coverage`
+request is enough: it confirms that docbank still serves the profile the snapshot names in `read_by`. Another profile,
+or a snapshot without `read_by`, refuses `coverage-incomplete` until the snapshot is published again.
 
 ## Reads
 

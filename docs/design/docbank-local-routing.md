@@ -28,6 +28,19 @@ snapshot file. A snapshot written before this change has no `local` key and load
 `status` reports `retrieval_backends` (`docbank`, `local`, and `local_formats` counts per kind) when the instance runs
 the docbank Retriever. Counts only, no path.
 
+## Unread documents
+
+Docbank can refuse one file of a format it reads (locked, damaged, no text, an external resource) or not have reached it
+yet. The Librarian already holds its own text of every selected document, so publication marks such a document `local`
+with the kind `docbank-unread` and its `version_id`. It stays searchable, and a later publication fences it once
+docbank has read it. `read_by` (`profile`, `fingerprint`) records which profile read the fenced versions.
+
+`GET /api/v1/coverage` counts read versions but does not name the others, so a mixed group of 256 is halved until each
+part is all read or all unread. A version fenced by the previous snapshot under the same vault and profile is not asked
+about again, and versions that were unread last time are asked about together. The first publication under a profile is
+therefore slow when many versions are unread; later ones cost a few requests. Without a configured profile nothing is
+marked, and absence refuses.
+
 ## Search
 
 With no `local` document a search is unchanged. Otherwise `DocbankRetriever.search` sends the fence without the
@@ -45,9 +58,9 @@ lexical lane only: a hybrid request still sends hybrid to docbank, and the local
 
 ## Absence
 
-A term is absent only when both backends say so: docbank's lexical lane over the fence, with its coverage check, and
-the local index over the `local` documents. A term the local index finds needs no docbank coverage call; a local miss
-needs none either, only the existing docbank check when docbank also misses. A `path` filter names one document, so
+A term is absent only when both backends say so: docbank's lexical lane over the fence, with its profile check, and
+the local index over the `local` documents. The profile check runs only when both sides
+miss a term. A `path` filter names one document, so
 only that document's side is asked.
 
 ## Reads

@@ -306,35 +306,29 @@ class AbsenceFailsClosed(DaemonCase):
         with self.assertRaises(RetrieverFailure):
             reader.absence("kepler", filters={"mode": "hybrid"})
 
-    def test_a_document_with_no_text_does_not_block_absence_and_an_unread_one_does(self):
-        with mock.patch.object(self.fixture, "process"):  # docbank refuses to start a job for it
-            self.fixture.add("module.md", '<module name="cedar"><path name="oak.jar"/></module>\n')
-        self.fixture.reindex()
-        found = self.fixture.retriever().absence("zzqqxx")
-        self.assertEqual((found["classification"], found["documents_without_text"]), ("absent-corpus", 1))
-        with mock.patch.object(self.fixture, "process"):
-            self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n")
-        self.fixture.reindex()
-        with self.assertRaises(RetrieverFailure) as raised:
-            self.fixture.retriever().absence("zzqqxx")
-        self.assertEqual(raised.exception.code, "coverage-incomplete")
-
-    def test_incomplete_coverage_never_reports_absence(self):
+    def test_a_document_docbank_has_not_read_is_served_locally_until_it_is(self):
+        with mock.patch.object(self.fixture, "process"):  # docbank has not read this one
+            _, version = self.fixture.add("lab.md", "# Lab\n\nFermentation notes.\n")
+        record = self.fixture.reindex()
+        self.assertEqual([(item["kind"], item["version_id"]) for item in record["local"]],
+                         [("docbank-unread", version.version_id)])
         reader = self.fixture.retriever()
-        original = reader._call
+        self.assertEqual([hit.record["path"] for hit in reader.search("fermentation", limit=5).hits],
+                         [self.fixture.paths["lab.md"]])
+        self.assertEqual(reader.absence("fermentation")["classification"], "present-uncombined")
+        self.assertEqual(reader.absence("zzqqxx")["classification"], "absent-corpus")
+        self.fixture.process(version)
+        record = self.fixture.reindex()
+        self.assertEqual((len(record["documents"]), record["local"]), (2, []))
+        self.assertEqual(self.fixture.retriever().absence("zzqqxx")["classification"], "absent-corpus")
 
-        def call(method, path, **kw):
-            response = original(method, path, **kw)
-            if path == "/api/v1/coverage":
-                import json
-                body = json.loads(response.body)
-                body["renditions"]["complete"] = 0
-                response.body = json.dumps(body).encode()
-            return response
-        reader._call = call
-        with self.assertRaises(RetrieverFailure) as raised:
-            reader.absence("zzqqxx")
-        self.assertEqual(raised.exception.code, "coverage-incomplete")
+    def test_a_snapshot_another_profile_read_never_reports_absence(self):
+        reader = self.fixture.retriever()
+        for read_by in (None, {**reader.record["read_by"], "fingerprint": "0" * 64}):
+            reader.record = {**reader.record, "read_by": read_by}
+            with self.assertRaises(RetrieverFailure) as raised:
+                reader.absence("zzqqxx")
+            self.assertEqual(raised.exception.code, "coverage-incomplete")
 
 
 class WithdrawnEvidence(DaemonCase):

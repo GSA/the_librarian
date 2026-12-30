@@ -134,7 +134,7 @@ class Instance(WorkspaceCase):
             from tools.substrate import docbank_snapshot  # absent on the commit before the docbank Retriever
         except ImportError:
             return None
-        return docbank_snapshot.publish(self.root, self.db, self.client)
+        return docbank_snapshot.publish(self.root, self.db, self.client, PROFILE)
 
     def retriever(self, **options):
         from tools.context_index import context_index as index, snapshot as published
