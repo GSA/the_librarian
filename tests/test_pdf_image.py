@@ -361,6 +361,51 @@ class CohortTests(unittest.TestCase):
             self.assertEqual(standing.EXTRACT_FORMATS[value["payload"]["format"]], "lines")
         self.assertEqual(formats, {("pdf-pages", "pdf-pages"), ("ocr", "docling-ocr")})
 
+    def test_pdfs_with_failed_pages_are_read_again_after_a_toolkit_fix(self):
+        """Before: a page lost to a since-fixed defect stays a placeholder. After: the recovery re-reads it."""
+        provision(self.root)
+        for name in [n for n in self.inbox.iterdir() if n.name != "a.pdf"]:
+            name.unlink()
+        pages = [page(1, "\n".join(SENTENCE % i for i in range(6))), page(2, "", images=1)]
+        inventory = {**report(pages), "page_count": 2}
+        lost = {2: {"code": "mutation", "attempts": 1}}
+        found = {2: {"texts": ["Scanned words of page 2"], "textless": False, "confidence": {}, "notes": [],
+                     "render": {"scale": 3.0}, "method": {"kind": "docling-ocr"}, "attempts": 1}}
+        outcome = {"now": lost}
+
+        def convert(raw, name, paths, work, limits=None, units=None, log=None):
+            return pdf_pages.assemble(inventory, outcome["now"]), {}
+
+        def rendition(entry):
+            return json.loads((self.root / entry["rendition"]).read_text())["payload"]
+
+        def run():
+            (entry,) = cohort.ingest(self.root, self.inbox, system="inbox", actor="runner")["entries"]
+            return entry
+        for module in (pdf_image, pdf_pages):
+            module.forget_failures()
+            self.addCleanup(module.forget_failures)
+        with mock.patch.object(pdf_pages, "convert", convert):
+            before = rendition(run())
+            self.assertEqual([p["outcome"] for p in before["pages"]], ["text-layer", "failed"])
+            # The same extractor would only publish the same rendition: nothing is staged for it.
+            same = cohort.recover_failed_pages(self.root, "extract-mutation", apply=True)
+            self.assertEqual((same["candidates"], same["skipped"], same["results"]), (0, {"same-extractor": 1}, {}))
+            outcome["now"] = found
+            fixed = mock.patch.object(pdf_pages, "extractor", lambda root: {"version": 1, "sha256": "e" * 64})
+            with fixed:
+                self.assertEqual(cohort.recover_failed_pages(self.root, "extract-timeout")["candidates"], 0)
+                dry = cohort.recover_failed_pages(self.root, "extract-mutation")
+                self.assertEqual((dry["apply"], dry["candidates"], dry["skipped"]), (False, 1, {}))
+                applied = cohort.recover_failed_pages(self.root, "extract-mutation", apply=True)
+                self.assertEqual((applied["candidates"], applied["results"]), (1, {"staged": 1}))
+                after = rendition(run())
+                self.assertEqual(cohort.recover_failed_pages(self.root, "extract-mutation")["candidates"], 0)
+        self.assertEqual([p["outcome"] for p in after["pages"]], ["text-layer", "ocr"])
+        self.assertIn("Scanned words of page 2", [line["text"] for line in after["lines"]])
+        self.assertTrue(any(line["text"].startswith("[Page 2 not extracted") for line in before["lines"]))
+        self.assertFalse(any("not extracted" in line["text"] for line in after["lines"]))
+
     def test_a_crash_between_conversion_and_ledger_is_completed_by_the_next_run(self):
         provision(self.root)
         calls = []

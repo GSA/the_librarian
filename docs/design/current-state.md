@@ -34,6 +34,7 @@ Each capability added after this file was split out has its own file in
 - [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages and their refusal (Kata y686).
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
+- [PDF failed-page recovery](pdf-failed-page-recovery.md): `cohort recover-failed-pages` re-reads extracted PDFs whose pages failed with a since-fixed code (Kata ajdk).
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).
 - [Retrieval parity measurement](retrieval-parity-measurement.md): the mode a tier actually ran, absence refusals and cited passages, offline and numbers-only (Kata batn).
 - [Section anchors and citation resolution](section-anchor-resolution.md)

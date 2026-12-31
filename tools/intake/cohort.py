@@ -27,8 +27,8 @@ from . import (agent_copies, agent_origin, cli, cohort_archives, deselect as des
                selection_manifest, standing, store, throttle, upload, usage_log)
 from . import cohort_runtime, contracts, parse_pool
 from .cohort_ingest import BATCH_SIZE, classify, ingest
-from .cohort_recovery import (recover_blocked_extractions, recover_deferred, recover_identity,
-                              recover_unresolved_evidence)
+from .cohort_recovery import (recover_blocked_extractions, recover_deferred, recover_failed_pages,
+                              recover_identity, recover_unresolved_evidence)
 from .contracts import IntakeError
 
 DEFAULT_INDEX = "tools/context_index/.local/index.sqlite3"
@@ -705,6 +705,13 @@ def _parser():
     blocked.add_argument("--root", required=True, type=Path)
     blocked.add_argument("--code", required=True, help="the blocked attempt's code, e.g. extract-mutation")
     blocked.add_argument("--apply", action="store_true")
+    pages = commands.add_parser(
+        "recover-failed-pages", allow_abbrev=False,
+        help="Report (or with --apply restage for the next ingest) PDFs registered with pages that "
+             "failed with --code before a since-fixed toolkit")
+    pages.add_argument("--root", required=True, type=Path)
+    pages.add_argument("--code", required=True, help="the failed page's code, e.g. extract-mutation")
+    pages.add_argument("--apply", action="store_true")
     unresolved = commands.add_parser(
         "recover-unresolved-evidence", allow_abbrev=False,
         help="Report (or with --apply qualify) accepted reviews blocked as unresolved-evidence, "
@@ -934,6 +941,8 @@ def _maintenance(args):
         return recover_identity(args.root, apply=args.apply)
     if args.command == "recover-blocked-extractions":
         return recover_blocked_extractions(args.root, args.code, apply=args.apply)
+    if args.command == "recover-failed-pages":
+        return recover_failed_pages(args.root, args.code, apply=args.apply)
     if args.command == "recover-unresolved-evidence":
         return recover_unresolved_evidence(args.root, apply=args.apply)
     if args.command == "recover-deferred":
@@ -997,7 +1006,7 @@ def _archive_command(args):
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
-        if args.command in {"recover-identity", "recover-blocked-extractions", "recover-unresolved-evidence", "recover-deferred", "backfill-docs", "audit-docs", "docs-status"}:
+        if args.command in {"recover-identity", "recover-blocked-extractions", "recover-failed-pages", "recover-unresolved-evidence", "recover-deferred", "backfill-docs", "audit-docs", "docs-status"}:
             print(json.dumps(_maintenance(args), sort_keys=True))
             return 0
         if args.command == "omissions-status":

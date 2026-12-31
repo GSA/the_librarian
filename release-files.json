@@ -38,6 +38,7 @@
   "docs/design/focused-test-loop.md",
   "docs/design/incremental-publication.md",
   "docs/design/legacy-docling-retirement.md",
+  "docs/design/pdf-failed-page-recovery.md",
   "docs/design/publication-failures-and-lookup-indexes.md",
   "docs/design/markdown-preamble-index.md",
   "docs/design/published-snapshot-reader.md",
