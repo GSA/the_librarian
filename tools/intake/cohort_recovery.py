@@ -56,6 +56,24 @@ def _correct(root, head, rewrite=lambda arguments: arguments):
     return corrected
 
 
+def _correct_pair(root, extract, register):
+    """Stage corrections of an extraction and its registration in one ledger transaction.
+
+    Staged apart, a stop between them would leave the next ingest following the new extraction while the
+    old registration still reports the old rendition.
+    """
+    state = catalog.status(root)["state_token"]
+    raws = []
+    for head, rewrite in ((extract, lambda a: a), (register, lambda a: {**a, "expected_state": state})):
+        (stage,) = store.request(root, head)["stages"]
+        name = store.next_correction(root, _root_of(root, head))
+        raws.append(store.request_json(root, name, [{**stage, "arguments": rewrite(stage["arguments"])}],
+                                       correction_of=head))
+    for outcome in store.stage_many(root, raws):
+        if isinstance(outcome, IntakeError):
+            raise outcome
+
+
 def _candidate(root, corr, stage, heads):
     """``(prepare head, reuse)`` for one blocked registration, or the reason it is skipped.
 
@@ -225,9 +243,7 @@ def recover_failed_pages(root, code, *, apply=False):
     results = Counter()
     for register, extract in work:
         try:
-            _correct(root, {"correlation_id": extract})
-            _correct(root, {"correlation_id": register}, lambda a: {
-                **a, "expected_state": catalog.status(root)["state_token"]})
+            _correct_pair(root, extract, register)
             results["staged"] += 1
         except IntakeError as error:
             results[error.code] += 1
