@@ -1,10 +1,12 @@
 """Recovery of cohort registrations blocked as ``changed-extraction-identity``."""
 from collections import Counter
+import json
 from pathlib import Path
 
 from tools.catalog import catalog_store as catalog
-from . import adapters, cohort_review, contracts, runner, standing, store
-from .contracts import IntakeError
+from tools.extraction import pdf_pages
+from . import adapters, cohort_review, contracts, docs, runner, standing, store
+from .contracts import IntakeError, require
 
 
 def _blocked_heads(root, operation, code):
@@ -52,6 +54,24 @@ def _correct(root, head, rewrite=lambda arguments: arguments):
     store.stage_request(root, corrected, [{**stage, "arguments": rewrite(stage["arguments"])}],
                         correction_of=head["correlation_id"])
     return corrected
+
+
+def _correct_pair(root, extract, register):
+    """Stage corrections of an extraction and its registration in one ledger transaction.
+
+    Staged apart, a stop between them would leave the next ingest following the new extraction while the
+    old registration still reports the old rendition.
+    """
+    state = catalog.status(root)["state_token"]
+    raws = []
+    for head, rewrite in ((extract, lambda a: a), (register, lambda a: {**a, "expected_state": state})):
+        (stage,) = store.request(root, head)["stages"]
+        name = store.next_correction(root, _root_of(root, head))
+        raws.append(store.request_json(root, name, [{**stage, "arguments": rewrite(stage["arguments"])}],
+                                       correction_of=head))
+    for outcome in store.stage_many(root, raws):
+        if isinstance(outcome, IntakeError):
+            raise outcome
 
 
 def _candidate(root, corr, stage, heads):
@@ -159,6 +179,71 @@ def recover_blocked_extractions(root, code, *, apply=False):
     for corr in work:
         try:
             _correct(root, {"correlation_id": corr})
+            results["staged"] += 1
+        except IntakeError as error:
+            results[error.code] += 1
+    report["results"] = dict(results)
+    return report
+
+
+def _failed_page_candidates(root, code):
+    """``(register head, prepare head, skip reason)`` per extracted PDF whose rendition has a page that failed with ``code``.
+
+    A PDF is a candidate only when its ``pdf-pages`` rendition has such a page. A rendition made by
+    the extractor in use now is skipped (``same-extractor``): reading it again publishes the same
+    rendition. Only single-stage extraction and registration chains qualify (``multi-stage`` otherwise).
+    """
+    with store.locked(root) as c:
+        require(docs.present(c), "docs_unavailable")  # run backfill-docs first
+        rows = c.execute("SELECT rendition, extract_head, register_head FROM docs "
+                         "WHERE format='pdf' AND state='extracted' ORDER BY path").fetchall()
+        heads = [(row[0], row[1], row[2]) for row in rows]
+    current = pdf_pages.extractor(root)["sha256"]
+    found = []
+    for rendition, extract_head, register_head in heads:
+        try:
+            value = json.loads(catalog.private_file(root / rendition).read_bytes())
+            payload = value["payload"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if payload.get("format") != "pdf-pages" or not any(
+                page.get("outcome") == "failed" and page.get("code") == code for page in payload["pages"]):
+            continue
+        if value["extractor"]["sha256"] == current:
+            found.append((None, None, "same-extractor"))
+        elif any(len(store.request(root, head)["stages"]) != 1 for head in (extract_head, register_head)):
+            found.append((None, None, "multi-stage"))
+        else:
+            found.append((register_head, extract_head, None))
+    return found
+
+
+def recover_failed_pages(root, code, *, apply=False):
+    """Report, and with ``apply`` restage, PDFs registered with pages that failed with ``code`` before a toolkit fix.
+
+    A page lost to a toolkit defect (for example ``extract-mutation``) leaves a placeholder line, and
+    the document is still ``extracted``, so no blocked stage marks it. For each extracted PDF whose
+    ``pdf-pages`` rendition has a page failed with ``code`` and was made by an older extractor than the
+    one now in use, ``apply`` stages unrun corrections of its extraction and of its registration: the
+    next ``ingest`` (or ``qualify``) follows ``correction_of``, reads the PDF again (concurrently, like
+    any open extraction), registers the new rendition, and it is then reviewed and selected like any
+    other. A source or toolkit that still fails blocks or reproduces the failure, and a PDF read by
+    the current extractor is not a candidate. Needs the docs table. Run it while no ingest is writing.
+    """
+    root = Path(root).resolve()
+    work, skipped = [], Counter()
+    for register, extract, reason in _failed_page_candidates(root, code):
+        if reason:
+            skipped[reason] += 1
+        else:
+            work.append((register, extract))
+    report = {"apply": apply, "code": code, "candidates": len(work), "skipped": dict(skipped)}
+    if not apply:
+        return report
+    results = Counter()
+    for register, extract in work:
+        try:
+            _correct_pair(root, extract, register)
             results["staged"] += 1
         except IntakeError as error:
             results[error.code] += 1
