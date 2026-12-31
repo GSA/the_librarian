@@ -657,6 +657,110 @@ def rereview(root, *, policy_path, manifest, model, transport=None, apply=False,
     return report
 
 
+def _load_policy(root, policy_path):
+    """``(policy, exact bytes, sha256)`` of the instance's standing policy."""
+    if not _instance_file(root, policy_path).is_file():
+        raise IntakeError("policy_missing")
+    try:
+        raw = standing.read_private(root, policy_path, standing.LIMIT)
+        sha = hashlib.sha256(raw).hexdigest()
+        return standing.load_policy(root, policy_path, sha), raw, sha
+    except (standing.Refusal, OSError) as error:
+        raise IntakeError("policy_invalid") from error
+
+
+def _reviewer_model(standing_policy):
+    provider, _, model = standing_policy["reviewer"].partition(":")
+    if provider != model_review.PROVIDER or not model:
+        raise IntakeError("policy_reviewer_mismatch")
+    return model
+
+
+def reviewing_model(root, policy_path, model=None):
+    """``model``, or by default the model the standing policy names as its reviewer."""
+    if model is not None:
+        return model
+    try:
+        return _reviewer_model(_load_policy(Path(root).resolve(), policy_path)[0])
+    except IntakeError as error:
+        # The first ``qualify`` writes the policy, so only it has no reviewer to read.
+        raise IntakeError("model_required" if error.code == "policy_missing" else error.code) from error
+
+
+def _offer(models_config, model):
+    """Refuse a model the provider does not list; True when the models config lacks its entry."""
+    try:
+        offered = model_review.offered_models(models_config)
+        entries = json.loads(models_config.read_text())["providers"][model_review.PROVIDER]["models"]
+        configured = {m["id"] for m in entries}
+    except model_review.TransportError as error:
+        raise IntakeError(cohort_review.CREDENTIAL_CODES.get(error.code, "provider_unavailable")) from error
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise IntakeError("models_config_invalid") from error
+    if model not in offered:
+        raise IntakeError("model_not_offered")
+    return model not in configured
+
+
+def _keep_policy(root, policy_path, version, raw):
+    """Keep the exact bytes of the replaced version beside the policy, as ``<name>-v<version>.<suffixes>``."""
+    path = root / policy_path
+    stem, dot, suffixes = path.name.partition(".")
+    kept = path.with_name(f"{stem}-v{version}{dot}{suffixes}")
+    name = kept.relative_to(root).as_posix()
+    if _instance_file(root, name).exists():
+        if kept.read_bytes() != raw:
+            raise IntakeError("policy_copy_conflict")
+        return name
+    with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return name
+
+
+def set_model(root, *, policy_path, models_config, model, apply=False):
+    """Report, and with ``apply`` make, a switch of the standing reviewer to ``model``.
+
+    The switch is the next version of the standing policy: the same criteria, scope and budget, the
+    new reviewer, and the replaced version added to ``carries``, so its qualified reviews stay
+    published without a model call. Rejected, held and unfinished reviews are not carried:
+    ``rereview`` counts those that ``qualify`` makes again with the new model when it next reads
+    their inbox. The policy is written last, so a switch that fails earlier leaves the old model active.
+    """
+    root, models_config = Path(root).resolve(), Path(models_config).resolve()
+    current, raw, sha = _load_policy(root, policy_path)
+    previous = _reviewer_model(current)
+    report = {"apply": False, "model": model, "previous_model": previous}
+    if model == previous:
+        return {**report, "policy_version": current["version"], "changed": False}
+    add = _offer(models_config, model)
+    following = {**current, "schema": standing.POLICY_SCHEMA_V2, "criteria": standing.criteria(current),
+                 "version": current["version"] + 1, "reviewer": f"{model_review.PROVIDER}:{model}",
+                 "carries": [*current.get("carries", []), {"version": current["version"], "sha256": sha}]}
+    if not standing._policy_valid(following):
+        raise IntakeError("policy_invalid")
+    carried = {c["sha256"] for c in following["carries"]}
+    with store.locked(root) as c:
+        selected, skipped = cohort_rereview.select_uncarried(root, c, carried)
+    planned, _ = cohort_rereview.plan(root, selected, skipped, following)
+    report.update(policy_version=following["version"], changed=True, adds_to_models_config=add,
+                  carries=[c["version"] for c in following["carries"]],
+                  rereview={k: planned[k] for k in ("selected", "estimate")})
+    if not apply:
+        return report
+    with store.locked(root):
+        if _load_policy(root, policy_path)[2] != sha:
+            raise IntakeError("policy_changed")
+        report["kept_policy"] = _keep_policy(root, policy_path, current["version"], raw)
+        if add:
+            value = json.loads(models_config.read_text())
+            value["providers"][model_review.PROVIDER]["models"].append({"id": model})
+            _replace_json(models_config, value)
+        _replace_json(root / policy_path, following)
+    return {**report, "apply": True}
+
+
 def publish(root, *, policy_path, manifest, index_path=DEFAULT_INDEX):
     """Publish the current manifest under the current standing policy; return a body-free report.
 
@@ -848,6 +952,15 @@ def _parser():
                               "(after the review criteria change)")
     command.add_argument("--cost-estimate", type=Path,
                          help="token estimate file keyed by model (per_document tokens) for the dry run")
+    command = commands.add_parser(
+        "set-model", allow_abbrev=False,
+        help="Report (or with --apply make) a switch of the review model: the next standing policy "
+             "version, carrying the qualified reviews of the current one")
+    command.add_argument("--root", required=True, type=Path)
+    command.add_argument("--policy", required=True, dest="policy_path")
+    command.add_argument("--models-config", required=True, type=Path)
+    command.add_argument("--model", required=True, help="must be in the provider's live model list")
+    command.add_argument("--apply", action="store_true")
     return parser
 
 
@@ -864,7 +977,8 @@ def _model_options(command, *, models_required, deferred):
     command.add_argument("--manifest", required=True)
     command.add_argument("--models-config", required=models_required, type=Path,
                          help=None if models_required else "required with --apply")
-    command.add_argument("--model", required=True)
+    command.add_argument("--model", help="default: the model the standing policy names as its reviewer; "
+                                         "required only while no policy exists")
     command.add_argument("--concurrency", type=int, default=6,
                          help="most model review calls in flight (default 6; 1 is serial); "
                               "an adaptive run backs off below it on 429/503, never above")
@@ -898,7 +1012,8 @@ def _rereview(args):
     if args.apply and args.models_config is None:
         raise IntakeError("models_config_required")
     return rereview(
-        args.root, policy_path=args.policy_path, manifest=args.manifest, model=args.model,
+        args.root, policy_path=args.policy_path, manifest=args.manifest,
+        model=reviewing_model(args.root, args.policy_path, args.model),
         transport=_transport(args.models_config) if args.apply else None, apply=args.apply,
         limit=args.limit, include_current_deferred=args.include_current_deferred,
         include_older_rejected=args.include_older_rejected, deferred=args.deferred, concurrency=args.concurrency, adaptive=not args.no_adaptive,
@@ -951,7 +1066,8 @@ def _inbox_report(args):
     if args.command == "qualify":
         return qualify(
             args.root, args.inbox, system=args.system, actor=args.actor,
-            policy_path=args.policy_path, manifest=args.manifest, model=args.model,
+            policy_path=args.policy_path, manifest=args.manifest,
+            model=reviewing_model(args.root, args.policy_path, args.model),
             transport=_transport(args.models_config),
             context=args.context, index_path=args.index_path,
             concurrency=args.concurrency, adaptive=not args.no_adaptive,
@@ -1021,6 +1137,10 @@ def main(argv=None):
             report = _rereview(args)
             print(json.dumps(report, sort_keys=True))
             return 1 if report.get("transport_errors") else 0
+        if args.command == "set-model":
+            print(json.dumps(set_model(args.root, policy_path=args.policy_path, models_config=args.models_config,
+                                       model=args.model, apply=args.apply), sort_keys=True))
+            return 0
         if args.command == "deselect":
             report = _deselect(args)
             if args.report:

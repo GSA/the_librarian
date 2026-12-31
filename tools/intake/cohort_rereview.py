@@ -166,6 +166,29 @@ def select(root, c, policy_sha, include_current_deferred=False, include_older_re
     return selected, dict(skipped)
 
 
+def select_uncarried(root, c, carried):
+    """``(selected, skipped)`` of the renditions ``qualify`` reviews again under a coming policy version.
+
+    ``carried`` holds the policy hashes that version carries. As in ``cohort_review._carried``, only a
+    review that succeeded and was selected under one of them is kept; a rejected, held or unfinished
+    one is made again, so unlike ``select`` nothing is resumed. Reads, never writes.
+    """
+    groups = {}
+    for head in _heads(c):
+        groups.setdefault((head["args"]["rendition"], head["args"]["rendition_sha256"]), []).append(head)
+    with_docs = docs.present(c)
+    selected, skipped = [], Counter()
+    for _, every in sorted(groups.items()):
+        if any(h["review"] == h["select"] == "succeeded" and h["args"]["policy_sha256"] in carried for h in every):
+            skipped["reviewed"] += 1
+        elif with_docs and _stale(c, every[0]["args"]):
+            skipped["stale-rendition"] += 1
+        else:
+            rejected = any((h["code"] or "").startswith("standing-rejected-") for h in every)
+            selected.append({**every[0], "reason": "rejected" if rejected else "held-or-unfinished"})
+    return selected, dict(skipped)
+
+
 def _entry(head):
     args = head["args"]
     return {"submission_id": head["submission_id"], "rendition": args["rendition"],

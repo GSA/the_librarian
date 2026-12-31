@@ -400,6 +400,10 @@ def create_server(config: Config) -> MCPServer:
     ) -> TextContent:
         """Discover literal keyword matches. Excerpts are NOT qualified evidence; follow with get.
 
+        An unscoped search returns at most one hit per document, its best-ranked section. A hit with
+        more_in_document: N has N more matching sections (at most 49) in that document; read them with
+        a path-scoped search, which returns every matching section, or with get.
+
         Each hit carries confidence {level, reasons}; low-confidence text is published and marked,
         and the response's confidence.reasons explains each reason and how to correct it. A hit
         whose text carries a recorded claim correction lists it under corrections (open ones make
