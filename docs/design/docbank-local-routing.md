@@ -41,6 +41,10 @@ about again, and versions that were unread last time are asked about together. T
 therefore slow when many versions are unread; later ones cost a few requests. Without a configured profile nothing is
 marked, and absence refuses.
 
+A version docbank withdrew (trashed) reports `stale` in the same counts, and is neither fenced nor served locally, even
+when it was trashed before its first publication. The halving separates withdrawn, read and unread versions in a mixed
+group; `WithdrawnEvidence` covers a mixed batch across a chunk boundary and a republish.
+
 ## Search
 
 With no `local` document a search is unchanged. Otherwise `DocbankRetriever.search` sends the fence without the

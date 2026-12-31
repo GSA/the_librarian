@@ -359,6 +359,36 @@ class WithdrawnEvidence(DaemonCase):
         with self.assertRaises(RetrieverFailure):
             reader.get(self.path("orbit.md") + "#orbit")
 
+    def trash(self, name):
+        node = self.fixture.versions[name].document_id
+        revision = self.fixture.client.call("GET", f"/api/v1/nodes/{node}").json()["revision"]
+        self.fixture.client.call("POST", f"/api/v1/nodes/{node}/trash", headers={"If-Match": str(revision)},
+                                 expect=(200, 204))
+
+    def test_a_version_trashed_before_its_first_publication_stays_out_of_the_local_fallback(self):
+        """A mixed batch that spans a coverage chunk: read and unread versions, live and trashed, then a republish."""
+        self.fixture.add("beta.md", "# Beta\n\nWithdrawnread rotation notes.\n")
+        with mock.patch.object(self.fixture, "process"):  # docbank never reads these
+            self.fixture.add("gamma.md", "# Gamma\n\nWithdrawnunread rotation notes.\n")
+            self.fixture.add("delta.md", "# Delta\n\nUnreadlive rotation notes.\n")
+        self.trash("beta.md"), self.trash("gamma.md")
+        with mock.patch.object(docbank_snapshot, "COVERAGE_CHUNK", 2):
+            record = self.fixture.reindex()
+        served = {name: self.path(name) for name in ("orbit.md", "garden.md", "beta.md", "gamma.md", "delta.md")}
+        self.assertEqual({item["path"] for item in record["documents"]}, {served["orbit.md"], served["garden.md"]})
+        self.assertEqual({(item["path"], item["kind"]) for item in record["local"]},
+                         {(served["delta.md"], "docbank-unread")})
+        reader = self.fixture.retriever()
+        for word in ("withdrawnread", "withdrawnunread"):
+            self.assertEqual(reader.search(word, limit=5).hits, ())
+            self.assertEqual(reader.absence(word)["classification"], "absent-corpus")
+        self.assertEqual([hit.record["path"] for hit in reader.search("unreadlive", limit=5).hits], [served["delta.md"]])
+        with self.assertRaises(RetrieverFailure):
+            reader.get(served["gamma.md"] + "#gamma")
+        again = self.fixture.reindex()  # a republish keeps the same answer
+        self.assertEqual(({item["path"] for item in again["documents"]}, len(again["local"])), (
+            {served["orbit.md"], served["garden.md"]}, 1))
+
 
 class PublishCommand(DaemonCase):
     def test_the_command_publishes_the_snapshot_and_reports_counts_only(self):

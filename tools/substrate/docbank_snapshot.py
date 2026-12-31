@@ -138,37 +138,42 @@ def publish(root, db, client, profile=None):
 
 
 def read_counts(client, vault_uid, profile, ids):
-    """``(profile fingerprint, versions docbank has read)`` for at most ``COVERAGE_CHUNK`` version IDs."""
+    """``(profile fingerprint, versions docbank has read, versions it withdrew)`` for at most ``COVERAGE_CHUNK``
+    version IDs. A withdrawn (trashed) version is ``stale``: docbank no longer serves it and neither may we."""
     report = client.call("GET", "/api/v1/coverage", query=[
         ("profile", profile), ("vault_uid", vault_uid), *[("content_version_id", item) for item in ids]]).json()
     renditions = report["renditions"]
     # A version being read again still serves its previous text, but only ``complete`` proves it: treat it as unread.
-    return report["profile_fingerprint"], renditions["complete"]
+    return report["profile_fingerprint"], renditions["complete"], renditions.get("stale", 0)
 
 
 def _serve_unread_locally(record, client, profile, previous):
     """Move every version docbank has not read from ``documents`` to ``local`` and record the profile. A version
+    docbank withdrew (trashed) is dropped from both: it must not be served from the local index either. A version
     the previous snapshot fenced under the same vault and profile stays read: its text is immutable."""
     items = {item["version_id"]: item for item in record["documents"]}
     if not items:
         return
-    fingerprint, _ = read_counts(client, record["vault_uid"], profile, [next(iter(items))])
+    fingerprint, _, _ = read_counts(client, record["vault_uid"], profile, [next(iter(items))])
     known, refused = set(), set()
     if previous is not None and previous["vault_uid"] == record["vault_uid"] \
             and previous.get("read_by") == {"profile": profile, "fingerprint": fingerprint}:
         known = {item["version_id"] for item in previous["documents"]}
         refused = {item.get("version_id") for item in previous.get("local", []) if item["kind"] == UNREAD}
-    unread = set()
+    unread, withdrawn = set(), set()
 
-    def split(ids):  # coverage counts the read versions but does not name them: halve a mixed group
+    def split(ids):  # coverage counts the versions of each state but does not name them: halve a mixed group
         if not ids:
             return
-        found, complete = read_counts(client, record["vault_uid"], profile, ids)
+        found, complete, stale = read_counts(client, record["vault_uid"], profile, ids)
         if found != fingerprint:
             raise _refuse("The docbank retrieval profile changed during publication")
         if complete == len(ids):
             return
-        if complete == 0:
+        if stale == len(ids):
+            withdrawn.update(ids)
+            return
+        if complete == 0 and stale == 0:
             unread.update(ids)
             return
         middle = len(ids) // 2
@@ -178,7 +183,7 @@ def _serve_unread_locally(record, client, profile, previous):
     for group in ([i for i in items if i in refused], [i for i in items if i not in refused and i not in known]):
         for start in range(0, len(group), COVERAGE_CHUNK):
             split(group[start:start + COVERAGE_CHUNK])
-    record["documents"] = [item for item in record["documents"] if item["version_id"] not in unread]
+    record["documents"] = [item for item in record["documents"] if item["version_id"] not in unread | withdrawn]
     record["local"].extend({"path": item["path"], "receipt_id": item["receipt_id"], "kind": UNREAD,
                             "level": item["level"], "version_id": item["version_id"]}
                            for version, item in items.items() if version in unread)
