@@ -45,6 +45,7 @@
   "docs/design/published-snapshot-reads.md",
   "docs/design/retrieval-parity-measurement.md",
   "docs/design/retriever-port.md",
+  "docs/design/review-model-switch.md",
   "docs/design/section-anchor-resolution.md",
   "docs/design/silver-projection.md",
   "docs/design/silver-queries.md",

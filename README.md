@@ -112,6 +112,9 @@ publish in one resumable pass:
   --model MODEL --context documents/CONTEXT.md
 ```
 
+`--model` is needed only for the first run, which writes the policy. Later runs use the model the
+policy names. To change it, see [Switch the review model](docs/design/review-model-switch.md).
+
 - **Interrupted runs:** Re-run the same `qualify` command to resume, or run
   `.venv/bin/python -m tools.intake.cohort publish --root . --policy config/standing-policy.local.json --manifest config/selection.local.json`
   to publish already-saved selections immediately without model calls.
