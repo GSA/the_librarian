@@ -2835,6 +2835,20 @@ class RereviewTests(QualifyCase):
         self.assertEqual((report["counts"]["qualification"], report["counts"]["published"], self.calls),
                          ({"qualified": kept + 2}, 1, []))
 
+    def test_a_model_switch_counts_reviews_an_interrupted_run_left_unfinished(self):
+        self.models = self.models_config()
+        # The first document is staged without its review, then reviewed but not selected.
+        for step in ("_run_review", "_run_select"):
+            with self.subTest(step):
+                with unittest.mock.patch.object(cohort_review, step, side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self._qualify(self.transport())
+                self.assertEqual(self.switch("model-b")[1]["rereview"]["estimate"]["model_calls"], 1)
+        self.switch("model-b", "--apply")
+        self.calls.clear()
+        report = self._qualify(self.transport(), model="model-b")
+        self.assertEqual(len(self.calls), report["counts"]["qualification"]["qualified"])
+
     def test_a_refused_model_switch_changes_nothing(self):
         self.models = self.models_config()
         self._qualify(self.transport())

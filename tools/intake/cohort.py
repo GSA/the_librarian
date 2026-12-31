@@ -724,8 +724,8 @@ def set_model(root, *, policy_path, models_config, model, apply=False):
 
     The switch is the next version of the standing policy: the same criteria, scope and budget, the
     new reviewer, and the replaced version added to ``carries``, so its qualified reviews stay
-    published without a model call. Reviews the replaced version held or rejected are not carried:
-    ``rereview`` counts those that ``qualify`` reviews again with the new model when it next reads
+    published without a model call. Rejected, held and unfinished reviews are not carried:
+    ``rereview`` counts those that ``qualify`` makes again with the new model when it next reads
     their inbox. The policy is written last, so a switch that fails earlier leaves the old model active.
     """
     root, models_config = Path(root).resolve(), Path(models_config).resolve()
@@ -740,10 +740,9 @@ def set_model(root, *, policy_path, models_config, model, apply=False):
                  "carries": [*current.get("carries", []), {"version": current["version"], "sha256": sha}]}
     if not standing._policy_valid(following):
         raise IntakeError("policy_invalid")
-    # Stands for the coming version's hash: no ledger review is pinned to it, so all count as older.
-    unused = hashlib.sha256(json.dumps(following, sort_keys=True).encode()).hexdigest()
+    carried = {c["sha256"] for c in following["carries"]}
     with store.locked(root) as c:
-        selected, skipped = cohort_rereview.select(root, c, unused, include_older_rejected=True)
+        selected, skipped = cohort_rereview.select_uncarried(root, c, carried)
     planned, _ = cohort_rereview.plan(root, selected, skipped, following)
     report.update(policy_version=following["version"], changed=True, adds_to_models_config=add,
                   carries=[c["version"] for c in following["carries"]],

@@ -33,7 +33,7 @@ Criteria, scope and budget do not change.
 
 - **Qualified:** the new version lists the old one in `carries`. These documents stay published,
   with no model call.
-- **Held or rejected:** `qualify` reviews these again with the new model the next time it reads
+- **Held, rejected or unfinished:** `qualify` reviews these again with the new model the next time it reads
   their inbox. The dry run counts them for all inboxes. The new model can qualify a document that the
   old model rejected.
 
@@ -41,5 +41,6 @@ To go back, run `set-model` with the old model. This makes another version and k
 reviews.
 
 Tests: `tests/test_intake_cohort.py::RereviewTests` (`test_a_model_switch_keeps_qualified_reviews_and_counts_the_reviews_it_repeats`,
+`test_a_model_switch_counts_reviews_an_interrupted_run_left_unfinished`,
 `test_a_refused_model_switch_changes_nothing`) and
 `tests/test_model_review.py::TransportTests::test_offered_models_reads_the_configured_provider_list_and_reports_a_refused_key`.
