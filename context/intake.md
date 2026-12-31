@@ -507,7 +507,7 @@ and the `pdf-pages`/`ocr` rendition marker:
 [tools/extraction/README.md](../tools/extraction/README.md#pdf-and-image-text-in-cohort-intake)).
 
 `qualify ... --system LABEL --actor A --policy PATH --manifest PATH
---models-config FILE --model M --context LOCATOR [--context LOCATOR ...]
+--models-config FILE [--model M] --context LOCATOR [--context LOCATOR ...]
 [--index DB] [--concurrency N]` runs `ingest` (so there is no need to run `ingest` first, and doing
 so only pays the replay twice), ensures the private standing policy and
 selection manifest exist (`--context` names maintained documents under the
@@ -545,6 +545,7 @@ requalify old evidence: renditions already reviewed under another policy stay
 a saved publication is reused only while the index is present and fresh,
 otherwise a new revision is staged. A review an operator later superseded is reported `pending-review` (`review-superseded`) and its saved selection is not restored; the operator's corrected selection is kept.
 Bumping the standing policy version re-reviews every rendition; a new-version review that qualifies supersedes the same policy's earlier-version standing review of that rendition (same source and scope) and replaces its manifest selection, (recorded at least a second after it); operator corrections, reviews from any other policy and independent reviews still block as `conflicting-review`.
+To change only the review model, use `cohort set-model` ([Switch the review model](../docs/design/review-model-switch.md)).
 A standing review blocked as `changed-standing-inputs` (its saved intent no longer matches current inputs, e.g. after a replay) is restaged as a correction request `<correlation>-c<n>` with the same review arguments and event and fresh request IDs; later runs follow the `correction_of` chain to its newest request.
 The policy (permissions, reviewer match), manifest and index destination are preflighted before ingest. Incomplete or failing reviews remain visibly
 `pending-review`, `rejected`, `deferred` or `exception` without indexing.

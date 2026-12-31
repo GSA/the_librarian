@@ -609,6 +609,23 @@ def _retry_after(error):
     return seconds if seconds >= 0 and seconds == seconds and seconds != float("inf") else None
 
 
+def offered_models(models_path, provider=PROVIDER, timeout=30, *, urlopen=None):
+    """The model IDs the configured provider lists now (``GET <baseUrl>/models``)."""
+    config = json.loads(Path(models_path).read_text())["providers"][provider]
+    request = urllib.request.Request(config["baseUrl"].rstrip("/") + "/models",
+                                     headers={"Authorization": "Bearer " + api_key(config["apiKey"])})
+    try:
+        with (urlopen or urllib.request.build_opener(_NoRedirect).open)(request, timeout=timeout) as response:
+            return {m["id"] for m in json.loads(response.read())["data"]}
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise TransportError(f"http-{error.code}") from None
+    except (OSError, http.client.HTTPException):
+        raise TransportError("network") from None
+    except (ValueError, KeyError, TypeError):
+        raise TransportError("invalid-response") from None
+
+
 def usai_transport(models_path, provider=PROVIDER, timeout=300, *, max_attempts=5,
                    backoff_seconds=2.0, max_wait_seconds=60.0, max_retry_seconds=600.0,
                    sleep=time.sleep, clock=time.monotonic, jitter=random.random,
