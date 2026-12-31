@@ -498,7 +498,8 @@ def main(argv=None):
             report = ingest(args.root, args.batch, **common)
         else:
             report = qualify(
-                args.root, args.batch, policy_path=args.policy_path, manifest=args.manifest, model=args.model,
+                args.root, args.batch, policy_path=args.policy_path, manifest=args.manifest,
+                model=cohort.reviewing_model(args.root, args.policy_path, args.model),
                 transport=cohort._transport(args.models_config), context=args.context,
                 index_path=args.index_path, concurrency=args.concurrency, adaptive=not args.no_adaptive,
                 initial_concurrency=args.initial_concurrency, inspected_form=args.inspected_form,

@@ -20,6 +20,7 @@ from tools.context_index.packets import (
     render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
 )
 from tools.substrate import registry
+from tools.substrate.one_per_document import OnePerDocument
 from tools.substrate.errors import RetrieverFailure
 
 RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
@@ -313,7 +314,7 @@ def _dispatch_query(connection, root, db, state, args, preflight):
         return _status_packet(connection, root, db, state, args.as_of, args.statistics)
     if command == "search":
         return search(connection, args.query, args.limit, args.path, root=root,
-                      low_confidence=args.low_confidence, as_of=args.as_of, retriever=retriever)
+                      low_confidence=args.low_confidence, as_of=args.as_of, retriever=OnePerDocument(retriever))
     if command == "find-conflicts":
         return conflicts.find(connection, args.query, args.limit, args.path, root=root)
     if command == "check-answer":

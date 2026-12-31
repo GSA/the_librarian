@@ -37,6 +37,8 @@ Each capability added after this file was split out has its own file in
 - [PDF failed-page recovery](pdf-failed-page-recovery.md): `cohort recover-failed-pages` re-reads extracted PDFs whose pages failed with a since-fixed code (Kata ajdk).
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).
 - [Retrieval parity measurement](retrieval-parity-measurement.md): the mode a tier actually ran, absence refusals and cited passages, offline and numbers-only (Kata batn).
+- [One hit per document in search](one-hit-per-document.md): an unscoped search returns each document's best section with a `more_in_document` count; a `path`-scoped search keeps every section (Kata qbft).
+- [Review model switch](review-model-switch.md): `cohort set-model`, the policy reviewer as the default `--model`, and which reviews a switch repeats (Kata 8vsk).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).
 - [Silver bounded queries](silver-queries.md): `context`, `work-items` and `graph` over the projection, CLI and MCP (Kata dj9f).
