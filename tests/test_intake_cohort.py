@@ -2786,6 +2786,64 @@ class RereviewTests(QualifyCase):
         self.assertEqual({tuple(h["confidence"]["reasons"]) for h in hits},
                          {("embedded-instructions", "sparse-record")})
 
+    def models_config(self):
+        path = Path(self.temp.name) / "models.json"
+        path.write_text(json.dumps({"providers": {"usai": {
+            "baseUrl": "https://models.example/v1", "apiKey": "k", "models": [{"id": "gpt-5.6-terra"}]}}}))
+        return path
+
+    def switch(self, model, *extra, offered=("gpt-5.6-terra", "model-b", "model-c")):
+        """``(exit status, JSON output)`` of the ``set-model`` command."""
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.object(model_review, "offered_models", **(
+                {"side_effect": offered} if isinstance(offered, Exception) else {"return_value": set(offered)})), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cohort.main(["set-model", "--root", str(self.root), "--policy", self.POLICY,
+                                "--models-config", str(self.models), "--model", model, *extra])
+        return code, json.loads(out.getvalue() or err.getvalue())
+
+    def test_a_model_switch_keeps_qualified_reviews_and_counts_the_reviews_it_repeats(self):
+        self.models = self.models_config()
+        first = self._qualify(self.transport(reject=["Fund codes"], incomplete=["Just text"]))
+        kept = first["counts"]["qualification"]["qualified"]
+        policy_file = self.root / self.POLICY
+        old, models = policy_file.read_bytes(), self.models.read_bytes()
+        code, dry = self.switch("model-b")
+        self.assertEqual((code, dry["rereview"]["estimate"]["model_calls"]), (0, 2))
+        self.assertEqual((policy_file.read_bytes(), self.models.read_bytes()), (old, models))
+
+        code, done = self.switch("model-b", "--apply")
+        self.assertEqual((code, done["policy_version"], done["carries"]), (0, 2, [1]))
+        self.assertEqual((self.root / done["kept_policy"]).read_bytes(), old)
+        self.assertEqual([m["id"] for m in json.loads(self.models.read_text())["providers"]["usai"]["models"]],
+                         ["gpt-5.6-terra", "model-b"])
+        # With no --model, ``qualify`` reviews with the switched model, only what was not qualified.
+        self.calls.clear()
+        out = io.StringIO()
+        with unittest.mock.patch.object(model_review, "usai_transport", return_value=self.transport()), \
+                contextlib.redirect_stdout(out):
+            code = cohort.main(["qualify", "--root", str(self.root), "--inbox", str(self.inbox), "--system", "inbox",
+                                "--actor", "cohort-runner", "--policy", self.POLICY,
+                                "--manifest", "config/selection.local.json", "--models-config", str(self.models),
+                                "--context", "documents/context.md"])
+        self.assertEqual((code, self.calls), (0, ["model-b"] * 2))
+        self.assertEqual(json.loads(out.getvalue())["counts"]["qualification"], {"qualified": kept + 2})
+        # A second switch still carries the first model's reviews.
+        self.assertEqual(self.switch("model-c", "--apply")[1]["carries"], [1, 2])
+        self.calls.clear()
+        report = self._qualify(self.transport(), model="model-c")
+        self.assertEqual((report["counts"]["qualification"], report["counts"]["published"], self.calls),
+                         ({"qualified": kept + 2}, 1, []))
+
+    def test_a_refused_model_switch_changes_nothing(self):
+        self.models = self.models_config()
+        self._qualify(self.transport())
+        before = {p: p.read_bytes() for p in [*(self.root / "config").iterdir(), self.models]}
+        for offered, error in ((("gpt-5.6-terra",), "model_not_offered"),
+                               (model_review.TransportError("http-401"), "credentials_rejected")):
+            self.assertEqual(self.switch("model-b", "--apply", offered=offered), (2, {"error": error}))
+        self.assertEqual({p: p.read_bytes() for p in [*(self.root / "config").iterdir(), self.models]}, before)
+
     def test_a_carried_review_the_new_scope_excludes_ends_out_of_scope_and_publication_proceeds(self):
         self.ingest()
         self.write_policy(1)

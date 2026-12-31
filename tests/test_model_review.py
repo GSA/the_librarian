@@ -1,6 +1,8 @@
 """Model-assisted standing review: prompts, findings, sample evaluation and cost estimate."""
+import io
 import json
 import os
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -547,6 +549,25 @@ class TransportTests(ReviewCase):
         self.assertEqual(sent["body"]["model"], "model-a")
         self.assertEqual(value, {"content": "{}", "usage": {"prompt_tokens": 3,
                                                             "completion_tokens": 1}})
+
+    def test_offered_models_reads_the_configured_provider_list_and_reports_a_refused_key(self):
+        with tempfile.TemporaryDirectory() as temp:
+            models = Path(temp) / "models.json"
+            models.write_text(json.dumps({"providers": {"usai": {
+                "baseUrl": "https://models.example/v1/", "apiKey": "k", "models": []}}}))
+            seen = []
+
+            def urlopen(request, timeout):
+                seen.append((request.full_url, request.get_header("Authorization")))
+                return io.BytesIO(b'{"data": [{"id": "model-a"}]}')
+            self.assertEqual(model_review.offered_models(models, urlopen=urlopen), {"model-a"})
+            self.assertEqual(seen, [("https://models.example/v1/models", "Bearer k")])
+
+            def refused(request, timeout):
+                raise urllib.error.HTTPError(request.full_url, 401, "no", {}, None)
+            with self.assertRaises(model_review.TransportError) as caught:
+                model_review.offered_models(models, urlopen=refused)
+            self.assertEqual(caught.exception.code, "http-401")
 
     def test_usai_transport_records_successful_replies_only(self):
         models = Path(self.directory.name) / "models.json"
