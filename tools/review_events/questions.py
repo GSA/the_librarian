@@ -19,6 +19,7 @@ read time (``tools/context_index/questions.py``), so recording one needs no rebu
 from datetime import date
 import json
 import re
+import sqlite3
 import sys
 
 from tools.review_events import contradictions, corrections, event_store as store, review_events as contract, sqlite_store
@@ -472,6 +473,122 @@ def append(root, drafts, actor, request_id, expected_state=None):
                         extra_fn=lambda row: {"duplicates": json.loads(row["duplicates"])})
 
 
+# ---------------------------------------------------------------------------------------------- review packet
+
+PACKET_VERSION = "question-review-packet-v1"
+
+
+def packet(root, question_ids=None, *, status="open", limit=10):
+    """The review packet for human SMEs: each question with its quoted passages and linked contradictions.
+
+    All text is stored agent text and stays marked untrusted; nothing here is read from the index, so the
+    packet shows the passages as they were when the question was recorded (the source hash says which version)."""
+    current = read(root)
+    require(current is not None, "Open-question store is missing; run init first")
+    if question_ids:
+        for identifier in question_ids:
+            require(identifier in current.by_id, "Unknown question: " + str(identifier))
+        chosen = [current.by_id[identifier] for identifier in question_ids]
+        require(len(chosen) <= limit, f"Choose at most {limit} questions (raise --limit)")
+    else:
+        found = current.query(status=status, limit=limit)
+        chosen = [current.by_id[view["question"]["question_id"]] for view in found["questions"]]
+    disputes = contradictions.read(root)
+    items = []
+    for record in chosen:
+        linked = [disputes.view(disputes.by_id[i]) for i in record["contradiction_ids"]
+                  if disputes is not None and i in disputes.by_id]
+        items.append({**current.view(record), "contradictions": linked})
+    return {"version": PACKET_VERSION, "state": dict(current.state), "handling": HANDLING, "questions": items,
+            "count": len(items)}
+
+
+def _fence(text):
+    """A code fence longer than any backtick run in ``text``, so quoted source text cannot end it."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _quote(text):
+    fence = _fence(text)
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _plain(value):
+    return value["untrusted_text"] if isinstance(value, dict) else value
+
+
+def markdown(value):
+    """``packet`` as Markdown: every stored text sits in a fenced block, never as running prose."""
+    lines = [f"# Question review packet ({value['count']} question{'s' if value['count'] != 1 else ''})", "",
+             "> " + HANDLING, "> Quoted passages are as recorded, not re-read from the index; the source hash "
+             "names the document version.", ""]
+    for item in value["questions"]:
+        record = item["question"]
+        lines += [f"## {record['question_id']} ({item['status']})", "",
+                  f"Recorded by {record['actor']} at {record['recorded_at']}"
+                  + (f"; task {record['task_ref']}" if record["task_ref"] else ""), "",
+                  "Question:", _quote(_plain(record["question"])), ""]
+        if record["summary"] is not None:
+            lines += ["Disagreement:", _quote(_plain(record["summary"])), ""]
+        if record["options"]:
+            lines.append("Candidate options:")
+            lines += [f"{number}. " + _plain(option).replace("\n", " ") for number, option in enumerate(record["options"], 1)]
+            lines.append("")
+        for citation in record["citations"]:
+            if citation["kind"] == "corpus":
+                target = citation["target"]
+                lines += [f"Cited claim at `{target['locator']}` (source hash {target['source_hash']}"
+                          + (f", receipt {target['receipt_id']}" if target["receipt_id"] else "") + "):",
+                          _quote(_plain(target["claim"])), ""]
+            else:
+                lines.append(f"Pinned reference ({citation['kind']}): `{citation['ref']}`")
+        for linked in item["contradictions"]:
+            source = linked["contradiction"]["source"]
+            lines += ["", f"Linked contradiction {linked['contradiction']['contradiction_id']} "
+                      f"({linked['contradiction']['authority_relation']}, {linked['disposition']}): "
+                      f"{source['kind']} `{source['ref']}` observed {source['observed_at']}:",
+                      _quote(_plain(source["observed_behavior"]))]
+        for step in item["transitions"]:
+            lines += ["", f"Transition to {step['status']} by {step['actor']} at {step['recorded_at']}:"]
+            if step["answer"] is not None:
+                lines += [_quote(_plain(step["answer"])), f"Answered by {_plain(step['answered_by'])} on {step['answered_on']}"]
+            elif step["reason"] is not None:
+                lines.append(_quote(_plain(step["reason"])))
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------------------------- command line
+
+def _receipt(result):
+    return sqlite_store.write_receipt(result, "entries", "questions", "entry_ids", "duplicates")
+
+
+def _citation(text):
+    return sqlite_store.json_option(text, "--citation")
+
+
+def _mutate(args):
+    if args.command == "propose":
+        drafts = [{"question": args.question, "summary": args.summary, "options": args.option,
+                   "citations": [_citation(item) for item in args.citation],
+                   "contradiction_ids": args.contradiction_id, "task_ref": args.task_ref}]
+    elif args.command == "answer":
+        drafts = [{"question_id": args.question_id, "status": "answered", "reason": args.reason,
+                   "answer": args.answer, "answered_by": args.answered_by, "answered_on": args.answered_on,
+                   "resolution": {"correction_ids": [], "dispositions": {}, "validity_ids": [], "card_ids": []}}]
+    else:
+        drafts = [{"question_id": args.question_id, "status": "deferred" if args.command == "defer" else "withdrawn",
+                   "reason": args.reason}]
+    return _receipt(append(args.root, drafts, args.actor, args.request_id, args.expected_state))
+
+
+def _export(args):
+    value = packet(args.root, args.question_id, status=args.status, limit=args.limit)
+    return value if args.format == "json" else markdown(value)
+
+
 def main(argv=None):
     parser, sub = sqlite_store.common_parser(__doc__)
     listing = sub.add_parser("list", allow_abbrev=False, help="List recorded questions with their status")
@@ -481,14 +598,51 @@ def main(argv=None):
     listing.add_argument("--status", default="open",
                          help="open (default), active (open and deferred), all or one of " + ", ".join(STATUSES))
     sqlite_store.add_paging(listing, 10)
+    propose = sub.add_parser("propose", allow_abbrev=False, help="Record one pending question")
+    propose.add_argument("--question", required=True)
+    propose.add_argument("--summary", help="What the sources disagree about")
+    propose.add_argument("--option", action="append", default=[], help="A candidate answer (repeatable)")
+    propose.add_argument("--citation", action="append", required=True,
+                         help='JSON: {"locator","claim","source_hash"[,"receipt_id"]} or {"kind","ref"} '
+                              "(repeatable, 1-10)")
+    propose.add_argument("--contradiction-id", action="append", default=[], help="A linked ctr-… (repeatable)")
+    propose.add_argument("--task-ref")
+    answer = sub.add_parser("answer", allow_abbrev=False, help="Record the human answer to a question")
+    answer.add_argument("question_id")
+    answer.add_argument("--answer", required=True)
+    answer.add_argument("--answered-by", required=True)
+    answer.add_argument("--answered-on", required=True, help="YYYY-MM-DD")
+    answer.add_argument("--reason", help="Why, if more than the answer says")
+    defer = sub.add_parser("defer", allow_abbrev=False, help="Defer a question (still unresolved)")
+    withdraw = sub.add_parser("withdraw", allow_abbrev=False, help="Withdraw a question")
+    for command in (defer, withdraw):
+        command.add_argument("question_id")
+        command.add_argument("--reason", required=True)
+    export = sub.add_parser("export", allow_abbrev=False, help="Write a bounded review packet for human SMEs")
+    export.add_argument("question_id", nargs="*", help="Questions to include; default: those with --status")
+    export.add_argument("--status", default="open")
+    export.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    export.add_argument("--limit", type=int, default=10)
+    sqlite_store.add_write_options((propose, answer, defer, withdraw), expected_state="optional")
     sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
+    if args.command == "export" and args.format == "markdown":
+        try:
+            text = _export(args)
+            require(len(text) <= args.max_chars, "Complete packet exceeds budget; no text was truncated "
+                    "(raise --max-chars or choose fewer questions)")
+        except (contract.ReviewError, OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
+            print("questions: " + (str(error) if isinstance(error, (contract.ReviewError, ValueError))
+                                   else type(error).__name__), file=sys.stderr)
+            return 1
+        sys.stdout.write(text)
+        return 0
     return sqlite_store.run_cli(
         sys.modules[__name__], args, program="questions", notice=NOTICE, min_receipt_chars=MIN_RECEIPT_CHARS,
-        mutations=(),
+        mutations=("propose", "answer", "defer", "withdraw"),
         query_fn=lambda current, a: current.query(locator=a.locator, receipt=a.receipt, status=a.status,
                                                   task_ref=a.task_ref, limit=a.limit, after=a.after),
-        mutate_fn=lambda a: {})
+        mutate_fn=lambda a: _export(a) if a.command == "export" else _mutate(a))
 
 
 if __name__ == "__main__":
