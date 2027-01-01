@@ -23,7 +23,7 @@ from tools.review_events import event_reader
 from tools.catalog import catalog_store as catalog
 from tools.durable import fsync_directory
 from tools.context_index import context_index as index, publish_failure, renditions
-from . import (agent_copies, agent_origin, cli, cohort_archives, deselect as deselection, exclusions as exclusion_rules, cohort_rereview, cohort_review, docsync, model_review, omissions, runner,
+from . import (agent_copies, agent_origin, edition_dates, editions, cli, cohort_archives, deselect as deselection, exclusions as exclusion_rules, cohort_rereview, cohort_review, docsync, model_review, omissions, runner,
                selection_manifest, standing, store, throttle, upload, usage_log)
 from . import cohort_runtime, contracts, parse_pool
 from .cohort_ingest import BATCH_SIZE, classify, ingest
@@ -865,6 +865,19 @@ def _parser():
     command.add_argument("--report", type=Path, help="private (0600) report with receipts and paths; "
                          "usable as deselect --receipts-file")
     command = commands.add_parser(
+        "document-dates", allow_abbrev=False, help=edition_dates.report.__doc__.split("\n")[0])
+    command.add_argument("--root", required=True, type=Path)
+    command.add_argument("--report", type=Path, help="private (0600) report with receipts, dates and bases")
+    command.add_argument("--declarations-dir", type=Path, help="write document-validity-v1 files for review")
+    command = commands.add_parser(
+        "editions", allow_abbrev=False, help=editions.report.__doc__.split("\n")[0])
+    command.add_argument("--root", required=True, type=Path)
+    command.add_argument("--min-similarity", type=float, default=editions.MIN_SIMILARITY,
+                         help="share of lines in common that confirms two documents as editions (default %s)"
+                              % editions.MIN_SIMILARITY)
+    command.add_argument("--report", type=Path, help="private (0600) report with receipts, dates and families")
+    command.add_argument("--declarations-dir", type=Path, help="write document-validity-v1 files for review")
+    command = commands.add_parser(
         "expand-archives", allow_abbrev=False,
         help="Report every zip/tar archive the inbox reaches; with --apply expand those not yet "
              "expanded into instance storage (one nesting level per run)")
@@ -1139,6 +1152,17 @@ def main(argv=None):
             if args.report:
                 _write_private(args.report, report)
             print(json.dumps({k: v for k, v in report.items() if k != "entries"}, sort_keys=True))
+            return 0
+        if args.command in {"document-dates", "editions"}:
+            module = edition_dates if args.command == "document-dates" else editions
+            report = (module.report(args.root) if args.command == "document-dates"
+                      else module.report(args.root, min_similarity=args.min_similarity))
+            if args.report:
+                _write_private(args.report, report)
+            if args.declarations_dir:
+                module.write_declarations(args.declarations_dir, report["declarations"])
+            print(json.dumps({k: v for k, v in report.items() if k not in ("entries", "declarations")},
+                             sort_keys=True))
             return 0
         if args.command in {"expand-archives", "delete-archive-original"}:
             return _archive_command(args)
