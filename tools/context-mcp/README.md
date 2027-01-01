@@ -208,6 +208,20 @@ when one is enabled. Active contradictions are listed next to the text they disp
 `search` and counted in `status`, without changing any confidence label. See the
 [toolkit README](../../README.md#agent-contradictions).
 
+## Open questions
+
+`questions` is always listed and read-only. It reads the instance's open-questions store
+(`tools.review_events.questions`): pending, deferred and answered human questions about disputed claims, with who
+asked, the cited claims or pinned references, and the answer with who gave it and when. Question, option and answer
+text is wrapped as `{untrusted_text: ...}`. Check it before asking or guessing: an open question means a human has
+not decided. `propose_question` exists only when the server starts with `--question-writes`, which requires
+`--agent-label` and `--max-output-chars` of at least 4000, so write access stays off by default. Its arguments are
+`question`, `citations` (1-10 corpus claims `{locator, claim, source_hash}`, checked against the fresh index, and/or
+pinned `code_commit` or `collector_receipt` references), `request_id` and optionally `summary`, `options`,
+`contradiction_ids` and `task_ref`. The actor is the label; a repeat of an active question is not stored again;
+each write is idempotent per `request_id` and appears in the audit log when one is enabled. Answering, deferring
+and withdrawing stay with the operator CLI (`python -m tools.review_events.questions`).
+
 ## Retrieval diagnostics
 
 `--diagnostics-log <path>.jsonl` opts into body-free retrieval diagnostics,

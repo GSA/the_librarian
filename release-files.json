@@ -142,6 +142,7 @@
   "tests/test_contradictions.py",
   "tests/test_contradictions_mcp.py",
   "tests/test_questions.py",
+  "tests/test_questions_mcp.py",
   "tests/test_answer_check.py",
   "tests/test_conflicts.py",
   "tests/test_corrections.py",

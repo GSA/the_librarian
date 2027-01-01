@@ -43,7 +43,7 @@ TOOLKIT_FILES = frozenset({
     "tools/instance_backup.py",
     "tools/review_events/__init__.py", "tools/review_events/corrections.py", "tools/review_events/learnings.py",
     "tools/review_events/cards.py", "tools/context_index/cards.py",
-    "tools/review_events/contradictions.py",
+    "tools/review_events/contradictions.py", "tools/review_events/questions.py",
     "tools/review_events/event_history.py",
     "tools/review_events/event_reader.py",
     "tools/review_events/event_store.py", "tools/review_events/review_events.py",
@@ -61,6 +61,7 @@ TOOLKIT_FILES = frozenset({
     "tools/schemas/review-events.sql", "tools/schemas/intake.sql", "tools/schemas/corrections.sql",
     "tools/schemas/learnings.sql", "tools/schemas/contradictions.sql", "tools/schemas/validity.sql",
     "tools/schemas/cards.sql",
+    "tools/schemas/questions.sql",
 })
 
 
@@ -88,12 +89,14 @@ class Config:
     agent_label: str | None = None
     learning_writes: bool = False
     correction_writes: bool = False
+    question_writes: bool = False
     expose_catalog: bool = False
 
     context_module: ClassVar[str] = "tools.context_index.context_index"
     event_module: ClassVar[str] = "tools.review_events.event_reader"
     learning_module: ClassVar[str] = "tools.review_events.learnings"
     contradiction_module: ClassVar[str] = "tools.review_events.contradictions"
+    question_module: ClassVar[str] = "tools.review_events.questions"
     catalog_module: ClassVar[str] = "tools.catalog.catalog_store"
     silver_module: ClassVar[str] = "tools.context_index.silver"
 
@@ -138,9 +141,10 @@ class Config:
             if diagnostics.suffix != ".jsonl":
                 raise ValueError("--diagnostics-log must be a .jsonl file")
         if self.audit_log is None:
-            if self.agent_label is not None and not (self.learning_writes or self.correction_writes):
-                raise ValueError("--agent-label only labels an enabled --audit-log, --learning-writes "
-                                 "or --correction-writes")
+            if self.agent_label is not None and not (
+                    self.learning_writes or self.correction_writes or self.question_writes):
+                raise ValueError("--agent-label only labels an enabled --audit-log, --learning-writes, "
+                                 "--correction-writes or --question-writes")
             if self.agent_label is not None:
                 audit.label(self.agent_label)
             return
@@ -153,7 +157,8 @@ class Config:
             raise ValueError("--audit-log must not be the body-free --diagnostics-log")
 
     def _check_writes(self):
-        for flag, noun in (("learning_writes", "learning"), ("correction_writes", "contradiction")):
+        for flag, noun in (("learning_writes", "learning"), ("correction_writes", "contradiction"),
+                             ("question_writes", "question")):
             enabled = getattr(self, flag)
             option = "--" + flag.replace("_", "-")
             if type(enabled) is not bool:
@@ -241,6 +246,10 @@ def parser(description: str) -> argparse.ArgumentParser:
                              "unverified contradictions of an indexed claim, each citing a pinned contradicting "
                              "source and its authority relation, to the instance's contradiction store "
                              "(requires --agent-label)")
+    result.add_argument("--question-writes", action="store_true",
+                        help="Opt in to the propose_question tool: agents may append attributed pending "
+                             "questions about disputed or ambiguous claims to the instance's open-questions "
+                             "store (requires --agent-label); off by default")
     result.add_argument("--expose-catalog", action="store_true",
                         help="Let the catalog and review_events tools read the WHOLE catalog and event "
                              "store, including receipts outside the published selection and without an "
