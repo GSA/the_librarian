@@ -51,6 +51,16 @@ class Readiness(SnapshotCase):
         self.assertFalse(status["statistics"]["included"])
         self.assertIn("--statistics", status["statistics"]["request"])
 
+    def test_status_refuses_a_leftover_docbank_backend_choice_and_accepts_local(self):
+        (self.root / "config").mkdir(exist_ok=True)
+        choice = self.root / "config/substrate.local.json"
+        choice.write_text('{"backend": "docbank"}')
+        code, out, err = self.cli("status")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no longer supported", err)
+        choice.write_text('{"backend": "local"}')
+        self.assertEqual(self.cli("status")[0], 0)
+
     def test_pending_and_document_stale_state_is_reported_without_the_scan(self):
         self.select("documents/c.md", "# Gamma\n\ngammaword is here.\n")
         (self.root / "documents/a.md").write_text("# Alpha\n\nEdited.\n")

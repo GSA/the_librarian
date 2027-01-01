@@ -269,6 +269,7 @@ def _status_packet(connection, root, db, state, as_of, statistics=False):
     """Readiness and freshness. By default no section is read: ``documents`` and the confidence levels come
     from per-document rows and ``statistics`` says what was left out. ``statistics`` adds the exact reporting
     counts (``sections``, ``confidence.low_reasons``) of the very snapshot this connection holds."""
+    registry.configured("retriever", root)  # a leftover docbank choice is refused here as in search
     superseded_count = connection.execute("SELECT count(*) FROM superseded_receipts").fetchone()[0]
     counts = index_counts.statistics(connection) if statistics else index_counts.readiness(connection)
     report = ({"included": True, "basis": "published snapshot", "index_published_at": state.published_at}
