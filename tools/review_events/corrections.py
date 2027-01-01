@@ -49,7 +49,11 @@ NOTICE = ("Agent-recorded claim corrections, not source verification or operatio
 KINDS = ("correct", "dispute", "confirm", "retract")
 # Kinds that open a correction on a claim; confirm and retract only resolve open ones.
 OPENING = ("correct", "dispute")
-SOURCE_TYPES = ("document", "transcript", "question")
+# ``EXTERNAL`` sources are pinned references outside the corpus (a commit, a runtime snapshot, a collector
+# receipt), kept in ``locator``. Adding them changes no stored field or the contract hash, so every existing
+# store verifies unchanged; a reader that predates them refuses a record that cites one (fail closed).
+EXTERNAL = ("code_commit", "cloud_runtime", "collector_receipt")
+SOURCE_TYPES = ("document", "transcript", "question", *EXTERNAL)
 RECORD_FIELDS = ("correction_id", "kind", "target", "statement", "summary", "source", "resolves",
                  "actor", "recorded_at")
 TARGET_FIELDS = ("locator", "path", "line_start", "line_end", "source_hash", "receipt_id", "claim",
@@ -100,6 +104,12 @@ def check_source(source, kind, recorded=None):
         require(recorded is None or answered <= recorded.date(), "answered_on is after recording")
         require(source["receipt_id"] is None and source["locator"] is None,
                 "An answered question cites no receipt or locator")
+    elif source["type"] in EXTERNAL:
+        from tools.review_events import contradictions  # the one definition of a pinned reference
+        contradictions.check_source_ref(source["type"], source["locator"])
+        require(source["receipt_id"] is None and all(
+            source[name] is None for name in ("question", "answer", "answered_by", "answered_on")),
+            "An external source cites only its pinned reference (locator); it has no receipt or question fields")
     else:
         require(isinstance(source["receipt_id"], str) and RECEIPT.fullmatch(source["receipt_id"]) is not None,
                 "A document or transcript source needs its receipt_id (D…)")

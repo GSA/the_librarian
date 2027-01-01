@@ -194,7 +194,8 @@ def _detail(placement):
     if "statement" in entry:
         detail += f" Corrected: {entry['statement']}"
     source = entry["source"]
-    detail += " Source: " + (source.get("receipt_id") or "question answered by " + source.get("answered_by", "?"))
+    detail += " Source: " + ("question answered by " + source["answered_by"] if source["type"] == "question"
+                             else source.get("receipt_id") or source.get("locator"))
     if "drift" in entry:
         detail += f" ({entry['drift']})"
     return detail if len(detail) <= confidence.DETAIL_LIMIT else detail[:confidence.DETAIL_LIMIT - 1] + "…"

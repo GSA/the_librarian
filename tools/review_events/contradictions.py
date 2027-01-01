@@ -489,6 +489,8 @@ def promote(root, contradiction_id, correction, actor, request_id, reason):
     require(located["source_hash"] == target["source_hash"],
             "The document changed since the agent read it; reject this contradiction and have it re-proposed")
     correction = dict(correction)
+    if correction.get("source") is None and cited_source(record) is not None:
+        correction["source"] = cited_source(record)
     require(correction.get("kind") in corrections.OPENING, "A promotion corrects or disputes the claim")
     correction["summary"] = _promotion_summary(record, correction.get("summary"))
     drafts = [{**correction, "locator": target["locator"], "claim": target["claim"],
@@ -519,13 +521,23 @@ def _receipt(result):
                                       "correction_id", "correction_idempotent", "contradiction_id")
 
 
-def _correction_source(args, record=None):
-    if args.source_type is None and record is not None and record["source"]["kind"] == "corpus_document":
+def cited_source(record):
+    """The correction source a contradiction itself supplies, or None (a human answer needs its question)."""
+    source = record["source"]
+    bare = {"question": None, "answer": None, "answered_by": None, "answered_on": None}
+    if source["kind"] == "corpus_document":
         # The contradicting corpus document is itself the newer document the correction can cite.
-        match = CORPUS_REF.fullmatch(record["source"]["ref"])
-        locator = match.group(0) if match.group(2) else None
-        return {"type": "document", "receipt_id": match.group(1), "locator": locator, "question": None,
-                "answer": None, "answered_by": None, "answered_on": None}
+        match = CORPUS_REF.fullmatch(source["ref"])
+        return {"type": "document", "receipt_id": match.group(1),
+                "locator": match.group(0) if match.group(2) else None, **bare}
+    if source["kind"] in corrections.EXTERNAL:
+        return {"type": source["kind"], "receipt_id": None, "locator": source["ref"], **bare}
+    return None
+
+
+def _correction_source(args, record=None):
+    if args.source_type is None and record is not None and cited_source(record) is not None:
+        return cited_source(record)
     require(args.source_type is not None,
             "Cite the document, transcript or answered question that confirms this (--source-type …)")
     return {"type": args.source_type, "receipt_id": args.source_receipt, "locator": args.source_locator,
@@ -592,7 +604,8 @@ def main(argv=None):
     promote_command.add_argument("--statement", help="The corrected statement (correct only)")
     promote_command.add_argument("--summary", required=True, help="What is wrong or disputed, and why")
     promote_command.add_argument("--source-type", choices=corrections.SOURCE_TYPES,
-                                 help="Confirming source; defaults to the contradicting document for corpus_document")
+                                 help="Confirming source; defaults to the contradicting document, commit, runtime snapshot "
+                                      "or collector receipt (--source-locator is the pinned reference)")
     promote_command.add_argument("--source-receipt")
     promote_command.add_argument("--source-locator")
     promote_command.add_argument("--question")

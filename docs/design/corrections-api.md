@@ -18,3 +18,16 @@ Completes the corrections surface of `librarian-mcp` over the durable `claim-cor
   never truncated. An absent store reads as `store: absent` with no records.
 
 Tests: `tests/test_corrections_lookup.py`, `tests/test_corrections_mcp.py`.
+
+## Pinned external source citations
+
+A durable correction's `source.type` may also be `code_commit`, `cloud_runtime` or `collector_receipt`, with the
+pinned reference in `source.locator` (`repo@<40 or 64 hex>:path[#Lstart-Lend]`, or one snapshot or receipt ID), checked
+by the same `check_source_ref` the contradictions use. `receipt_id` and the question fields stay null. No stored field
+changed, so the `claim-correction-v1` contract hash, the DDL and every existing store, backup and audit verify
+unchanged; a toolkit older than this change refuses a store holding such a record (fail closed) rather than
+misreading it. `contradictions promote` cites the contradiction's own pinned commit, runtime snapshot or collector
+receipt when no `--source-type` is given, as it already did for a `corpus_document`; a `human_answer` still needs its
+question and answer.
+
+Tests: `tests/test_corrections_sources.py`.

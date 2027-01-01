@@ -13,7 +13,9 @@ from tests.support import WorkspaceCase
 
 
 
-class CorrectionsLookup(WorkspaceCase):
+class StoreCase(WorkspaceCase):
+    """A built one-document index with an initialized correction store."""
+
     def setUp(self):
         super().setUp()
         (self.root / "documents").mkdir()
@@ -24,9 +26,12 @@ class CorrectionsLookup(WorkspaceCase):
         corrections.initialize(self.root)
         self.build()
 
-    write, state, record, resolve = (base.Corrections.write, base.Corrections.state,
-                                     base.Corrections.record, base.Corrections.resolve)
+    write, state, record, resolve, get = (
+        base.Corrections.write, base.Corrections.state, base.Corrections.record, base.Corrections.resolve,
+        base.Corrections.get)
 
+
+class CorrectionsLookup(StoreCase):
     def lookup(self, *args):
         out = io.StringIO()
         with redirect_stdout(out):
