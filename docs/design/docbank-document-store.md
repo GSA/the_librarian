@@ -18,6 +18,21 @@ detail text or bytes. Evidence: `tests/test_substrate_docbank_document_store.py`
 `ConfigTests`); the contract tests run against a scratch daemon (`tests/docbank_daemon.py`) and skip with a
 reason when `DOCBANK_BIN`/`docbank` is absent.
 
+## Backend choice
+
+`config/substrate.local.json` (ignored, per instance) holds `{"backend": "local" | "docbank"}` and, only with
+`docbank`, at most one `local_capabilities` entry naming a port (`backup`, `document_store`, `extractor`,
+`retriever`) that stays `local`: the single per-capability exception. No file means every port is `local`, so nothing
+changes until an owner writes it. `registry.configured(port, root)` answers the backend name; anything malformed is a
+`ValueError`, never a guess. `tools.context_index.cli` (`search`, `get`, `get-many`, `outline`),
+`tools.context_index.integrity audit`, `tools.backups` and `tools.instance_backup` read it. Flipping is that one edit;
+removing the file is the rollback. The docbank connection settings stay in `config/docbank.local.json`.
+
+Intake (`submit-file`, drop scan, cohort) still registers a catalog receipt locally and ingests through the one path
+drop -> `FileIntake` -> `DocumentStore.put` -> identity-map bind; the extractor `local` backend also stays the one that
+prepares and registers renditions in the catalog (`registry.local_extraction`). The setting chooses what serves reads,
+integrity and backups.
+
 ## Daemon upgrade requirement
 
 The backend needs a docbank build with `GET /api/v1/restrictions` and the `[intake] api_only = true` setting
