@@ -138,6 +138,36 @@ def place(connection, snapshot):
     return placements
 
 
+def attribution(record, status):
+    """Who recorded a correction and how far to trust it, stated on every lookup row."""
+    return {"origin": "claim-correction", "who": record["actor"], "when": record["recorded_at"],
+            "status": status, "source_verified": False, "handling": _store().NOTICE}
+
+
+def lookup(connection, snapshot, *, locator=None, path=None, status="all", limit=25, after=0):
+    """One page of recorded corrections for the ``corrections`` command, each opening record with where its
+    claim sits in the current index (``drift``, ``relocated_to``) and every row with its attribution.
+    Read-only; the caller has already refused a stale index."""
+    if snapshot is None:
+        return {"store": "absent", "notice": _store().NOTICE, "records": [], "count": 0, "total_matching": 0, "next_after": None}
+    result = snapshot.query(locator=locator, path=path, status=status, limit=limit, after=after)
+    rows = []
+    for row in result.pop("records"):
+        record = row["record"]
+        if record["kind"] in _store().OPENING:
+            section, moved = drift(connection, record["target"])
+            if moved is not None:
+                row["drift"] = moved
+            if section is not None and connection.execute(
+                    "SELECT 1 FROM aliases WHERE locator=? AND section_id=?",
+                    (record["target"]["locator"], section["id"])).fetchone() is None:
+                row["relocated_to"] = connection.execute(
+                    "SELECT locator FROM sections WHERE id=?", (section["id"],)).fetchone()[0]
+        row["attribution"] = attribution(record, row["status"])
+        rows.append(row)
+    return {"store": "present", "notice": _store().NOTICE, **result, "records": rows, "count": len(rows)}
+
+
 def applies_to(placement, path, start, end, text):
     section, drift = placement["section"], placement["drift"]
     if placement["path"] != path or drift == "document-missing":

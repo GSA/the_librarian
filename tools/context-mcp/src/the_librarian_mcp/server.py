@@ -77,7 +77,7 @@ SEPARATE_CLIS = {
 # Silver reads run the Silver CLI (``tools.context_index.silver``) under the context index's manifest and database.
 SILVER_COMMANDS = {"silver-context": "context", "silver-work-items": "work-items", "silver-graph": "graph"}
 CONTEXT_COMMANDS = frozenset({"status", "search", "find-conflicts", "check-answer", "get", "get-many", "outline", "catalog", "review-events",
-                          "omission", "match-cards"})
+                          "omission", "match-cards", "corrections"})
 SilverKind = Literal["process", "workflow", "capability", "actor", "role", "external_feed", "system", "rule"]
 SilverSystem = Literal["jira", "servicenow"]
 SilverDirection = Literal["both", "out", "in"]
@@ -788,6 +788,27 @@ def create_server(config: Config) -> MCPServer:
         args = flags(limit=reader.limit(limit, 10), status=status, after=after, locator=locator,
                      receipt=receipt, relation=relation, source_kind=source_kind)
         return await reader.read("contradictions", args, output)
+
+    @server.tool(annotations=READ_ONLY, structured_output=False)
+    async def corrections(
+        locator: Text | None = None, path: Text | None = None,
+        status: Literal["open", "resolved", "all"] = "all", after: Sequence = 0,
+        limit: Positive | None = None, max_output_chars: Positive | None = None,
+    ) -> TextContent:
+        """Look up the durable claim corrections recorded for this corpus, newest last. Not source text.
+
+        Each row is a correct, dispute, confirm or retract record with its quoted claim, corrected
+        statement, summary and cited source, its status (open, resolved, or resolution for a confirm or
+        retract), who resolved it, where its claim sits in the current index now (drift, relocated_to) and
+        attribution {origin claim-correction, who, when, source_verified false, handling}. Corrections are
+        recorded claims, not verified source text: read the cited source before relying on one. locator
+        matches a target locator exactly, path a document path. Refuses a stale index. Continue with
+        next_after. An empty result never shows that nothing is wrong.
+        """
+        output = reader.budget(max_output_chars, config.max_output_chars, "max_output_chars")
+        args = flags(limit=reader.limit(limit, 10), status=status, after=after, locator=locator, path=path,
+                     max_output_chars=output)
+        return await reader.read("corrections", args, output)
 
     if config.correction_writes:
         @server.tool(annotations=APPEND_ONLY, structured_output=False)

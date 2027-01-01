@@ -24,7 +24,7 @@ from tools.substrate.one_per_document import OnePerDocument
 from tools.substrate.errors import RetrieverFailure
 
 RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
-MAX_OUTPUT_COMMANDS = frozenset({"get", "get-many", "outline", "find-conflicts", "check-answer"})
+MAX_OUTPUT_COMMANDS = frozenset({"get", "get-many", "outline", "find-conflicts", "check-answer", "corrections"})
 _AS_OF_HELP = ("Evaluate declared document validity windows on this date (default: today, UTC); "
                "expired and not-yet-effective text is marked low confidence, never hidden")
 
@@ -57,6 +57,16 @@ def _add_retrieval_parsers(commands):
     conflict.add_argument("--max-output-chars", type=int,
                           help="Limit the complete serialized response, including its final newline")
     answer_check.add_parser(commands)
+    listed = commands.add_parser(
+        "corrections", help="List recorded claim corrections with each claim's current drift; read-only, "
+                            "refuses a stale index")
+    listed.add_argument("--locator")
+    listed.add_argument("--path")
+    listed.add_argument("--status", choices=("open", "resolved", "all"), default="all")
+    listed.add_argument("--after", type=int, default=0)
+    listed.add_argument("--limit", type=int, default=25)
+    listed.add_argument("--max-output-chars", type=int,
+                        help="Limit the complete serialized response, including its final newline")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -305,6 +315,9 @@ def _dispatch_query(connection, root, db, state, args, preflight):
     if command == "check-answer":
         return answer_check.check(connection, preflight["answer_text"], preflight["citations"],
                                   root=root, as_of=args.as_of)
+    if command == "corrections":
+        return corrections.lookup(connection, corrections.load(root), locator=args.locator, path=args.path,
+                                  status=args.status, limit=args.limit, after=args.after)
     if command == "get":
         return retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
                              expected_source_hash=args.expected_source_hash, offset=args.offset)

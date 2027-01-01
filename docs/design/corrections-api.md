@@ -1,0 +1,20 @@
+# Corrections and contradictions API (Kata 2302)
+
+Completes the corrections surface of `librarian-mcp` over the durable `claim-corrections` and
+`agent-contradictions` stores. Synthetic examples only.
+
+## Read-only `corrections` lookup
+
+`corrections(locator?, path?, status?, after?, limit?, max_output_chars?)` is always listed on `stdio` and
+`streamable-http`, read-only, and backed by `context-index corrections` (`tools/context_index/corrections.py`
+`lookup`). It lists the durable records of the store in store order, paged by `after`/`next_after`:
+
+- `status` is `open`, `resolved` or `all`; a confirm or retract row reports `resolution`.
+- Each opening row carries `drift` (and `relocated_to`) for where its quoted claim sits in the current index, using
+  the same placement rules as the inline overlay on `get`/`search`.
+- Each row carries `attribution {origin: claim-correction, who, when, status, source_verified: false, handling}`
+  and the response carries the store `notice` and `index_published_at`; free text is recorded data, not source text.
+- It refuses a stale whole index like the other published reads, and an output over `max_output_chars` is refused,
+  never truncated. An absent store reads as `store: absent` with no records.
+
+Tests: `tests/test_corrections_lookup.py`, `tests/test_corrections_mcp.py`.
