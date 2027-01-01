@@ -24,14 +24,10 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
-- [Docbank backup split](docbank-backup-split.md): the vault in docbank, the Librarian stores local, and the restore order (Kata r40f).
-- [Docbank DocumentStore backend](docbank-document-store.md)
-- [Docbank Extractor backend](docbank-extractor.md): renditions from a docbank daemon, warnings as confidence reasons, `layout = local` for PDF and scans (Kata 40v7).
-- [Docbank local routing](docbank-local-routing.md): images, HTML and other formats the daemon cannot read stay in the local index, merged into one docbank search by rank position (Kata 3yvr).
-- [Docbank Retriever backend](docbank-retriever.md): section search fenced to exact versions from the published snapshot, pending additions, lexical-only absence (Kata ghvn).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
 - [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages and their refusal (Kata y686).
+- [Local-only substrate](local-only-substrate.md): one `local` backend per port; a leftover docbank choice and old vault backups are refused with a clear message (Kata 5rx3).
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
 - [PDF failed-page recovery](pdf-failed-page-recovery.md): `cohort recover-failed-pages` re-reads extracted PDFs whose pages failed with a since-fixed code (Kata ajdk).
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).

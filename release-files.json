@@ -34,6 +34,7 @@
   "docs/design/legacy-docling-retirement.md",
   "docs/design/pdf-failed-page-recovery.md",
   "docs/design/publication-failures-and-lookup-indexes.md",
+  "docs/design/local-only-substrate.md",
   "docs/design/markdown-preamble-index.md",
   "docs/design/one-hit-per-document.md",
   "docs/design/published-snapshot-reader.md",

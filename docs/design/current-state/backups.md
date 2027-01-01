@@ -177,7 +177,7 @@
   `changes(cursor, limit)` and `audit_integrity`. A refusal is a `DocumentStoreFailure` with a short code
   (`digest-mismatch`, `integrity-mismatch`, `supersession-refused`, `unknown-version`, `unknown-document`,
   `cursor-expired`, `invalid-provenance`, `ambiguous-chain`; a refusal that came from intake keeps the intake
-  code, for example `submission_conflict`). `registry.document_store("local", root=root)` returns the backend (the `docbank` backend is in [its own doc](../docbank-document-store.md)); `submit_file` and `stage_files` are the separate `FileIntake` port (`registry.file_intake(root)`).
+  code, for example `submission_conflict`). `registry.document_store("local", root=root)` returns the backend; `submit_file` and `stage_files` are the separate `FileIntake` port (`registry.file_intake(root)`).
 - **Local backend.** `tools/substrate/local_document_store.py` (`LocalDocumentStore`) adds no storage. `put`
   checks the digest first (nothing is staged on a mismatch), then calls `tools.intake.upload.submit`, so the
   retained file, its sidecar, the ledger stage and the catalog receipt are exactly what intake always wrote
@@ -242,7 +242,7 @@
   (`registry.local_extraction()`), not port methods: the
   catalog lifecycle (`bundle`, `prepare`, `register_batch` in each module) still publishes renditions and
   registers them, and is not part of the port. Rendition files, run IDs, request names, ledger stages and
-  dispositions are unchanged. The `docbank` backend is in [its own doc](../docbank-extractor.md).
+  dispositions are unchanged.
 - **Contract tests.** `tests/substrate_contract.py` has `ExtractorContract` and `Fixture`: a backend names one
   synthetic fixture per claimed format and the contract checks detection, the rendition's version binding, engine
   and reasons, text, pages and metadata (and their absence where not claimed), `retain` (altered bytes fail with
