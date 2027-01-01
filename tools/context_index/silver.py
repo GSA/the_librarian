@@ -624,6 +624,7 @@ class Currency:
         self.cache = {}
         # Unresolved human questions are read live and never part of the projection: a reader sees that a
         # decision is pending beside every node whose evidence cites the questioned claim.
+        self.question_state = "absent" if question_snapshot is None else question_snapshot.state["state_token"]
         asked = corrections.sections(connection, open_questions.place(connection, question_snapshot))
         self.asked_by_section = {key: {p["entry"]["question_id"] for p in found} for key, found in asked.items()}
         self.asked_by_path = {}

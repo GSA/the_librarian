@@ -431,6 +431,9 @@ def _records(root, drafts, actor, ids, now):
 
 
 def _suppress_duplicates(incoming, questions_by_id, history):
+    """Fresh records and the duplicate map, in order: a transition that closes a question frees its claims for a
+    later question of the same batch."""
+    known = dict(questions_by_id)
     active = {}
     for record in questions_by_id.values():
         versions = history[record["question_id"]]
@@ -445,8 +448,14 @@ def _suppress_duplicates(incoming, questions_by_id, history):
             if found is not None:
                 duplicates[record["question_id"]] = found
                 continue
+            known[record["question_id"]] = record
             for key in keys:
                 active[key] = record["question_id"]
+        elif record["status"] in ("answered", "withdrawn") and record["question_id"] in known:
+            closed = record["question_id"]
+            for key in duplicate_keys(known[closed]):
+                if active.get(key) == closed:
+                    del active[key]
         fresh.append(record)
     return fresh, duplicates
 
@@ -464,6 +473,7 @@ def append(root, drafts, actor, request_id, expected_state=None):
         ids = [{"question": "qst-" + stem, "transition": "qtr-" + stem} for stem in stems]
         incoming = _records(root, drafts, actor, ids, store.now())
         questions_by_id, history = replay(inspected[1])
+        replay(incoming, questions_by_id, history)  # an invalid submission is refused even when it repeats one
         fresh, duplicates = _suppress_duplicates(incoming, questions_by_id, history)
         replay(fresh, questions_by_id, history)
         return fresh, {"duplicates": canonical(duplicates)}, {"duplicates": duplicates}
@@ -640,9 +650,11 @@ def packet(root, question_ids=None, *, status="open", limit=10):
             require(identifier in current.by_id, "Unknown question: " + str(identifier))
         chosen = [current.by_id[identifier] for identifier in question_ids]
         require(len(chosen) <= limit, f"Choose at most {limit} questions (raise --limit)")
+        total = len(chosen)
     else:
         found = current.query(status=status, limit=limit)
         chosen = [current.by_id[view["question"]["question_id"]] for view in found["questions"]]
+        total = found["total_matching"]
     disputes = contradictions.read(root)
     items = []
     for record in chosen:
@@ -650,7 +662,7 @@ def packet(root, question_ids=None, *, status="open", limit=10):
                   if disputes is not None and i in disputes.by_id]
         items.append({**current.view(record), "contradictions": linked})
     return {"version": PACKET_VERSION, "state": dict(current.state), "handling": HANDLING, "questions": items,
-            "count": len(items)}
+            "count": len(items), "total_matching": total, "omitted": total - len(items)}
 
 
 def _fence(text):
@@ -670,20 +682,25 @@ def _plain(value):
 
 def markdown(value):
     """``packet`` as Markdown: every stored text sits in a fenced block, never as running prose."""
-    lines = [f"# Question review packet ({value['count']} question{'s' if value['count'] != 1 else ''})", "",
+    lines = [f"# Question review packet ({value['count']} question{'s' if value['count'] != 1 else ''})", ""]
+    if value["omitted"]:
+        lines += [f"**Partial packet: {value['omitted']} more matching question(s) are not included "
+                  f"({value['total_matching']} match). Raise --limit or export the rest by ID.**", ""]
+    lines += [
              "> " + HANDLING, "> Quoted passages are as recorded, not re-read from the index; the source hash "
              "names the document version.", ""]
     for item in value["questions"]:
         record = item["question"]
         lines += [f"## {record['question_id']} ({item['status']})", "",
-                  f"Recorded by {record['actor']} at {record['recorded_at']}"
-                  + (f"; task {record['task_ref']}" if record["task_ref"] else ""), "",
+                  f"Recorded by `{record['actor']}` at {record['recorded_at']}"
+                  + (f"; task `{record['task_ref']}`" if record["task_ref"] else ""), "",
                   "Question:", _quote(_plain(record["question"])), ""]
         if record["summary"] is not None:
             lines += ["Disagreement:", _quote(_plain(record["summary"])), ""]
         if record["options"]:
             lines.append("Candidate options:")
-            lines += [f"{number}. " + _plain(option).replace("\n", " ") for number, option in enumerate(record["options"], 1)]
+            for number, option in enumerate(record["options"], 1):
+                lines += [f"Option {number}:", _quote(_plain(option))]
             lines.append("")
         for citation in record["citations"]:
             if citation["kind"] == "corpus":
@@ -702,7 +719,8 @@ def markdown(value):
         for step in item["transitions"]:
             lines += ["", f"Transition to {step['status']} by {step['actor']} at {step['recorded_at']}:"]
             if step["answer"] is not None:
-                lines += [_quote(_plain(step["answer"])), f"Answered by {_plain(step['answered_by'])} on {step['answered_on']}"]
+                lines += [_quote(_plain(step["answer"])), "Answered by:", _quote(_plain(step["answered_by"])),
+                          f"Answered on {step['answered_on']}"]
             elif step["reason"] is not None:
                 lines.append(_quote(_plain(step["reason"])))
         lines.append("")

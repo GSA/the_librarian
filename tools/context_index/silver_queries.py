@@ -195,8 +195,9 @@ class Silver:
         """``(page of ids, next_after, state_token)`` of the ordered result ``ids``.
 
         The token pins this projection's metadata and exactly these rows and their ``behind`` reasons: a rebuilt
-        projection, a withheld row or a newer review changes it, and a continued read then refuses."""
-        token = digest(canonical({"metadata": self.metadata, "ids": ids, "extra": extra or {}}).encode("utf-8"))
+        projection, a withheld row, a newer review or a change to the open questions changes it, and a continued read then refuses."""
+        token = digest(canonical({"metadata": self.metadata, "ids": ids, "extra": extra or {},
+                                 "questions": self.currency.question_state}).encode("utf-8"))
         if after is not None and expected_state is None:
             fail("--after needs --expected-state: the state_token of the page that returned next_after")
         if expected_state is not None and expected_state != token:

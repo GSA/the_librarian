@@ -5,6 +5,7 @@ import json
 
 from tests import test_silver_projection as silver_base
 from tests.test_questions import CLAIM, LOCATOR, Case
+from tools.context_index.context_index import IndexError_
 from tools.context_index import cli, context_index as index, packets, silver_queries as queries
 from tools.review_events import questions
 
@@ -81,5 +82,12 @@ class SilverOverlay(silver_base.SilverCase):
             shown = rows[0]["node"]
             self.assertEqual(shown["open_questions"]["ids"], made["entry_ids"])
             self.assertEqual(shown["confidence"]["level"], "normal")
-            other = queries.context(target, currency, text="Finance supervisor")["rows"]
-            self.assertFalse(other and "open_questions" in other[0]["node"])
+            for row in queries.context(target, currency, text="e", kind="actor")["rows"]:
+                if row["node"]["name"] != "Billing clerk":
+                    self.assertNotIn("open_questions", row["node"])
+            state = queries.context(target, currency, text="Invoice reissue")["state_token"]
+        questions.append(self.root, [{"question_id": made["entry_ids"][0], "status": "withdrawn",
+                                      "reason": "No longer needed."}], "operator-1", "req-s2")
+        with self.serving() as (target, currency):  # a change to the questions refuses a continued read
+            with self.assertRaisesRegex(IndexError_, "changed since that page"):
+                queries.context(target, currency, text="Invoice reissue", after="x", expected_state=state)

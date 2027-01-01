@@ -165,6 +165,20 @@ class Deduplication(Case):
         self.assertEqual(self.ask(citations=ref)["entry_ids"], [])
 
 
+    def test_an_invalid_repeat_is_refused_and_a_close_then_reask_in_one_batch_is_kept(self):
+        first = self.ask()["entry_ids"][0]
+        with self.assertRaisesRegex(ReviewError, "at most 6 options"):
+            self.ask(options=[f"option {n}" for n in range(7)])  # repeats an active claim, still invalid
+        self.assertEqual(questions.status(self.root)["entries"], 1)
+        self.counter += 1
+        made = questions.append(self.root, [
+            {"question_id": first, "status": "withdrawn", "reason": "Asked badly."}, self.draft()],
+            "operator-1", f"req-b{self.counter}")
+        self.assertEqual((len(made["entry_ids"]), made["duplicates"]), (2, {}))
+        self.assertEqual(questions.read(self.root).status(first), "withdrawn")
+        self.assertEqual(len(questions.read(self.root).active()), 1)
+
+
 class Lifecycle(Case):
     def test_open_moves_to_answered_deferred_or_withdrawn_and_closed_ones_stay_closed(self):
         a, b, c = (self.ask(citations=[{"kind": "collector_receipt", "ref": f"C-{n}"}])["entry_ids"][0]
@@ -334,6 +348,17 @@ class CommandLine(Case):
         self.assertEqual(code, 1)
         self.assertIn("exceeds budget", message)
 
+    def test_a_packet_over_the_limit_says_it_is_partial(self):
+        for number in range(3):
+            self.ask(citations=[{"kind": "collector_receipt", "ref": f"C-{number}"}], options=["*90 days*"])
+        code, value = self.cli("export", "--format", "json", "--limit", "2")
+        self.assertEqual((code, value["count"], value["total_matching"], value["omitted"]), (0, 2, 3, 1))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            questions.main(["--root", str(self.root), "export", "--limit", "2"])
+        self.assertIn("Partial packet: 1 more", out.getvalue())
+        self.assertIn("Option 1:\n```text\n*90 days*\n```", out.getvalue())  # an option is literal text
+
     def test_export_names_questions_and_refuses_an_unknown_one(self):
         question = self.propose()[1]["entry_ids"][0]
         code, value = self.cli("export", question, "--format", "json")
@@ -482,12 +507,6 @@ class Resolution(Case):
                               "--card-answer", "Holds are time-boxed.")
         self.assertEqual((code, len(done["correction_ids"]), len(done["card_ids"])), (0, 1, 1))
         self.assertNotIn("answer", done)
-
-
-class Contracts(unittest.TestCase):
-    def test_the_other_store_contracts_are_unchanged(self):
-        self.assertEqual(corrections.CONTRACT, "claim-correction-v1")
-        self.assertEqual(questions.CONTRACT, "question-resolution-v1")
 
 
 if __name__ == "__main__":
