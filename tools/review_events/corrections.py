@@ -59,7 +59,7 @@ RECORD_FIELDS = ("correction_id", "kind", "target", "statement", "summary", "sou
 TARGET_FIELDS = ("locator", "path", "line_start", "line_end", "source_hash", "receipt_id", "claim",
                  "claim_sha256")
 SOURCE_FIELDS = ("type", "receipt_id", "locator", "question", "answer", "answered_by", "answered_on")
-DRAFT_FIELDS = ("kind", "locator", "claim", "statement", "summary", "source", "resolves")
+DRAFT_FIELDS = ("kind", "locator", "silver_id", "claim", "statement", "summary", "source", "resolves")
 LIMITS = {"claim": 1000, "statement": 2000, "summary": 1000, "locator": 1000, "question": 1000,
           "answer": 2000, "answered_by": 200}
 MAX_RECORDS = 100
@@ -261,10 +261,10 @@ def draft(value):
         result["source"] = {name: source.get(name) for name in SOURCE_FIELDS}
     require(result["kind"] in KINDS, "kind must be one of " + ", ".join(KINDS))
     if result["kind"] in OPENING:
-        require(result["locator"] is not None and result["claim"] is not None,
-                "A correct or dispute record names the locator and quotes the claim")
+        require((result["locator"] is not None or result["silver_id"] is not None) and result["claim"] is not None,
+                "A correct or dispute record names the locator (or a silver_id) and quotes the claim")
     else:
-        require(result["locator"] is None and result["claim"] is None,
+        require(result["locator"] is None and result["silver_id"] is None and result["claim"] is None,
                 "A confirm or retract record takes its target from the correction it resolves")
     return result
 
@@ -288,9 +288,10 @@ def _records(root, drafts, actor, ids, known):
     recorded_at = store.now()
     for value, correction_id in zip(drafts, ids):
         if value["kind"] in OPENING:
+            locator = sqlite_store.silver_locator(root, value)
             _text(value["claim"], "claim")
-            _text(value["locator"], "locator")
-            target = _locate(root, value["locator"], value["claim"])
+            _text(locator, "locator")
+            target = _locate(root, locator, value["claim"])
         else:
             prior = by_id.get(value["resolves"][0]) if value["resolves"] else None
             require(prior is not None, "resolves names an unknown correction")
@@ -337,7 +338,7 @@ def _mutate(args):
     if args.command == "intake":
         drafts = corrections_file(contract.read_json(args.input)[0])
     elif args.command == "record":
-        drafts = [{"kind": args.kind, "locator": args.locator, "claim": args.claim,
+        drafts = [{"kind": args.kind, "locator": args.locator, "silver_id": args.silver_id, "claim": args.claim,
                    "statement": args.statement, "summary": args.summary, "source": _source(args)}]
     else:
         drafts = [{"kind": args.kind, "summary": args.summary, "source": _source(args),
@@ -355,7 +356,8 @@ def main(argv=None):
     writes = []
     record = sub.add_parser("record", allow_abbrev=False, help="Correct or dispute a quoted claim at a locator")
     record.add_argument("--kind", choices=OPENING, required=True)
-    record.add_argument("--locator", required=True)
+    record.add_argument("--locator", help="Indexed locator of the claim (or name --silver-id)")
+    record.add_argument("--silver-id", help="A live Silver node or edge ID; targets the line it cites")
     record.add_argument("--claim", required=True, help="Exact claim text quoted from the indexed section")
     record.add_argument("--statement", help="The corrected statement (correct only)")
     writes.append(record)

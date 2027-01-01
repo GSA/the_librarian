@@ -49,3 +49,21 @@ operator tool is listed or callable.
   receipt always fits.
 
 Tests: `tests/test_operator_mcp.py`.
+
+## Silver targets and surfacing
+
+- **Targets.** `propose_correction`, `record_correction` and the `contradictions propose` / `corrections record` CLIs take
+  `silver_id` (a node or edge ID from `silver_context`, `silver_work_items` or `silver_graph`) instead of `locator`. The
+  server resolves it from the last published projection (`silver.target_locator`) to the indexed line that node or edge
+  cites, refuses an unknown ID, a work-item revision, or a withheld node or edge (cited source changed, superseded or
+  deselected), and then checks the quoted claim and `source_hash` at that line like any other. Only the indexed locator
+  is stored, so no durable contract, hash or schema changed and a record survives a projection rebuild. A `locator` given
+  with a `silver_id` must be the line the ID cites.
+- **Surfacing.** Every node and edge of the three Silver queries carries `contradictions`: the active (unreviewed or
+  routed) `agent-contradiction` entries placed on its evidence, with `authority_relation`, `guidance`, `source`,
+  `actor`, `disposition`, `handling` and the untrusted-text wrapping of the contradicting source's
+  `observed_behavior` (and of the quoted `claim` in the MCP response). They never lower confidence. They are read
+  from the live contradiction store, not the projection, so recording or disposing of one needs no `silver build`, and
+  the result's `state_token` covers the store so a continued page refuses after a change.
+
+Tests: `tests/test_silver_targets.py`, `tests/test_silver_mcp.py`.

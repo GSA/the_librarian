@@ -82,7 +82,7 @@ CONTRADICTION_FIELDS = ("entry", "contradiction_id", "target", "source", "author
 DISPOSITION_FIELDS = ("entry", "disposition_id", "contradiction_id", "disposition", "reason", "correction_id",
                       "routed_to", "actor", "recorded_at")
 SOURCE_FIELDS = ("kind", "ref", "observed_at", "observed_behavior")
-DRAFT_CONTRADICTION = ("locator", "claim", "source_hash", "receipt_id", "source", "authority_relation",
+DRAFT_CONTRADICTION = ("locator", "silver_id", "claim", "source_hash", "receipt_id", "source", "authority_relation",
                        "task_ref", "session_ref")
 DRAFT_DISPOSITION = ("contradiction_id", "disposition", "reason", "correction_id", "routed_to")
 LIMITS = {"observed_behavior": 1000, "ref": 500, "task_ref": 200, "session_ref": 200, "reason": 1000,
@@ -347,7 +347,8 @@ def draft(value):
         require(set(value) <= set(DRAFT_DISPOSITION) and {"disposition", "reason"} <= set(value),
                 "A disposition names only: " + ", ".join(DRAFT_DISPOSITION))
         return {"entry": "disposition", **{name: value.get(name) for name in DRAFT_DISPOSITION}}
-    required = {"locator", "claim", "source_hash", "source", "authority_relation"}
+    required = {"claim", "source_hash", "source", "authority_relation"}
+    require("locator" in value or "silver_id" in value, "A contradiction names its locator or a silver_id")
     require(set(value) <= set(DRAFT_CONTRADICTION) and required <= set(value),
             "A contradiction needs " + ", ".join(sorted(required)) + ", and only: " + ", ".join(DRAFT_CONTRADICTION))
     result = {"entry": "contradiction", **{name: value.get(name) for name in DRAFT_CONTRADICTION}}
@@ -360,6 +361,7 @@ def draft(value):
 
 def verified_target(root, value):
     """The stored target of a draft: the quoted claim must be in the fresh index, at the pinned source hash."""
+    value = {**value, "locator": sqlite_store.silver_locator(root, value)}
     corrections._text(value["claim"], "claim")
     corrections._text(value["locator"], "locator")
     require(isinstance(value["source_hash"], str) and HASH.fullmatch(value["source_hash"]) is not None,
@@ -555,7 +557,7 @@ def _mutate(args):
         return _receipt(promote(args.root, args.contradiction_id, correction,
                                 args.actor, args.request_id, args.reason))
     if args.command == "propose":
-        drafts = [{"locator": args.locator, "claim": args.claim, "source_hash": args.source_hash,
+        drafts = [{"locator": args.locator, "silver_id": args.silver_id, "claim": args.claim, "source_hash": args.source_hash,
                    "receipt_id": args.receipt_id, "authority_relation": args.authority_relation,
                    "source": {"kind": args.source_kind, "ref": args.source_ref,
                               "observed_at": args.observed_at, "observed_behavior": args.observed_behavior},
@@ -580,7 +582,8 @@ def main(argv=None):
                          help="active (unreviewed and routed, default), all or one of " + ", ".join(CURRENT))
     sqlite_store.add_paging(listing, 10)
     propose = sub.add_parser("propose", allow_abbrev=False, help="Record one contradiction of a quoted claim")
-    propose.add_argument("--locator", required=True)
+    propose.add_argument("--locator", help="Indexed locator of the claim (or name --silver-id)")
+    propose.add_argument("--silver-id", help="A live Silver node or edge ID; targets the line it cites")
     propose.add_argument("--claim", required=True, help="Exact claim text quoted from the indexed section")
     propose.add_argument("--source-hash", required=True, help="The source_hash returned with the text you read")
     propose.add_argument("--receipt-id", help="Receipt (D...) of the contradicted document")

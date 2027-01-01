@@ -260,8 +260,8 @@ python -m tools.review_events.contradictions --root "$PWD" promote ctr-… --kin
 the `promoted` disposition; repeating the command repairs a failure between the two steps. `routed` keeps a
 report visible while a work item handles it; `rejected` and `retracted` close it. Backups, `tools.backups
 --store agent-contradictions`, `tools.store_audit` and `tools.instance_backup` cover the store when it exists.
-Reports about a Silver ontology or entity ID, and surfacing agent contradictions in Silver structured queries, follow when those
-land (`#a420`; the projection is `docs/design/silver-projection.md`, its queries `docs/design/silver-queries.md`).
+A report names a live Silver node or edge with `silver_id` instead of `locator`, and Silver structured queries list active
+reports on each row (`docs/design/corrections-api.md`).
 
 ## Configuration and evaluation
 

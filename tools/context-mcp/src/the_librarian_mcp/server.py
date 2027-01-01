@@ -58,6 +58,7 @@ class Citation(BaseModel):
 
 CorrectionSourceType = Literal["document", "transcript", "question", "code_commit", "cloud_runtime",
                                "collector_receipt"]
+SilverId = Annotated[str, Field(min_length=1, max_length=200)]
 Statement = Annotated[str, Field(min_length=1, max_length=2000)]
 Summary = Annotated[str, Field(min_length=1, max_length=1000)]
 CorrectionId = Annotated[str, Field(pattern=r"^cor-[a-f0-9]{20}$")]
@@ -148,7 +149,7 @@ def mark_untrusted_omission(payload):
 
 
 def mark_untrusted_silver(value):
-    """Wrap the document-derived text of a Silver result: node names and titles and learning summaries.
+    """Wrap the document-derived text of a Silver result: node names and titles, learning summaries and the quoted claim of a contradiction.
 
     Identifiers, locators, confidence codes and the structured fields stay plain; a name, title or statement is
     text of an untrusted document (or an agent's note about one), so it arrives as ``{untrusted_text: ...}``."""
@@ -157,7 +158,7 @@ def mark_untrusted_silver(value):
     if not isinstance(value, dict):
         return value
     found = {key: mark_untrusted_silver(item) for key, item in value.items()}
-    for key in ("name", "summary"):
+    for key in ("name", "summary", "claim"):  # claim: the quoted text of a surfaced agent contradiction
         if isinstance(found.get(key), str):
             found[key] = untrusted(found[key])
     return found
@@ -854,8 +855,9 @@ def create_server(config: Config) -> MCPServer:
     if config.correction_writes:
         @server.tool(annotations=APPEND_ONLY, structured_output=False)
         async def propose_correction(
-            locator: Text, claim: Annotated[str, Field(min_length=1, max_length=1000)], source_hash: SourceHash,
+            claim: Annotated[str, Field(min_length=1, max_length=1000)], source_hash: SourceHash,
             source: ContradictingSource, authority_relation: AuthorityRelation, request_id: RequestId,
+            locator: Text | None = None, silver_id: SilverId | None = None,
             receipt_id: Annotated[str, Field(pattern=r"^D0*[1-9][0-9]*$")] | None = None,
             task_ref: Annotated[str, Field(min_length=1, max_length=200)] | None = None,
             session_ref: Annotated[str, Field(min_length=1, max_length=200)] | None = None,
@@ -863,7 +865,8 @@ def create_server(config: Config) -> MCPServer:
             """Report that a source you inspected contradicts a claim this corpus states.
 
             Use it only for a concrete contradiction you found in your own work, not for opinions, gaps or
-            task chatter. claim is the exact text quoted from what get returned at locator (whitespace may
+            task chatter. Name the claim by locator, or by silver_id (a live Silver node or edge ID from the silver_*
+            tools; it targets the line that node or edge cites). claim is the exact text quoted from what get returned at locator (whitespace may
             differ) and source_hash is the source_hash returned with it: the server checks both against the
             current index and refuses a claim that is not there or a document that changed since you read it.
             source pins what contradicts it: kind code_commit (ref repo@<full 40-hex commit>:path[#Lstart-Lend]),
@@ -879,8 +882,8 @@ def create_server(config: Config) -> MCPServer:
             and source ref) is not stored again; the receipt lists it under duplicates. Retrying the same
             request_id with the same content is safe.
             """
-            args = flags(actor=config.learning_actor, request_id=request_id, locator=locator, claim=claim,
-                         source_hash=source_hash, source_kind=source.kind, source_ref=source.ref,
+            args = flags(actor=config.learning_actor, request_id=request_id, locator=locator, silver_id=silver_id,
+                         claim=claim, source_hash=source_hash, source_kind=source.kind, source_ref=source.ref,
                          observed_at=source.observed_at, observed_behavior=source.observed_behavior,
                          authority_relation=authority_relation, receipt_id=receipt_id, task_ref=task_ref,
                          session_ref=session_ref)
@@ -899,20 +902,23 @@ def create_server(config: Config) -> MCPServer:
 
         @server.tool(annotations=APPEND_ONLY, structured_output=False)
         async def record_correction(
-            kind: Literal["correct", "dispute"], locator: Text,
+            kind: Literal["correct", "dispute"],
             claim: Annotated[str, Field(min_length=1, max_length=1000)], summary: Summary,
-            source: CorrectionSource, request_id: RequestId, statement: Statement | None = None,
+            source: CorrectionSource, request_id: RequestId, locator: Text | None = None,
+            silver_id: SilverId | None = None, statement: Statement | None = None,
         ) -> TextContent:
             """OPERATOR: record a durable claim correction (correct or dispute) of a quoted claim.
 
             claim is the exact text quoted from what get returned at locator; the server checks it against the
-            fresh index. source must be a document or transcript receipt in the catalog, an answered question, or
+            fresh index. Instead of locator, silver_id names a live Silver node or edge (from silver_context,
+            silver_work_items or silver_graph): the correction then targets the line that node or edge cites.
+            source must be a document or transcript receipt in the catalog, an answered question, or
             a pinned code_commit, cloud_runtime or collector_receipt. statement is the corrected text (correct only).
             The record is attributed to this server's operator actor and shown next to the claim, low confidence
             while open. Retrying the same request_id with the same content is safe.
             """
-            args = flags(actor=actor, request_id=request_id, kind=kind, locator=locator, claim=claim,
-                         statement=statement, summary=summary) + source_flags(source)
+            args = flags(actor=actor, request_id=request_id, kind=kind, locator=locator, silver_id=silver_id,
+                         claim=claim, statement=statement, summary=summary) + source_flags(source)
             return await receipt("record-correction", args, state="correction-state")
 
         @server.tool(annotations=APPEND_ONLY, structured_output=False)
