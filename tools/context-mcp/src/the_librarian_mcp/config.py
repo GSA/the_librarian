@@ -35,6 +35,7 @@ TOOLKIT_FILES = frozenset({
     "tools/context_index/packets.py", "tools/context_index/confidence.py",
     "tools/context_index/inline_data.py",
     "tools/context_index/corrections.py", "tools/context_index/contradictions.py",
+    "tools/context_index/questions.py",
     "tools/context_index/anchors.py", "tools/context_index/resolution.py",
     "tools/context_index/proof_cache.py", "tools/context_index/snapshot.py", "tools/context_index/index_counts.py",
     "tools/context_index/lookup_indexes.py",

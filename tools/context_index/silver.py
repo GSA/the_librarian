@@ -28,7 +28,7 @@ import uuid
 from contextlib import closing, contextmanager
 
 from tools import policy
-from tools.context_index import confidence, corrections, silver_queries, silver_records as records, snapshot as published
+from tools.context_index import confidence, corrections, questions as open_questions, silver_queries, silver_records as records, snapshot as published
 from tools.context_index.context_index import (
     IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
     read_overlay, readonly, receipt_number,
@@ -591,7 +591,8 @@ class Currency:
     receipt was superseded or deselected, or whose source hash changed, is withheld; a row whose cited locator has
     different open corrections, or a different set of accepted learnings, than it was built with is flagged."""
 
-    def __init__(self, target, connection, config, correction_snapshot, learning_snapshot, differing):
+    def __init__(self, target, connection, config, correction_snapshot, learning_snapshot, differing,
+                 question_snapshot=None):
         self.target, self.differing = target, differing
         selected = {item["path"]: item for item in config.get("renditions", [])}
         projected = {row[0]: row[1:] for row in target.execute("SELECT path,receipt_id,source_hash FROM projected_documents")}
@@ -621,6 +622,28 @@ class Currency:
                     if citation["type"] == "corpus":
                         self.accepted.setdefault(citation["locator"], set()).add(record["learning_id"])
         self.cache = {}
+        # Unresolved human questions are read live and never part of the projection: a reader sees that a
+        # decision is pending beside every node whose evidence cites the questioned claim.
+        asked = corrections.sections(connection, open_questions.place(connection, question_snapshot))
+        self.asked_by_section = {key: {p["entry"]["question_id"] for p in found} for key, found in asked.items()}
+        self.asked_by_path = {}
+        for section_id, ids in self.asked_by_section.items():
+            path = connection.execute("SELECT path FROM sections WHERE id=?", (section_id,)).fetchone()[0]
+            self.asked_by_path.setdefault(path, set()).update(ids)
+
+    def questions_now(self, owner):
+        """IDs of the active open questions that cite text the evidence of ``owner`` rests on."""
+        found = set()
+        for row in self.target.execute("SELECT locator,path,whole FROM evidence WHERE owner_id=?", (owner,)):
+            if row["whole"]:
+                found |= self.asked_by_path.get(row["path"], set())
+                continue
+            section = self.connection.execute(
+                "SELECT s.id FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+                (row["locator"],)).fetchone()
+            if section:
+                found |= self.asked_by_section.get(section["id"], set())
+        return sorted(found)
 
     def open_now(self, row):
         if row["whole"]:
@@ -711,7 +734,7 @@ def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
                         "index.manifest_hash": manifest_hash}
             differing = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
             yield connection, target, Currency(target, connection, config, correction_snapshot, learning_snapshot,
-                                               differing)
+                                               differing, open_questions.load(root))
         finally:
             target.close()
 

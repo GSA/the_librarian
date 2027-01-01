@@ -94,6 +94,11 @@ class Silver:
                  "corrections": {"status": row["correction_status"], "open": opened}}
         if asserted:
             value["asserted_by"] = asserted
+        asked = self.currency.questions_now(owner)
+        if asked:
+            value["open_questions"] = {"ids": asked, "notice": "A human decision about evidence behind this is "
+                                       "pending; read the locator with get and the questions tool, and do not pick "
+                                       "a side yourself."}
         behind = self.currency.reasons(owner)
         if behind:
             value["behind"] = behind

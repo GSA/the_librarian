@@ -9,7 +9,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from tools.context_index import (
-    confidence, contradictions, corrections, flags as integrity_flags, renditions, resolution,
+    confidence, contradictions, corrections, flags as integrity_flags, questions, renditions, resolution,
     validity as document_validity,
 )
 from tools.context_index.context_index import (
@@ -227,10 +227,11 @@ def _collect(connection, config, targets, docs, rendition_metadata, root, *, max
 
 
 def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None, claims=_LOAD,
-           expected_source_hash=None, offset=None, disputes=_LOAD, as_of=None, validity=None):
+           expected_source_hash=None, offset=None, disputes=_LOAD, as_of=None, validity=None,
+           asked=_LOAD):
     """``claims`` is the claim-correction snapshot (loaded from ``root`` unless the caller has one).
 
-    ``disputes`` is the agent-contradiction snapshot, likewise.
+    ``disputes`` is the agent-contradiction snapshot, likewise; ``asked`` the open-question snapshot.
 
     ``as_of`` (YYYY-MM-DD, default today UTC) evaluates declared document validity windows; ``validity``
     is the already evaluated ``context_index.validity.Validity`` a batch shares between its packets.
@@ -295,9 +296,13 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
     if disputes is _LOAD:
         disputes = contradictions.load(root)
     dispute_placements = contradictions.place(connection, disputes)
+    if asked is _LOAD:
+        asked = questions.load(root)
+    question_placements = questions.place(connection, asked)
     if excerpts is None:
         corrections.annotate_pieces(connection, pieces, placements)
         contradictions.annotate_pieces(connection, pieces, dispute_placements)
+        questions.annotate_pieces(connection, pieces, question_placements)
     else:
         marked = {id(piece) for piece, _ in excerpts}
         rest = [p for p in pieces if id(p) not in marked]
@@ -305,6 +310,8 @@ def packet(connection, config, locator, max_chars, *, fail_fast=False, root=None
         corrections.annotate_excerpts(excerpts, placements)
         contradictions.annotate_pieces(connection, rest, dispute_placements)
         contradictions.annotate_excerpts(excerpts, dispute_placements)
+        questions.annotate_pieces(connection, rest, question_placements)
+        questions.annotate_excerpts(excerpts, question_placements)
     result = envelope(
         root=root, command="get", requested_locator=requested, locator=requested if whole else selected["locator"],
         caveat="Exact source text with inherited/configured context, not a synthesized or verified answer.",
@@ -681,11 +688,12 @@ def packet_many(connection, config, locators, max_chars=30000, *, format_="compa
     characters = 0
     claims = corrections.load(root)
     disputes = contradictions.load(root)
+    asked = questions.load(root)
     validity = document_validity.read(connection, root, as_of)
     labels = []
     for locator in locators:
         original = packet(connection, config, locator, max_chars, fail_fast=True, root=root, claims=claims,
-                          disputes=disputes, expected_source_hash=expected_source_hashes.get(locator),
+                          disputes=disputes, asked=asked, expected_source_hash=expected_source_hashes.get(locator),
                           validity=validity)
         projected = compact_packet(original) if format_ == "compact" else original
         if original.get("status") in ("superseded", "stale"):
