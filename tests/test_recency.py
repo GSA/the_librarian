@@ -45,3 +45,15 @@ class RankingRule(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexedDate(unittest.TestCase):
+    def test_only_a_collector_date_is_recorded_on_the_document(self):
+        from tools.context_index import renditions
+        item = {"format": "text", "path": "x", "sha256": "0" * 64}
+        value = {"source": {}, "extractor": {}, "boundary": "", "payload": {"scope": "", "warnings": []}}
+        origin = {"collector": {"upstream_effective_at": "2025-03-01T00:00:00Z"}}
+        self.assertEqual(renditions._metadata(item, value, "run", None, None, origin)["effective"],
+                         {"at": "2025-03-01T00:00:00Z", "basis": "collector-effective-at"})
+        self.assertNotIn("effective", renditions._metadata(item, value, "run", None, None, None))
+        self.assertNotIn("effective", renditions._metadata(item, value, "run", None, None, {"collector": {}}))

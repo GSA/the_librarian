@@ -21,7 +21,6 @@ ends the day before the next edition's date, so it needs that date: an ordered f
 Receipts that already carry a validity declaration are left as they are.
 """
 from collections import Counter
-from datetime import date
 from pathlib import Path
 import re
 

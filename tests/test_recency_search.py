@@ -2,8 +2,8 @@
 from contextlib import closing
 import json
 import sqlite3
+import unittest
 
-from tools.context_index import context_index as index
 
 from tests.test_validity import ValidityCase
 
@@ -52,3 +52,11 @@ class RecencySearch(ValidityCase):
         self.assertEqual(self.piece("2025-02-01", newer)["path"], newer)
         current = next(h for h in self.search("2025-02-01")["hits"] if h["path"] == self.new)
         self.assertNotIn("newer_version", current["validity"])
+
+
+class Eval(unittest.TestCase):
+    def test_the_synthetic_family_eval_improves_hit_at_1_with_no_historical_regression(self):
+        from tests import recency_eval
+        found = recency_eval.report()
+        self.assertGreater(found["after"]["hit_at_1"], found["before"]["hit_at_1"])
+        self.assertEqual(found["historical_regressions"], 0)
