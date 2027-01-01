@@ -28,7 +28,6 @@ Each capability added after this file was split out has its own file in
 - [Docbank DocumentStore backend](docbank-document-store.md)
 - [Docbank Extractor backend](docbank-extractor.md): renditions from a docbank daemon, warnings as confidence reasons, `layout = local` for PDF and scans (Kata 40v7).
 - [Docbank local routing](docbank-local-routing.md): images, HTML and other formats the daemon cannot read stay in the local index, merged into one docbank search by rank position (Kata 3yvr).
-- [Docbank parity gate and backend choice](docbank-parity-gate.md): one numbers-only gate, then one setting, per instance (Kata 8v3h).
 - [Docbank Retriever backend](docbank-retriever.md): section search fenced to exact versions from the published snapshot, pending additions, lexical-only absence (Kata ghvn).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
 - [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
@@ -36,7 +35,6 @@ Each capability added after this file was split out has its own file in
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
 - [PDF failed-page recovery](pdf-failed-page-recovery.md): `cohort recover-failed-pages` re-reads extracted PDFs whose pages failed with a since-fixed code (Kata ajdk).
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).
-- [Retrieval parity measurement](retrieval-parity-measurement.md): the mode a tier actually ran, absence refusals and cited passages, offline and numbers-only (Kata batn).
 - [One hit per document in search](one-hit-per-document.md): an unscoped search returns each document's best section with a `more_in_document` count; a `path`-scoped search keeps every section (Kata qbft).
 - [Review model switch](review-model-switch.md): `cohort set-model`, the policy reviewer as the default `--model`, and which reviews a switch repeats (Kata 8vsk).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
