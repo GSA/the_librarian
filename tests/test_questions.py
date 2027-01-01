@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from tools import store_audit
 from tools.context_index import context_index as index
@@ -340,6 +341,147 @@ class CommandLine(Case):
         code, message = self.cli("export", "qst-" + "0" * 20, "--format", "json")
         self.assertEqual(code, 1)
         self.assertIn("Unknown question", message)
+
+
+class Resolution(Case):
+    """``answer`` records the human resolution and fans out the durable updates, idempotently."""
+
+    def setUp(self):
+        super().setUp()
+        from tools.review_events import cards, validity
+        self.cards, self.validity = cards, validity
+        validity.initialize(self.root)
+        cards.initialize(self.root)
+
+    def conflict(self, request_id="req-c1", relation="peer-conflict", ref=CODE_REF):
+        return contradictions.append(self.root, [{
+            "locator": LOCATOR, "claim": CLAIM, "source_hash": self.source_hash(),
+            "authority_relation": relation, "source": {**CODE, "ref": ref}}], "agent:pi", request_id)["entry_ids"][0]
+
+    def answer(self, question, request_id="req-ans", **options):
+        return questions.answer(
+            self.root, question, answer="Ninety days.", answered_by="records-officer", answered_on="2026-01-05",
+            actor="operator-1", request_id=request_id, **options)
+
+    FIX = {"kind": "correct", "statement": "Backups are kept for 90 days.", "summary": "The retention is 90 days."}
+
+    def test_an_answer_records_a_correction_closes_the_conflict_and_proposes_a_card(self):
+        conflict = self.conflict()
+        question = self.ask(contradiction_ids=[conflict])["entry_ids"][0]
+        done = self.answer(question, fixes=[self.FIX], close_contradictions=True,
+                           card={"answer": "Backups are kept for 90 days."})
+        [correction] = done["correction_ids"]
+        self.assertFalse(done["idempotent"])
+        stored = corrections.read(self.root).by_id[correction]
+        self.assertEqual((stored["kind"], stored["source"]["type"], stored["source"]["answer"],
+                          stored["source"]["answered_by"], stored["source"]["answered_on"]),
+                         ("correct", "question", "Ninety days.", "records-officer", "2026-01-05"))
+        view = contradictions.read(self.root)
+        self.assertEqual((view.disposition(conflict), view.history[conflict][-1]["correction_id"]),
+                         ("promoted", correction))
+        self.assertEqual(done["dispositions"], {conflict: view.history[conflict][-1]["disposition_id"]})
+        [card] = done["card_ids"]
+        self.assertEqual(self.cards.read(self.root).status(card), "proposed")  # proposed, never approved
+        recorded = questions.read(self.root)
+        self.assertEqual(recorded.status(question), "answered")
+        self.assertEqual(recorded.history[question][-1]["resolution"]["correction_ids"], [correction])
+        self.assertEqual(self.marked_open(), [])
+
+    def marked_open(self):
+        return questions.read(self.root).query()["questions"]
+
+    def test_repeating_the_request_changes_nothing_and_another_request_cannot_answer_again(self):
+        question = self.ask()["entry_ids"][0]
+        first = self.answer(question, fixes=[self.FIX])
+        again = self.answer(question, fixes=[self.FIX])
+        self.assertTrue(again["idempotent"])
+        self.assertEqual(again["correction_ids"], first["correction_ids"])
+        self.assertEqual(corrections.status(self.root)["records"], 1)
+        with self.assertRaisesRegex(ReviewError, "already answered by another request"):
+            self.answer(question, request_id="req-other", fixes=[self.FIX])
+        self.assertEqual(corrections.status(self.root)["records"], 1)
+
+    def test_a_failure_between_steps_is_repaired_by_repeating_the_command(self):
+        conflict = self.conflict()
+        question = self.ask(contradiction_ids=[conflict])["entry_ids"][0]
+        with patch.object(contradictions, "append", side_effect=ReviewError("disk full")):
+            with self.assertRaisesRegex(ReviewError, "disk full"):
+                self.answer(question, fixes=[self.FIX], close_contradictions=True)
+        self.assertEqual(corrections.status(self.root)["records"], 1)  # the first step committed
+        self.assertEqual(questions.read(self.root).status(question), "open")
+        done = self.answer(question, fixes=[self.FIX], close_contradictions=True)
+        self.assertEqual(corrections.status(self.root)["records"], 1)  # not written twice
+        self.assertEqual(contradictions.read(self.root).disposition(conflict), "promoted")
+        self.assertEqual(questions.read(self.root).status(question), "answered")
+        self.assertEqual(len(done["correction_ids"]), 1)
+
+    def test_a_failure_before_the_answer_is_recorded_leaves_the_question_open_and_retryable(self):
+        question = self.ask()["entry_ids"][0]
+        real = questions.append
+
+        def fail_final(root, drafts, actor, request_id, expected_state=None):
+            if request_id.endswith("-qa"):
+                raise ReviewError("crash")
+            return real(root, drafts, actor, request_id, expected_state)
+        with patch.object(questions, "append", fail_final), self.assertRaisesRegex(ReviewError, "crash"):
+            self.answer(question, fixes=[self.FIX])
+        self.assertEqual(questions.read(self.root).status(question), "open")
+        self.answer(question, fixes=[self.FIX])
+        self.assertEqual((questions.read(self.root).status(question), corrections.status(self.root)["records"]),
+                         ("answered", 1))
+
+    def test_only_peer_conflicts_are_closed_and_an_uncorrected_one_is_rejected_as_resolved(self):
+        peer = self.conflict()
+        spec = self.conflict("req-c2", "implementation-diverges-from-spec", f"service-a@{COMMIT}:src/other.py")
+        question = self.ask(contradiction_ids=[peer, spec])["entry_ids"][0]
+        done = self.answer(question, close_contradictions=True)  # no correction requested
+        read = contradictions.read(self.root)
+        self.assertEqual((read.disposition(peer), read.disposition(spec)), ("rejected", "unreviewed"))
+        self.assertEqual(done["skipped_contradictions"], {spec: "not a peer-conflict"})
+        self.assertEqual(corrections.status(self.root)["records"], 0)
+
+    def test_a_supersession_is_declared_and_everything_is_checked_before_the_first_write(self):
+        question = self.ask()["entry_ids"][0]
+        with self.assertRaisesRegex(ReviewError, "citation must index"):
+            self.answer(question, fixes=[{**self.FIX, "citation": 3}])
+        with self.assertRaisesRegex(ReviewError, "not in the catalog"):
+            self.answer(question, supersede={"receipt_id": "D1", "superseded_by": ["D2"], "effective_to": "2026-01-01"})
+        with patch.object(self.validity, "_registered"):
+            with self.assertRaisesRegex(ReviewError, "superseded_by needs effective_to|effective_to"):
+                self.answer(question, supersede={"receipt_id": "D1", "superseded_by": ["D2"], "effective_to": "x"})
+            done = self.answer(question, fixes=[self.FIX],
+                               supersede={"receipt_id": "D1", "superseded_by": ["D2"], "effective_to": "2026-01-01"})
+        self.assertEqual(len(done["validity_ids"]), 1)
+        self.assertEqual(self.validity.read(self.root).active["D1"]["superseded_by"], ["D2"])
+        self.assertEqual(corrections.status(self.root)["records"], 1)
+
+    def test_a_document_that_changed_since_the_question_refuses_the_fan_out_and_writes_nothing(self):
+        question = self.ask()["entry_ids"][0]
+        (self.root / "documents/policy.md").write_text(POLICY.replace("30 days", "45 days"))
+        with self.assertRaises(ReviewError):
+            self.answer(question, fixes=[self.FIX])
+        self.assertEqual((questions.read(self.root).status(question), corrections.status(self.root)["records"]),
+                         ("open", 0))
+
+    def test_a_missing_downstream_store_refuses_before_any_write(self):
+        question = self.ask()["entry_ids"][0]
+        self.cards.locations(self.root)[1].unlink()
+        with self.assertRaisesRegex(ReviewError, "Answer-card store is missing"):
+            self.answer(question, fixes=[self.FIX], card={"answer": "x"})
+        self.assertEqual(corrections.status(self.root)["records"], 0)
+
+    def test_a_closed_question_cannot_be_answered_and_the_cli_answer_fans_out(self):
+        first = self.ask()["entry_ids"][0]
+        self.move(first, "withdrawn")
+        with self.assertRaisesRegex(ReviewError, "withdrawn question cannot be answered"):
+            self.answer(first)
+        second = self.ask(citations=[self.claim(OTHER)])["entry_ids"][0]
+        code, done = self.cli("answer", second, "--answer", "Ninety days.", "--answered-by", "records-officer",
+                              "--answered-on", "2026-01-05", "--actor", "operator-1", "--request-id", "req-cli-a",
+                              "--correct", json.dumps({"kind": "dispute", "summary": "Holds are time-boxed."}),
+                              "--card-answer", "Holds are time-boxed.")
+        self.assertEqual((code, len(done["correction_ids"]), len(done["card_ids"])), (0, 1, 1))
+        self.assertNotIn("answer", done)
 
 
 class Contracts(unittest.TestCase):

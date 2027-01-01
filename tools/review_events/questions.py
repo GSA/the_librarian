@@ -23,7 +23,7 @@ import sqlite3
 import sys
 
 from tools.review_events import contradictions, corrections, event_store as store, review_events as contract, sqlite_store
-from tools.review_events.event_history import canonical, fingerprint, require, validate_actor
+from tools.review_events.event_history import canonical, fingerprint, require, validate_actor, validate_request
 
 
 SCHEMA = 1
@@ -473,6 +473,156 @@ def append(root, drafts, actor, request_id, expected_state=None):
                         extra_fn=lambda row: {"duplicates": json.loads(row["duplicates"])})
 
 
+# ---------------------------------------------------------------------------------------------- resolution
+
+def _corpus(record):
+    return [c["target"] for c in record["citations"] if c["kind"] == "corpus"]
+
+
+def _require_store(root, module, label):
+    require(module.locations(root)[1].exists(), f"{label} store is missing; run init first")
+
+
+def _plan_fixes(root, record, fixes):
+    """Each requested correction as a ``claim-correction-v1`` draft citing the human answer."""
+    targets = _corpus(record)
+    drafts = []
+    for fix in fixes:
+        require(isinstance(fix, dict) and set(fix) <= {"citation", "kind", "statement", "summary"}
+                and {"kind", "summary"} <= set(fix), "A correction names kind and summary, and optionally "
+                "citation (its index among the question's corpus claims, default 0) and statement")
+        index = fix.get("citation", 0)
+        require(type(index) is int and 0 <= index < len(targets),
+                "citation must index one of the question's corpus claims")
+        require(fix["kind"] in corrections.OPENING, "A resolution corrects or disputes a claim")
+        drafts.append({"kind": fix["kind"], "locator": targets[index]["locator"], "claim": targets[index]["claim"],
+                       "statement": fix.get("statement"), "summary": fix["summary"], "resolves": [],
+                       "_target": targets[index]})
+    return drafts
+
+
+def _check_still_pinned(root, targets):
+    """Every claim the fan-out writes against must still be in the fresh index at the recorded version."""
+    for target in targets:
+        found = _locate(root, target["locator"], target["claim"])
+        require(found["source_hash"] == target["source_hash"],
+                "The document changed since the question was recorded; withdraw it and have it re-asked")
+
+
+def answer(root, question_id, *, answer, answered_by, answered_on, actor, request_id, reason=None, fixes=(),
+           close_contradictions=False, supersede=None, card=None):
+    """Record the human answer and fan out the durable updates it asks for, each idempotent per ``request_id``.
+
+    In order: the claim corrections (``--source-type question``, citing this answer), the dispositions of the
+    linked ``peer-conflict`` contradictions, a document-validity supersession, a proposed answer card, and last
+    the ``answered`` transition naming what was written. Each step is its own idempotent batch keyed by the
+    request, so a failure between steps is repaired by repeating the command: finished steps return their
+    original identifiers and the rest run. The question leaves ``open``/``deferred`` only at the last step.
+    """
+    from tools.review_events import cards, validity
+    validate_request(request_id)
+    require(len(request_id) <= 80, "A resolution request ID is at most 80 characters (suffixes are added)")
+    current = read(root)
+    require(current is not None, "Open-question store is missing; run init first")
+    record = current.by_id.get(question_id)
+    require(record is not None, "Unknown question: " + str(question_id))
+    expected = "qtr-" + STORE.identifier_stem(current.state["store_id"], request_id + "-qa", 0)
+    state = current.status(question_id)
+    if state == "answered":
+        # Only a replay of the original answer returns; another request must not answer it again.
+        done = current.history[question_id][-1]
+        require(done["transition_id"] == expected and done["actor"] == actor and done["answer"] == answer,
+                "This question was already answered by another request; nothing was written")
+        return {"command": "answer", "question_id": question_id, "status": "answered", **done["resolution"],
+                "skipped_contradictions": {}, "idempotent": True, "state_token": current.state["state_token"],
+                "revision": current.state["revision"]}
+    require(state in ACTIVE, f"A {state} question cannot be answered")
+    # Everything foreseeable is refused before the first write.
+    draft_check = {"entry": "transition", "transition_id": expected, "question_id": question_id, "status": "answered",
+                   "reason": reason, "answer": answer, "answered_by": answered_by, "answered_on": answered_on,
+                   "resolution": {"correction_ids": [], "dispositions": {}, "validity_ids": [], "card_ids": []},
+                   "actor": actor, "recorded_at": store.now()}
+    check_transition(draft_check)
+    planned = _plan_fixes(root, record, fixes)
+    targets = [item["_target"] for item in planned]
+    if card is not None:
+        require(isinstance(card, dict) and set(card) == {"answer"}, "A card names only its answer")
+        require(_corpus(record), "A card rests on a quoted claim; this question cites none")
+        targets += _corpus(record)[:cards.MAX_CLAIMS]
+    if planned:
+        _require_store(root, corrections, "Claim-correction")
+    if card is not None:
+        _require_store(root, cards, "Answer-card")
+    if supersede is not None:
+        _require_store(root, validity, "Document-validity")
+        require(isinstance(supersede, dict) and set(supersede) == {"receipt_id", "superseded_by", "effective_to"},
+                "A supersession names receipt_id, superseded_by and effective_to")
+        validity._registered(root, {supersede["receipt_id"], *supersede["superseded_by"]})
+        validity.check_record({"validity_id": "val-" + "0" * 20, "kind": "declare",
+                               "receipt_id": supersede["receipt_id"], "effective_from": None,
+                               "effective_to": supersede["effective_to"],
+                               "superseded_by": list(supersede["superseded_by"]), "reason": "Superseded.",
+                               "source_receipt_id": None, "actor": actor, "recorded_at": store.now()})
+    disputes = contradictions.read(root) if close_contradictions else None
+    if close_contradictions:
+        require(disputes is not None, "Agent-contradiction store is missing; run init first")
+    if planned:
+        corrected = corrections.read(root)
+        first = "cor-" + STORE.identifier_stem(corrected.state["store_id"], request_id + "-cor", 0)
+        if first not in corrected.by_id:  # a retry after the correction step committed must not need the text again
+            _check_still_pinned(root, {(t["locator"], t["claim_sha256"]): t for t in targets}.values())
+
+    resolution = {"correction_ids": [], "dispositions": {}, "validity_ids": [], "card_ids": []}
+    repeated = True
+    if planned:
+        source = {"type": "question", "question": record["question"], "answer": answer,
+                  "answered_by": answered_by, "answered_on": answered_on, "receipt_id": None, "locator": None}
+        drafts = [{name: value for name, value in item.items() if name != "_target"} | {"source": source}
+                  for item in planned]
+        made = corrections.append(root, drafts, actor, request_id + "-cor",
+                                   corrections.status(root)["state_token"])
+        resolution["correction_ids"] = made["correction_ids"]
+        repeated = repeated and made["idempotent"]
+    covered = {(item["_target"]["locator"], item["_target"]["claim_sha256"]): identifier
+               for item, identifier in zip(planned, resolution["correction_ids"])}
+    skipped = {}
+    for number, identifier in enumerate(record["contradiction_ids"] if close_contradictions else ()):
+        found = disputes.by_id[identifier]
+        disposition = disputes.disposition(identifier)
+        ours = (disposition in contradictions.TERMINAL and disputes.history[identifier][-1]["reason"]
+                .startswith(f"Resolved by the human answer to question {question_id}"))
+        if found["authority_relation"] != "peer-conflict" or (disposition not in contradictions.ACTIVE and not ours):
+            skipped[identifier] = ("not a peer-conflict" if found["authority_relation"] != "peer-conflict"
+                                   else "already " + disposition)
+            continue
+        target = found["target"]
+        correction_id = covered.get((target["locator"], target["claim_sha256"]))
+        draft = {"contradiction_id": identifier, "disposition": "promoted" if correction_id else "rejected",
+                 "reason": f"Resolved by the human answer to question {question_id}.", "correction_id": correction_id}
+        made = contradictions.append(root, [draft], actor, f"{request_id}-dsp{number}")
+        resolution["dispositions"][identifier] = made["entry_ids"][0]
+        repeated = repeated and made["idempotent"]
+    if supersede is not None:
+        draft = {"kind": "declare", "receipt_id": supersede["receipt_id"], "effective_from": None,
+                 "effective_to": supersede["effective_to"], "superseded_by": supersede["superseded_by"],
+                 "reason": f"Superseded per the human answer to question {question_id}.", "source_receipt_id": None}
+        made = validity.append(root, [draft], actor, request_id + "-val", validity.status(root)["state_token"])
+        resolution["validity_ids"] = made["validity_ids"]
+        repeated = repeated and made["idempotent"]
+    if card is not None:
+        claims = [{"locator": t["locator"], "quote": t["claim"]} for t in _corpus(record)[:cards.MAX_CLAIMS]]
+        made = cards.append(root, [{"question": record["question"], "answer": card["answer"], "claims": claims}],
+                            actor, request_id + "-crd", None)
+        resolution["card_ids"] = made["entry_ids"]
+        repeated = repeated and made["idempotent"]
+    final = append(root, [{"question_id": question_id, "status": "answered", "reason": reason, "answer": answer,
+                           "answered_by": answered_by, "answered_on": answered_on, "resolution": resolution}],
+                   actor, request_id + "-qa")
+    return {"command": "answer", "question_id": question_id, "status": "answered", **resolution,
+            "skipped_contradictions": skipped, "idempotent": repeated and final["idempotent"],
+            "state_token": final["state_token"], "revision": final["revision"]}
+
+
 # ---------------------------------------------------------------------------------------------- review packet
 
 PACKET_VERSION = "question-review-packet-v1"
@@ -575,9 +725,16 @@ def _mutate(args):
                    "citations": [_citation(item) for item in args.citation],
                    "contradiction_ids": args.contradiction_id, "task_ref": args.task_ref}]
     elif args.command == "answer":
-        drafts = [{"question_id": args.question_id, "status": "answered", "reason": args.reason,
-                   "answer": args.answer, "answered_by": args.answered_by, "answered_on": args.answered_on,
-                   "resolution": {"correction_ids": [], "dispositions": {}, "validity_ids": [], "card_ids": []}}]
+        result = answer(
+            args.root, args.question_id, answer=args.answer, answered_by=args.answered_by,
+            answered_on=args.answered_on, actor=args.actor, request_id=args.request_id, reason=args.reason,
+            fixes=[sqlite_store.json_option(item, "--correct") for item in args.correct],
+            close_contradictions=args.close_contradictions,
+            supersede=None if args.supersede is None else sqlite_store.json_option(args.supersede, "--supersede"),
+            card=None if args.card_answer is None else {"answer": args.card_answer})
+        return {name: result[name] for name in (
+            "command", "question_id", "status", "correction_ids", "dispositions", "validity_ids", "card_ids",
+            "skipped_contradictions", "idempotent", "state_token", "revision")}
     else:
         drafts = [{"question_id": args.question_id, "status": "deferred" if args.command == "defer" else "withdrawn",
                    "reason": args.reason}]
@@ -613,6 +770,16 @@ def main(argv=None):
     answer.add_argument("--answered-by", required=True)
     answer.add_argument("--answered-on", required=True, help="YYYY-MM-DD")
     answer.add_argument("--reason", help="Why, if more than the answer says")
+    answer.add_argument("--correct", action="append", default=[], metavar="JSON",
+                        help='Record a claim correction citing this answer: {"kind":"correct|dispute","summary":…'
+                             '[,"statement":…][,"citation":N]} (repeatable)')
+    answer.add_argument("--close-contradictions", action="store_true",
+                        help="Close the linked peer-conflict contradictions (promoted when a correction covers "
+                             "their claim, else rejected as resolved by this answer)")
+    answer.add_argument("--supersede", metavar="JSON",
+                        help='Declare a document superseded: {"receipt_id":"D1","superseded_by":["D2"],'
+                             '"effective_to":"YYYY-MM-DD"}')
+    answer.add_argument("--card-answer", help="Propose an answer card (not approved) with this answer text")
     defer = sub.add_parser("defer", allow_abbrev=False, help="Defer a question (still unresolved)")
     withdraw = sub.add_parser("withdraw", allow_abbrev=False, help="Withdraw a question")
     for command in (defer, withdraw):
@@ -623,7 +790,8 @@ def main(argv=None):
     export.add_argument("--status", default="open")
     export.add_argument("--format", choices=("markdown", "json"), default="markdown")
     export.add_argument("--limit", type=int, default=10)
-    sqlite_store.add_write_options((propose, answer, defer, withdraw), expected_state="optional")
+    sqlite_store.add_write_options((propose, defer, withdraw), expected_state="optional")
+    sqlite_store.add_write_options((answer,))
     sqlite_store.add_backup_commands(sub)
     args = parser.parse_args(argv)
     if args.command == "export" and args.format == "markdown":
