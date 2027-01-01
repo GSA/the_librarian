@@ -128,6 +128,15 @@ class OperatorTools(unittest.IsolatedAsyncioTestCase):
                         "contradiction_id": second, "kind": "dispute", "summary": "Code keeps 90 days.",
                         "reason": "Checked the commit.", "request_id": "req-o6"})
                     self.assertEqual(again["correction_id"], promoted["correction_id"])
+                    changed = await self.call(session, "promote_contradiction", {
+                        "contradiction_id": second, "kind": "correct", "statement": "Ninety days.",
+                        "summary": "Code keeps 90 days.", "reason": "Checked the commit.", "request_id": "req-o6"},
+                        ok=False)
+                    self.assertIn("different promotion", changed)
+                    too_long = await session.call_tool("promote_contradiction", {
+                        "contradiction_id": first, "kind": "dispute", "summary": "x" * 601,
+                        "reason": "r", "request_id": "req-o7"})
+                    self.assertTrue(too_long.is_error)
                     [row] = (await self.call(session, "corrections", {}))["records"]
                     self.assertEqual((row["record"]["source"]["type"], row["record"]["actor"]),
                                      ("code_commit", "operator:ops"))
@@ -139,7 +148,7 @@ class OperatorTools(unittest.IsolatedAsyncioTestCase):
                        (root / ".local/audit/ops-mcp-access.jsonl").read_text().splitlines()]
             writes = [r["tool"] for r in records if r["tool"] in OPERATOR_TOOLS]
             self.assertEqual(writes, ["disposition_contradiction", "disposition_contradiction",
-                                      "promote_contradiction", "promote_contradiction"])
+                                      "promote_contradiction", "promote_contradiction", "promote_contradiction"])
 
 
 class OperatorTransport(unittest.TestCase):

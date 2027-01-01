@@ -956,13 +956,15 @@ def create_server(config: Config) -> MCPServer:
 
         @server.tool(annotations=APPEND_ONLY, structured_output=False)
         async def promote_contradiction(
-            contradiction_id: ContradictionId, kind: Literal["correct", "dispute"], summary: Summary,
+            contradiction_id: ContradictionId, kind: Literal["correct", "dispute"],
+            summary: Annotated[str, Field(min_length=1, max_length=600)],
             reason: Annotated[str, Field(min_length=1, max_length=600)], request_id: RequestId,
             statement: Statement | None = None, source: CorrectionSource | None = None,
         ) -> TextContent:
             """OPERATOR: promote an active contradiction into a durable claim correction, then mark it promoted.
 
-            Both steps are idempotent per request_id, so repeating it repairs a failure between them. Without
+            summary is at most 600 characters. Both steps are idempotent per request_id, so repeating it repairs a
+            failure between them; reusing a request_id with a different promotion is refused. Without
             source the correction cites what the contradiction itself pins (a corpus document, code commit, cloud
             runtime snapshot or collector receipt); a human_answer contradiction needs source (the answered
             question). The document must be unchanged since the agent read it. Attributed to this server's operator actor.

@@ -472,6 +472,12 @@ def promote(root, contradiction_id, correction, actor, request_id, reason):
         promoted = current.history[contradiction_id][-1]
         require(promoted["correction_id"] == expected,
                 "This contradiction was already promoted by another request; nothing was written")
+        made = corrected.by_id[expected]
+        require(made["actor"] == actor and made["kind"] == correction.get("kind")
+                and made["statement"] == correction.get("statement")
+                and made["summary"] == _promotion_summary(record, correction.get("summary"))
+                and made["source"] == (correction.get("source") or cited_source(record)),
+                "Request ID reused with a different promotion; nothing was written")
         return {"command": "promote", "contradiction_id": contradiction_id, "correction_id": expected,
                 "correction_idempotent": True, "idempotent": True, "state_token": current.state["state_token"]}
     require(disposition in ACTIVE, f"A {disposition} contradiction cannot be promoted")
