@@ -37,6 +37,7 @@
   "docs/design/local-only-substrate.md",
   "docs/design/markdown-preamble-index.md",
   "docs/design/one-hit-per-document.md",
+  "docs/design/open-questions.md",
   "docs/design/published-snapshot-reader.md",
   "docs/design/published-snapshot-reads.md",
   "docs/design/retriever-port.md",

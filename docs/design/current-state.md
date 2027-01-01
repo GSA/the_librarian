@@ -31,6 +31,7 @@ Each capability added after this file was split out has its own file in
 - [Markdown preamble indexing](markdown-preamble-index.md): `page-<n>` and `line-<n>` citations of text before the first heading (Kata a2kx).
 - [PDF failed-page recovery](pdf-failed-page-recovery.md): `cohort recover-failed-pages` re-reads extracted PDFs whose pages failed with a since-fixed code (Kata ajdk).
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).
+- [Open questions and conflict resolution](open-questions.md): a pending human question about disputed claims, the `questions` and opt-in `propose_question` tools, SME export, read overlays and the atomic `answer` fan-out (Kata d6jk).
 - [One hit per document in search](one-hit-per-document.md): an unscoped search returns each document's best section with a `more_in_document` count; a `path`-scoped search keeps every section (Kata qbft).
 - [Review model switch](review-model-switch.md): `cohort set-model`, the policy reviewer as the default `--model`, and which reviews a switch repeats (Kata 8vsk).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
