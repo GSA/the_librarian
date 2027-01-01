@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from tools.substrate import registry
-from tests import docbank_daemon
 
 
 class InstanceChoice(unittest.TestCase):
@@ -23,53 +22,35 @@ class InstanceChoice(unittest.TestCase):
         self.assertEqual({port: registry.configured(port, self.root) for port in registry.PORTS},
                          dict.fromkeys(registry.PORTS, "local"))
 
-    def test_one_setting_moves_every_port_and_one_named_port_may_stay_local(self):
-        self.write({"backend": "docbank"})
-        self.assertEqual({port: registry.configured(port, self.root) for port in registry.PORTS},
-                         dict.fromkeys(registry.PORTS, "docbank"))
-        self.write({"backend": "docbank", "local_capabilities": ["extractor"]})
-        self.assertEqual(registry.configured("extractor", self.root), "local")
-        self.assertEqual(registry.configured("retriever", self.root), "docbank")
+    def test_a_leftover_docbank_choice_is_refused_and_never_switches_the_backend(self):
+        for value in ({"backend": "docbank"}, {"backend": "docbank", "local_capabilities": ["extractor"]}):
+            with self.subTest(value=value):
+                self.write(value)
+                for call in (lambda: registry.settings(self.root), lambda: registry.configured("retriever", self.root)):
+                    with self.assertRaisesRegex(ValueError, "docbank backend, which is no longer supported"):
+                        call()
 
-    def test_anything_else_is_refused_rather_than_guessed(self):
-        for value in ({"backend": "docbamk"}, {"backend": "docbank", "local_capabilities": ["extractor", "retriever"]},
-                      {"backend": "docbank", "local_capabilities": ["search"]},
-                      {"backend": "local", "local_capabilities": ["extractor"]}, {"backend": "docbank", "x": 1},
-                      "not json", []):
+    def test_the_local_choice_is_accepted_and_anything_else_is_refused_rather_than_guessed(self):
+        self.write({"backend": "local"})
+        self.assertEqual(registry.configured("backup", self.root), "local")
+        for value in ({"backend": "docbamk"}, {"backend": "local", "local_capabilities": ["extractor"]},
+                      {"backend": "local", "x": 1}, {}, "not json", []):
             with self.subTest(value=value):
                 self.write(value)
                 with self.assertRaises(ValueError):
                     registry.settings(self.root)
 
-
-@unittest.skipUnless(docbank_daemon.binary(), docbank_daemon.SKIP)
-class Flip(unittest.TestCase):
-    def test_one_edit_moves_search_to_docbank_and_removing_it_returns_to_local(self):
+    def test_the_command_lines_refuse_a_leftover_docbank_choice(self):
         import contextlib
         import io
-        from tests.docbank_retriever_fixture import Instance
-        from tools.context_index import cli
-        daemon = docbank_daemon.Daemon(extra_config=docbank_daemon.RENDITION_CONFIG)
-        self.addCleanup(daemon.stop)
-        fixture = Instance()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        fixture.start(daemon, {"a.md": "# Notes\n\nOverview of lattice handling.\n"})
-        root = fixture.root
-
-        def search():
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                self.assertEqual(cli.main(["--root", str(root), "search", "lattice"]), 0)
-            return json.loads(out.getvalue())
-
-        self.assertNotIn("docbank", search()["hits"][0])
-        (root / "config/docbank.local.json").write_text(json.dumps(
-            {"url": daemon.url, "api_key_file": str(daemon.key_file()), "extraction_profile": docbank_daemon.RENDITION_PROFILE}))
-        (root / registry.SUBSTRATE_FILE).write_text(json.dumps({"backend": "docbank"}))
-        self.assertIn("docbank", search()["hits"][0])
-        (root / registry.SUBSTRATE_FILE).unlink()
-        self.assertNotIn("docbank", search()["hits"][0])
+        from tools import backups, instance_backup
+        self.write({"backend": "docbank"})
+        for main, command in ((instance_backup.main, ["inspect", str(self.root / "x")]), (backups.main, ["status"])):
+            with self.subTest(main=main.__module__):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(main(["--root", str(self.root), *command]), 1)
+                self.assertIn("no longer supported", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -265,18 +265,6 @@ def _run_catalog(root, args):
     return 0
 
 
-def _backend_counts(root, db):
-    """``retrieval_backends``: with the docbank Retriever, how many documents the published fence snapshot sends to
-    docbank and how many the local index serves, by format (numbers only); nothing for the local backend."""
-    if registry.configured("retriever", root) != "docbank":
-        return {}
-    from tools.substrate import docbank_snapshot
-    try:
-        return {"retrieval_backends": docbank_snapshot.counts(docbank_snapshot.load(db))}
-    except RetrieverFailure as failure:
-        return {"retrieval_backends": {"unavailable": failure.code}}
-
-
 def _status_packet(connection, root, db, state, as_of, statistics=False):
     """Readiness and freshness. By default no section is read: ``documents`` and the confidence levels come
     from per-document rows and ``statistics`` says what was left out. ``statistics`` adds the exact reporting
@@ -288,7 +276,6 @@ def _status_packet(connection, root, db, state, as_of, statistics=False):
               {"included": False, "omitted": ["sections", "confidence.low_reasons"],
                "request": "status --statistics (MCP: status statistics=true); scans every section"})
     return envelope(root=root, command="status", fresh=True, database=str(db), **counts, statistics=report,
-                    **_backend_counts(root, db),
                     superseded_receipts=superseded_count,
                     claim_corrections=corrections.summary(connection, corrections.load(root)),
                     validity=document_validity.read(connection, root, as_of).summary(connection),
@@ -298,12 +285,9 @@ def _status_packet(connection, root, db, state, as_of, statistics=False):
 
 
 def _retriever(connection, root, db, state, args):
-    """The instance's configured Retriever (``config/substrate.local.json``; ``local`` without it). The docbank
-    one is fenced to the snapshot published with this index."""
-    if registry.configured("retriever", root) == "local":
-        return registry.retriever("local", connection=connection, root=root, config=state.config,
-                                  as_of=getattr(args, "as_of", None))
-    return registry.retriever("docbank", connection=connection, root=root, config=state.config, db=db, state=state,
+    """The instance's Retriever: the local one (``registry.configured`` refuses a leftover docbank setting)."""
+    registry.configured("retriever", root)
+    return registry.retriever("local", connection=connection, root=root, config=state.config,
                               as_of=getattr(args, "as_of", None))
 
 

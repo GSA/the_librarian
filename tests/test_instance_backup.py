@@ -315,6 +315,16 @@ class CreateTests(BackupCase):
         # An instance whose extractions home moved still archives it (layout comes from the policy).
         self.assertEqual(backup._layout(self.root)["extractions"], policy.storage_roots(self.root)["extractions_home"])
 
+    def test_a_catalog_with_identity_map_rows_still_backs_up_and_verifies(self):
+        from tests.fake_docbank import FakeDocBank
+        from tools.substrate import identity_map
+        bank = FakeDocBank("A")
+        raw = (self.root / "sources/notes.txt").read_bytes()
+        identity_map.bind(self.root, bank, "A-input", bank.put_unchecked(raw))
+        self.assertEqual(len(identity_map.bindings(self.root)), 1)
+        self.create()
+        self.assertTrue(backup.verify(self.prefix)["ok"])
+
 
 class ReadinessTests(BackupCase):
     def test_excluding_archive_members_is_recorded_and_makes_deletion_unsafe(self):
@@ -537,6 +547,24 @@ class VerifyTests(BackupCase):
                 out.append((info, payload))
             return out
         self.refuses("store-identity", self.tampered("wrongdb", edit))
+
+    def test_a_retired_backup_with_a_vault_section_fails_as_no_longer_supported(self):
+        def name_a_vault(members):
+            out = []
+            for info, data in members:
+                if info.name in (backup.HEADER, backup.MANIFEST):
+                    value = json.loads(data)
+                    value.update(schema="librarian-instance-backup/2", vault={"backend": "docbank", "files": 0})
+                    data = json.dumps(value).encode()
+                    info.size = len(data)
+                out.append((info, data))
+            return out
+        prefix = self.tampered("vault", name_a_vault)
+        self.refuses("vault-backup-no-longer-supported", prefix)
+        outer = json.loads((self.out / "vault.manifest.json").read_text())
+        outer.update(schema="librarian-instance-backup/2", vault={"backend": "docbank"})
+        (self.out / "vault.manifest.json").write_text(json.dumps(outer))
+        self.refuses("vault-backup-no-longer-supported", prefix)
 
     def test_a_truncated_or_non_gzip_tarball_is_refused(self):
         raw = self.tar().read_bytes()

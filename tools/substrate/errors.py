@@ -17,14 +17,6 @@ INVALID_PROVENANCE = "invalid-provenance"
 BINDING_REFUSED = "binding-refused"
 UNKNOWN_BINDING = "unknown-binding"
 AMBIGUOUS_BINDING = "ambiguous-binding"
-RECEIPT_CONFLICT = "receipt-conflict"
-AMBIGUOUS_CHAIN = "ambiguous-chain"
-INTAKE_NOT_API_ONLY = "intake-not-api-only"
-DAEMON_UPGRADE_REQUIRED = "daemon-upgrade-required"
-BACKEND_CONFIG = "backend-config"
-BACKEND_UNAVAILABLE = "backend-unavailable"
-BACKEND_REFUSED = "backend-refused"
-STALE_REVISION = "stale-revision"
 UNSUPPORTED_OPERATION = "unsupported-operation"
 
 
@@ -37,6 +29,10 @@ class SubstrateFailure(Exception):
 
     def __reduce__(self):  # keep the code when a failure crosses a worker process
         return type(self), (self.code, str(self))
+
+
+class BackendChoiceError(SubstrateFailure, ValueError):
+    """The instance's backend choice file (``config/substrate.local.json``) is refused; ``code`` says why."""
 
 
 class BackupFailure(SubstrateFailure):
@@ -56,14 +52,6 @@ class DocumentStoreFailure(SubstrateFailure):
 REFUSED = "refused"
 UNKNOWN_FILTER = "unknown-filter"
 NO_CONFIG = "no-config"
-NO_SNAPSHOT = "no-snapshot"
-SNAPSHOT_REFUSED = "snapshot-refused"
-FENCE_CAPACITY = "fence-capacity"
-VAULT_MISMATCH = "vault-mismatch"
-FENCE_LEAK = "fence-leak"
-NOT_LEXICAL = "not-lexical"
-COVERAGE_INCOMPLETE = "coverage-incomplete"
-OUTLINE_CAPACITY = "outline-capacity"
 
 
 class RetrieverFailure(SubstrateFailure):

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tests import docbank_anchor_backend, docbank_anchor_fixture as fixture, docbank_daemon
+from tests import docbank_anchor_fixture as fixture
 from tools.context_index import anchors, context_index as index, resolution
 
 
@@ -119,33 +119,6 @@ class LocalAnchorsEqualDocbank(AnchorContract, unittest.TestCase):
             self.assertEqual(aliases[anchor], by_anchor[anchor])
         for node in nodes:  # no alias is also another section's anchor
             self.assertFalse(set(node["aliases"]) & {other["anchor"] for other in nodes if other is not node})
-
-
-@unittest.skipUnless(docbank_daemon.binary(), docbank_daemon.SKIP)
-class DocbankOutlineEqualsTheLocalGrammar(unittest.TestCase):
-    """For each golden source, uploaded to a scratch daemon, docbank's own outline and citation resolver give the
-    anchors, heading paths, content hashes, line spans and fallback anchors that this repository's grammar finds in
-    the rendition docbank returns (Kata ghvn). docbank sanitizes the text it renders, so the rendition is not the
-    golden file byte for byte; the golden files themselves are pinned by ``docbank``'s ``TestSectionAnchorGoldenV1``."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.daemon = docbank_daemon.Daemon(extra_config=docbank_daemon.RENDITION_CONFIG)
-        cls.addClassCleanup(cls.daemon.stop)
-        cls.backend = docbank_anchor_backend.DocbankAnchors(cls.daemon)
-
-    def test_every_golden_source_has_the_same_anchors_in_docbank_and_in_the_local_grammar(self):
-        for name, text, _ in fixture.cases():
-            if text.startswith("---\ndocbank:"):
-                continue  # a ready-made envelope is not a source document
-            with self.subTest(case=name):
-                found, rendition = self.backend.read(text)
-                local = anchors.describe(rendition)
-                got = [{key: section.get(key) for key in SECTION_KEYS} for section in found["sections"]]
-                want = [{key: section.get(key) for key in SECTION_KEYS} for section in local["sections"]]
-                self.assertEqual(got, want)
-                self.assertEqual(found["fallback_anchors"], local["fallback_anchors"])
 
 
 if __name__ == "__main__":

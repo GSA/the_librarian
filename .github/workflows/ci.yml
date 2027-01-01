@@ -76,8 +76,7 @@ jobs:
           PYTHONMALLOC: pymalloc
         run: |
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py \
-            --expected-skips .github/expected-skips.txt \
-            --allow-skip-reason "no docbank binary" 2>&1 | tee test-output.log
+            --expected-skips .github/expected-skips.txt 2>&1 | tee test-output.log
       - name: No ResourceWarning in test output
         # Unraisable warnings (a finalizer's "unclosed database") print but do not fail the run, so check the log.
         run: |
@@ -131,8 +130,7 @@ jobs:
         run: |
           .venv/bin/python -W error::ResourceWarning -X dev .github/scripts/run_tests.py \
             --expected-skips .github/expected-skips.txt \
-            --allow-skip-reason "SQLite built without sqlite_dbpage" \
-            --allow-skip-reason "no docbank binary"
+            --allow-skip-reason "SQLite built without sqlite_dbpage"
 
   package-smoke:
     # The adopter path: package, unzip, fresh venv, initialize, preflight, MCP handshake.
