@@ -6,6 +6,7 @@ Every text is written here."""
 import hashlib
 import json
 import re
+import sys
 
 from tools.hybrid import providers
 
@@ -88,8 +89,10 @@ def write(fixture, documents=None):
     fixture.build()
 
 
-def write_embedding_config(root, **provider):
+def write_embedding_config(root, **settings):
+    """``config/embedding.local.json`` running the concept embedder as an external command."""
     (root / "config").mkdir(exist_ok=True)
-    body = {"schema": providers.SCHEMA, "min_similarity": 0.5, "scope": "all",
-            "provider": {"kind": "local-hash", "dimension": SLOTS, **provider}}
+    body = {"schema": providers.SCHEMA, "min_similarity": 0.5, "scope": "all", **settings,
+            "provider": {"kind": "command", "model": "concept-v1", "dimension": SLOTS,
+                         "argv": [sys.executable, "-m", "tests.hybrid_embed_command"]}}
     (root / providers.CONFIG).write_text(json.dumps(body))

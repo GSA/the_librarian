@@ -397,6 +397,7 @@ def create_server(config: Config) -> MCPServer:
     async def search(
         query: Text, limit: Positive | None = None, path: Text | None = None,
         low_confidence: Literal["include", "last", "exclude"] = "include", as_of: AsOf | None = None,
+        mode: Literal["lexical", "hybrid"] | None = None,
     ) -> TextContent:
         """Discover literal keyword matches. Excerpts are NOT qualified evidence; follow with get.
 
@@ -418,8 +419,14 @@ def create_server(config: Config) -> MCPServer:
         an expired or not-yet-effective document is low confidence (expired-document or
         not-yet-effective) and carries validity {state, effective_from, effective_to, superseded_by};
         it is never hidden. Documents with no declaration are current.
+        mode: lexical (default unless the instance configures hybrid) or hybrid, which fuses the keyword ranking
+        with passage-embedding similarity (RRF) so a plain-language question can find text that shares no
+        word with it. The reply names requested_mode and actual_mode; hybrid is refused, never silently
+        downgraded, when vectors are not ready. Hybrid never proves absence: an empty result's absence
+        report is still the literal keyword one.
         """
-        args = flags(limit=reader.limit(limit, 5), low_confidence=low_confidence, as_of=as_of, path=path)
+        args = flags(limit=reader.limit(limit, 5), low_confidence=low_confidence, as_of=as_of, path=path,
+                     mode=mode)
         return await reader.read("search", [*args, "--", query], config.max_output_chars)
 
     @server.tool(annotations=READ_ONLY, structured_output=False)

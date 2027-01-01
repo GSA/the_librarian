@@ -19,6 +19,7 @@ from tools.context_index import (
 from tools.context_index.packets import (
     render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
 )
+from tools.hybrid import wiring as hybrid_wiring
 from tools.substrate import registry
 from tools.substrate.one_per_document import OnePerDocument
 from tools.substrate.errors import RetrieverFailure
@@ -46,6 +47,10 @@ def _add_retrieval_parsers(commands):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    find.add_argument("--mode", choices=("lexical", "hybrid"),
+                      help="lexical (default unless the instance's embedding config says hybrid) or hybrid: BM25 "
+                           "fused with passage-embedding similarity; refused, never downgraded, when vectors are "
+                           "not ready")
     _add_as_of(find)
     conflict = commands.add_parser(
         "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
@@ -296,10 +301,13 @@ def _dispatch_query(connection, root, db, state, args, preflight):
     retriever = _retriever(connection, root, db, state, args) if args.command in RETRIEVER_COMMANDS else None
     command = args.command
     if command == "status":
-        return _status_packet(connection, root, db, state, args.as_of, args.statistics)
+        packet = _status_packet(connection, root, db, state, args.as_of, args.statistics)
+        return {**packet, **({"hybrid": block} if (block := hybrid_wiring.status(connection, root, db)) else {})}
     if command == "search":
-        return search(connection, args.query, args.limit, args.path, root=root,
-                      low_confidence=args.low_confidence, as_of=args.as_of, retriever=OnePerDocument(retriever))
+        grouped = OnePerDocument(hybrid_wiring.wrap(retriever, root, db, args.mode, args.as_of))
+        return hybrid_wiring.stamp(search(connection, args.query, args.limit, args.path, root=root,
+                                          low_confidence=args.low_confidence, as_of=args.as_of,
+                                          retriever=grouped), grouped)
     if command == "find-conflicts":
         return conflicts.find(connection, args.query, args.limit, args.path, root=root)
     if command == "check-answer":

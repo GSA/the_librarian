@@ -29,7 +29,7 @@ class HybridRetriever:
     def __init__(self, inner, *, config, provider, db, root=None, as_of=None, mode=LEXICAL):
         self.inner, self.config, self.provider, self.db, self.root, self.as_of = (
             inner, config, provider, db, root, as_of)
-        self.mode, self.details = mode, {"requested_mode": mode, "actual_mode": LEXICAL}
+        self.mode, self.details = mode, None
         self._readiness, self._queries, self.embedding_calls = None, {}, 0
 
     @property
@@ -55,7 +55,7 @@ class HybridRetriever:
         if mode not in MODES:
             raise RetrieverFailure(REFUSED, "mode must be one of " + ", ".join(MODES))
         if mode == LEXICAL:
-            self.details = {"requested_mode": LEXICAL, "actual_mode": LEXICAL}
+            self.details = self.details or {"requested_mode": LEXICAL, "actual_mode": LEXICAL}
             return self.inner.search(query, limit=limit, filters=filters)
         if not 1 <= limit <= DEPTH:
             raise RetrieverFailure(REFUSED, "--limit must be between 1 and 50")
@@ -131,7 +131,7 @@ class HybridRetriever:
         details = {"requested_mode": HYBRID, "actual_mode": HYBRID, "similarity_floor": self.config.min_similarity,
                    "fusion": {"method": "rrf", "k": fusion.RRF_K}, "fingerprint": self.config.fingerprint,
                    "lexical_candidates": len(keys), "semantic_candidates": len(ranked)}
-        self.details = details
+        self.details = self.details or details  # the first (unscoped) call of a command describes it
         return dataclasses.replace(lexical, hits=tuple(hits), lane=HYBRID, confidence=confidence.summary(labels),
                                    excluded=excluded, filtered=filtered, details=details)
 
