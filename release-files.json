@@ -148,6 +148,7 @@
   "tests/test_corrections_lookup.py",
   "tests/test_corrections_mcp.py",
   "tests/test_corrections_sources.py",
+  "tests/test_operator_mcp.py",
   "tests/test_overlay_helpers.py",
   "tests/test_evidence.py",
   "tests/test_paging.py",

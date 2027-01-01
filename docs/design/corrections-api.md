@@ -31,3 +31,21 @@ receipt when no `--source-type` is given, as it already did for a `corpus_docume
 question and answer.
 
 Tests: `tests/test_corrections_sources.py`.
+
+## Opt-in operator tools
+
+`--operator-writes --operator-actor <name>` adds `record_correction`, `resolve_correction`,
+`disposition_contradiction` and `promote_contradiction` (`retracted` is an outcome of the disposition tool). They are
+separate from the agent `--correction-writes` flag: neither enables the other, and without `--operator-writes` no
+operator tool is listed or callable.
+
+- Each change is attributed to `operator:<name>` from the server configuration; a caller cannot choose the actor.
+- `--audit-log` is required (and so is `--agent-label`, which names the audit file); on `streamable-http` the server
+  refuses to start without bearer-token or proxy authentication, even with `--insecure-no-auth`.
+- They run the same CLIs an operator runs by hand (`tools.review_events.corrections` and `.contradictions`), so
+  verification, the `daily` pre-write snapshot, request idempotency and every refusal are unchanged. The server reads
+  the correction store's state token itself, so a write is never blind, and a stale or missing store is refused.
+- Receipts carry identifiers and state only, never the submitted text. `--max-output-chars` must be at least 60000 so a
+  receipt always fits.
+
+Tests: `tests/test_operator_mcp.py`.
