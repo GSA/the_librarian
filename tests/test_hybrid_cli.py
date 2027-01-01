@@ -87,5 +87,33 @@ class HybridCommands(WorkspaceCase):
         self.assertEqual(self.embed("embed")["counts"]["embedding_calls"], 0)
 
 
+class HybridEval(unittest.TestCase):
+    """The committed synthetic eval: paraphrases improve, keywords and absence do not regress, nothing leaks."""
+
+    def test_paraphrase_lift_without_regression_or_leakage(self):
+        from tests import hybrid_search_eval
+        report = hybrid_search_eval.report()
+        before, after = report["before_lexical"], report["after_hybrid"]
+        self.assertEqual(before["paraphrase"]["hit_at_5"], 0.0)
+        self.assertEqual(after["paraphrase"]["hit_at_1"], 1.0)
+        self.assertGreaterEqual(after["keyword"]["mrr"], before["keyword"]["mrr"])
+        self.assertEqual((after["absence_hits_total"], after["absence_classification_changed"],
+                          after["unselected_document_hits"]), (0, 0, 0))
+
+    def test_the_evals_runner_can_score_a_hybrid_run(self):
+        from tools.evals import cases as case_file, runner
+        fixture = HybridCommands("test_plan_then_embed_then_search")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.embed("embed")
+        cases = fixture.root / case_file.DEFAULT_CASES
+        cases.write_text(json.dumps({"schema": case_file.SCHEMA, "cases": [
+            {"id": "p1", "origin": "authored", "query": PARAPHRASE, "k": 3,
+             "expect_paths": ["documents/outbound.md"]}]}))
+        document, sha = case_file.read(cases)
+        card = runner.run(fixture.root, document, sha, manifest=fixture.manifest, db=fixture.db, mode="hybrid")
+        self.assertEqual(card["cases"][0]["rank"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
