@@ -89,7 +89,7 @@ fingerprint, candidate counts); each hit carries `retrieval` (`lexical_rank`, `s
 Boundaries hold for the semantic lane before its candidate limit: the published selection, snapshot staleness, `path`
 scope, `as_of` validity, integrity flags, open corrections and contradictions and `low_confidence`
 (`include | last | exclude`). No passage below `min_similarity` (default 0.3) is a candidate. Lexical hits keep the
-lexical lane's own filtering. A passage only the semantic lane found is labelled by the same rules as a lexical hit.
+lexical lane's own filtering. A passage only the semantic lane found is labelled by the same rules as a lexical hit; its excerpt is the passage's text and, when it spans several records, `passage` names the first and last record locators (read them with `get-many`).
 
 A hybrid request is **never silently downgraded**: with no configuration, missing or partial vectors, a fingerprint
 mismatch or a failing provider, `search` exits non-zero with code `hybrid-unavailable` naming what is missing.

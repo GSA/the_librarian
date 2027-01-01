@@ -30,7 +30,7 @@ def estimate(connection, config, *, store=None, scope=None, max_chars=None, dime
             passage_count += 1
             distinct.setdefault(item["content_sha256"], len(item["text"]))
     reusable = 0
-    if store is not None:
+    if store is not None and dimension == config.dimension:  # another dimension is another fingerprint: no reuse
         fingerprint = bytes.fromhex(config.fingerprint)
         held = {bytes(row[0]) for row in store.execute("SELECT content_sha256 FROM vectors WHERE fingerprint=?",
                                                        (fingerprint,))}

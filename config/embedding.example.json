@@ -1,6 +1,5 @@
 {
   "schema": "embedding-config-v1",
-  "_comment": "Copy to config/embedding.local.json (ignored by git). Hybrid search is off until this file exists.",
   "scope": "normal",
   "dtype": "int8",
   "max_chars": 4000,

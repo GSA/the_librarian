@@ -220,10 +220,13 @@ class OpenAICompatibleProvider:
         body = {"model": self.model, "input": texts}
         if self.send_dimensions:
             body["dimensions"] = self.dimension
+        try:
+            key = self.model_review.api_key(self.key)
+        except self.model_review.TransportError as error:
+            raise EmbeddingFailure(error.code, f"the embedding credential is unusable ({error.code})") from None
         request = urllib.request.Request(
             self.url, data=json.dumps(body).encode(), method="POST",
-            headers={"Authorization": "Bearer " + self.model_review.api_key(self.key),
-                     "Content-Type": "application/json"})
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
         try:
             with (self.urlopen or self.opener.open)(request, timeout=self.timeout) as response:
                 value = json.loads(response.read())

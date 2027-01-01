@@ -22,6 +22,7 @@ from tools.context_index.context_index import (
 )
 from tools.evals.cases import EvalError, no_symlinks, private_directory, require, write_private
 from tools.substrate import registry
+from tools.substrate.errors import RetrieverFailure
 from tools.substrate.one_per_document import OnePerDocument
 
 SCHEMA = "retrieval-eval-scorecard-v1"
@@ -214,7 +215,12 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
         outcomes = []
         from tools.hybrid import wiring as hybrid_wiring
         local = registry.retriever("local", connection=connection, root=root)
-        retriever = OnePerDocument(hybrid_wiring.wrap(local, root, db, mode))  # as `search` serves
+        try:
+            retriever = OnePerDocument(hybrid_wiring.wrap(local, root, db, mode))  # as `search` serves
+            if mode == "hybrid" and not retriever.inner.readiness()["ready"]:
+                raise RetrieverFailure("hybrid-unavailable", "vectors are not ready; run python -m tools.hybrid embed")
+        except RetrieverFailure as failure:
+            raise EvalError("Hybrid search is unavailable: " + str(failure)) from failure
         batch = clock()
         for case in cases:
             begin = clock()
@@ -222,7 +228,7 @@ def run(root, document, cases_sha, *, manifest=None, db=None, tags=(), standing_
             try:
                 result = search(connection, case["query"], case["k"], case.get("path"), root=root,
                                 low_confidence=case.get("low_confidence", "include"), retriever=retriever)
-            except (IndexError_, ValueError) as error:
+            except (IndexError_, ValueError, RetrieverFailure) as error:
                 outcomes.append(errored(case, error, (clock() - begin) * 1000))
                 continue
             outcomes.append(score(case, result, (clock() - begin) * 1000))

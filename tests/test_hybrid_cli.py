@@ -87,6 +87,25 @@ class HybridCommands(WorkspaceCase):
         self.assertEqual(self.embed("embed")["counts"]["embedding_calls"], 0)
 
 
+    def test_the_evals_runner_refuses_hybrid_without_vectors_or_configuration(self):
+        from tools.evals import cases as case_file, runner
+        from tools.evals.cases import EvalError
+        cases = self.root / case_file.DEFAULT_CASES
+        cases.write_text(json.dumps({"schema": case_file.SCHEMA, "cases": [
+            {"id": "p1", "origin": "authored", "query": PARAPHRASE, "k": 3, "expect_paths": ["documents/outbound.md"]}]}))
+        document, sha = case_file.read(cases)
+        with self.assertRaisesRegex(EvalError, "not ready"):
+            runner.run(self.root, document, sha, manifest=self.manifest, db=self.db, mode="hybrid")
+        (self.root / "config/embedding.local.json").unlink()
+        with self.assertRaisesRegex(EvalError, "embedding.local.json"):
+            runner.run(self.root, document, sha, manifest=self.manifest, db=self.db, mode="hybrid")
+
+    def test_the_shipped_example_is_a_valid_config(self):
+        from tools.hybrid import providers
+        value = json.loads((REPO / "config/embedding.example.json").read_text())
+        self.assertEqual(providers.parse(value).kind, "openai-compatible")
+
+
 class HybridEval(unittest.TestCase):
     """The committed synthetic eval: paraphrases improve, keywords and absence do not regress, nothing leaks."""
 
@@ -113,6 +132,118 @@ class HybridEval(unittest.TestCase):
         document, sha = case_file.read(cases)
         card = runner.run(fixture.root, document, sha, manifest=fixture.manifest, db=fixture.db, mode="hybrid")
         self.assertEqual(card["cases"][0]["rank"], 1)
+
+class Provider(unittest.TestCase):
+    def test_a_missing_credential_is_a_controlled_failure(self):
+        import os
+        import tempfile
+        from tools.hybrid import providers
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory) / "models.json"
+            models.write_text(json.dumps({"providers": {"usai": {"baseUrl": "https://example.invalid/v1",
+                                                                  "apiKey": "$NO_SUCH_EMBEDDING_KEY_VAR"}}}))
+            config = providers.parse({"schema": providers.SCHEMA, "provider": {
+                "kind": "openai-compatible", "model": "m", "dimension": 16, "models_config": str(models)}})
+            self.assertNotIn("NO_SUCH_EMBEDDING_KEY_VAR", os.environ)
+            with self.assertRaises(providers.EmbeddingFailure) as caught:
+                providers.build(config).embed(["x"])
+            self.assertEqual(caught.exception.code, "credential-unavailable")
+
+    def test_a_reply_is_read_and_a_redirect_or_server_error_is_bounded(self):
+        import io
+        import os
+        import tempfile
+        import urllib.error
+        from tools.hybrid import providers
+        os.environ["HYBRID_TEST_KEY"] = "synthetic"
+        self.addCleanup(os.environ.pop, "HYBRID_TEST_KEY", None)
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory) / "models.json"
+            models.write_text(json.dumps({"providers": {"usai": {"baseUrl": "https://example.invalid/v1",
+                                                                  "apiKey": "$HYBRID_TEST_KEY"}}}))
+            config = providers.parse({"schema": providers.SCHEMA, "provider": {
+                "kind": "openai-compatible", "model": "m", "dimension": 8, "models_config": str(models)}})
+            replies = [urllib.error.HTTPError("u", 503, "busy", {}, None),
+                       io.BytesIO(json.dumps({"data": [{"index": 1, "embedding": [0, 1] + [0] * 6},
+                                                       {"index": 0, "embedding": [1, 0] + [0] * 6}]}).encode())]
+            calls = []
+
+            def opener(request, timeout):
+                calls.append(request.full_url)
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return io.BytesIO(reply.getvalue()) if False else _Reply(reply.getvalue())
+            provider = providers.build(config, urlopen=opener, sleep=lambda seconds: None)
+            self.assertEqual(provider.embed(["a", "b"]), [[1.0, 0.0] + [0.0] * 6, [0.0, 1.0] + [0.0] * 6])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(provider.retries, {"http-503": 1})
+            always = lambda request, timeout: (_ for _ in ()).throw(urllib.error.HTTPError("u", 400, "no", {}, None))  # noqa: E731
+            with self.assertRaises(providers.EmbeddingFailure) as caught:
+                providers.build(config, urlopen=always, sleep=lambda seconds: None).embed(["a"])
+            self.assertEqual(caught.exception.code, "http-400")
+
+
+class MultiRecordPassage(unittest.TestCase):
+    """A passage of several extraction records: grouped under its heading, read through its end locators."""
+
+    def setUp(self):
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        self.addCleanup(db.close)
+        db.executescript("CREATE TABLE sections (id INTEGER PRIMARY KEY, path TEXT, locator TEXT, title TEXT, "
+                         "kind TEXT, line_start INT, line_end INT); CREATE VIRTUAL TABLE search_fts USING "
+                         "fts5(title, text); CREATE TABLE documents (path TEXT, hash TEXT, role TEXT); "
+                         "CREATE TABLE document_confidence (path TEXT, level TEXT, label TEXT); "
+                         "CREATE TABLE rendition_locations (locator TEXT, payload TEXT);")
+        rows = [("line-1", "Title", "extraction-record", "# Intro"), ("line-2", "Title", "extraction-record", "alpha"),
+                ("line-3", "Title", "extraction-record", "omega beta"), ("line-4", "Title", "extraction-record", "# Next"),
+                ("line-5", "Title", "extraction-record", "gamma")]
+        for number, (anchor, title, kind, text) in enumerate(rows, 1):
+            db.execute("INSERT INTO sections VALUES (?,?,?,?,?,?,?)", (number, "r.json", "r.json#" + anchor, title,
+                                                                        kind, number, number))
+            db.execute("INSERT INTO search_fts(rowid,title,text) VALUES (?,?,?)", (number, title, text))
+        db.execute("INSERT INTO sections VALUES (9,'r.json','r.json#heading-1','Intro','rendition-heading',1,3)")
+        db.execute("INSERT INTO search_fts(rowid,title,text) VALUES (9,'Intro','# Intro alpha omega beta')")
+        db.execute("INSERT INTO sections VALUES (10,'r.json','r.json#heading-4','Next','rendition-heading',4,5)")
+        db.execute("INSERT INTO search_fts(rowid,title,text) VALUES (10,'Next','# Next gamma')")
+        db.execute("INSERT INTO documents VALUES ('r.json','h','machine-rendition')")
+        db.execute("INSERT INTO document_confidence VALUES ('r.json','normal',?)",
+                   (json.dumps({"level": "normal", "reasons": []}),))
+        self.db = db
+
+    def test_records_group_under_headings(self):
+        from tools.hybrid import passages
+        found = passages.document_passages(self.db, "r.json", 4000)
+        self.assertEqual([(p["locator"], p["last_locator"]) for p in found],
+                         [("r.json#line-1", "r.json#line-3"), ("r.json#line-4", "r.json#line-5")])
+        self.assertIn("omega", found[0]["text"])
+
+    def test_a_semantic_only_hit_shows_the_later_record_and_names_the_span(self):
+        from types import SimpleNamespace
+        from tools.hybrid.retriever import HybridRetriever
+        unlabelled = SimpleNamespace(apply=lambda path, label: label, shown=lambda: False)
+        context = SimpleNamespace(checked=unlabelled, flagged=unlabelled, placed={}, disputed={})
+        retriever = HybridRetriever(SimpleNamespace(connection=self.db), config=None, provider=None, db=None)
+        hit = retriever._semantic_hit({"path": "r.json", "start": 1, "end": 3}, "r.json#line-1", "include", context)
+        self.assertIn("omega beta", hit.record["excerpt"])
+        self.assertEqual(hit.record["passage"], {"first_locator": "r.json#line-1", "last_locator": "r.json#line-3",
+                                                 "records": 3})
+
+
+class _Reply:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
 
 
 if __name__ == "__main__":

@@ -149,9 +149,17 @@ class HybridRetriever:
             "SELECT s.id,s.path,s.locator,s.title,d.role,d.hash,c.label,f.text FROM sections s "
             "JOIN documents d ON d.path=s.path JOIN document_confidence c ON c.path=s.path "
             "JOIN search_fts f ON f.rowid=s.id WHERE s.locator=?", (locator,)).fetchone()
+        records = connection.execute(
+            "SELECT s.locator,f.text FROM sections s JOIN search_fts f ON f.rowid=s.id WHERE s.path=? "
+            "AND s.kind='extraction-record' AND s.line_start>=? AND s.line_end<=? ORDER BY s.line_start,s.id",
+            (row["path"], entry["start"], entry["end"])).fetchall()
+        text = "\n".join((item["text"] or "").strip() for item in records) or (row["text"] or "").strip()
         record = {"locator": row["locator"], "path": row["path"], "title": row["title"], "role": row["role"],
-                  "line_start": entry["start"], "line_end": entry["end"],
-                  "excerpt": (row["text"] or "").strip()[:EXCERPT], "caveat": index.DISCOVERY}
+                  "line_start": entry["start"], "line_end": entry["end"], "excerpt": text[:EXCERPT],
+                  "caveat": index.DISCOVERY}
+        if len(records) > 1:  # the passage spans records: name its ends so get-many can read the whole span
+            record["passage"] = {"first_locator": records[0]["locator"], "last_locator": records[-1]["locator"],
+                                 "records": len(records)}
         label = context.checked.apply(row["path"], context.flagged.apply(row["path"], json.loads(row["label"])))
         covered = [item["id"] for item in connection.execute(
             "SELECT id FROM sections WHERE path=? AND line_start>=? AND line_end<=?",
