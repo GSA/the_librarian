@@ -22,7 +22,7 @@ import re
 import sys
 
 from tools.review_events import contradictions, corrections, event_store as store, review_events as contract, sqlite_store
-from tools.review_events.event_history import canonical, fingerprint, require, validate_actor, validate_request
+from tools.review_events.event_history import canonical, fingerprint, require, validate_actor
 
 
 SCHEMA = 1
