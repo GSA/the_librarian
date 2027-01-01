@@ -1,6 +1,6 @@
 """The substrate ports as typed, runtime-checkable Protocols.
 
-``Backup`` (``tools.substrate.local_backup``), ``DocumentStore`` (``tools.substrate.local_document_store``; also ``docbank``) and
+``Backup`` (``tools.substrate.local_backup``), ``DocumentStore`` (``tools.substrate.local_document_store``) and
 ``Extractor`` (``tools.substrate.local_extractor``) and ``Retriever`` (``tools.substrate.local_retriever``)
 have ``local`` backends today; every port is implemented. Signatures may still be refined. Every method is body-free by contract: results hold hashes, counts and identifiers, never
 source document text, except ``SearchHit.excerpt`` and extraction output, which are the point of those ports.
@@ -135,8 +135,7 @@ class Retriever(Protocol):
         section is found but ``expected_content_sha256`` no longer matches; ``current_content_sha256``), ``missing``
         (nothing matches; never a neighbouring section or the whole document) or ``superseded``. The local
         backend resolves an exact anchor or alias and, when the anchor is gone and ``claim`` is given, the one
-        section that holds the quote (tier ``claim-quote``); a docbank backend maps the same statuses onto
-        docbank's exact anchor and content-hash check (docbank#622q) and keeps the quote fallback here."""
+        section that holds the quote (tier ``claim-quote``)."""
 
     def get_many(self, locators: Sequence[str], *, max_chars: int = 30000, format: str = "compact",
                  expected_source_hashes: Mapping[str, str] | None = None) -> Mapping[str, Any]: ...

@@ -213,14 +213,10 @@ def read_verified(root, relative):
 
 
 def _store(args):
-    """The audit to run: the local one, or with ``--backend docbank`` the local files plus every blob the document
-    bank holds for a bound original (the check that closes a split-backup restore, Kata r40f)."""
+    """The audit to run: the local one. An instance file that still names docbank is refused."""
     from tools.substrate import registry  # lazy: the local backend imports this module
-    backend = getattr(args, "backend", None) or registry.configured("document_store", Path(args.root))
-    store = registry.document_store(backend, root=Path(args.root))
-    if backend == "local":
-        return store.audit_integrity
-    return lambda *, workers, limit: audit(Path(args.root), workers=workers, limit=limit, stores=[store])
+    store = registry.document_store(registry.configured("document_store", Path(args.root)), root=Path(args.root))
+    return store.audit_integrity
 
 
 def run_audit(args):
@@ -253,8 +249,6 @@ def parser():
                       help="Record the result beside the index (<index>.integrity.json) so reads flag the "
                            "affected documents; the only thing written, and never inside the data roots")
     full.add_argument("--db", type=Path, help="Index database to record against (default: the instance's)")
-    full.add_argument("--backend", choices=("local", "docbank"), default=None,
-                      help="Default: the instance's config/substrate.local.json (local without it). docbank: also hash every blob the bank holds for a bound original (config/docbank.local.json)")
     check = commands.add_parser("check", help="Verify named retained files against their catalog pins")
     check.add_argument("paths", nargs="+")
     return value

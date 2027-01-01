@@ -17,7 +17,7 @@ import sys
 
 from tools import stores
 from tools.durable import fsync_directory
-from tools.substrate.errors import BackupFailure
+from tools.substrate.errors import BackendChoiceError, BackupFailure
 
 DEFAULT_RETENTION_DAYS = 7
 RECEIPT_FIELDS = {"backup_version", "created_at", "reason", "database", "sha256", "bytes", "state"}
@@ -290,7 +290,7 @@ def main(argv=None):
         sys.stdout.write(json.dumps({"command": args.command, **result}, sort_keys=True, separators=(",", ":")) + "\n")
         return 0
     except (BackupError, BackupFailure, OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:
-        print("backups: " + (str(error) if isinstance(error, (BackupError, BackupFailure)) else type(error).__name__), file=sys.stderr)
+        print("backups: " + (str(error) if isinstance(error, (BackupError, BackupFailure, BackendChoiceError)) else type(error).__name__), file=sys.stderr)
         return 1
 
 
