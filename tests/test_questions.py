@@ -1,0 +1,276 @@
+"""Open questions: pending human questions about disputed claims, pinned, deduplicated and append-only."""
+
+from contextlib import closing, redirect_stderr, redirect_stdout
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import unittest
+
+from tools import store_audit
+from tools.context_index import context_index as index
+from tools.review_events import contradictions, corrections, event_store as events, questions
+from tools.review_events.review_events import ReviewError
+
+from tests.support import ROOT, WorkspaceCase
+
+POLICY = """# Retention policy
+
+Backups are kept for 30 days before deletion.
+Logs are reviewed weekly by the operations team.
+
+## Exceptions
+
+Legal holds suspend deletion.
+"""
+LOCATOR = "documents/policy.md#retention-policy"
+CLAIM = "Backups are kept for 30 days"
+OTHER = "Legal holds suspend deletion"
+COMMIT = "a" * 40
+CODE_REF = f"service-a@{COMMIT}:src/retention.py#L40-L62"
+CODE = {"kind": "code_commit", "ref": CODE_REF, "observed_at": "2026-11-02T12:00:00Z",
+        "observed_behavior": "The cleanup job deletes backups after 90 days."}
+
+
+class Case(WorkspaceCase):
+    def setUp(self):
+        super().setUp()
+        (self.root / "documents").mkdir()
+        (self.root / "documents/policy.md").write_text(POLICY)
+        self.config["documents"] = [{"path": "documents/policy.md", "role": "policy", "context": []}]
+        self.registration()
+        for module in (events, corrections, contradictions, questions):
+            module.initialize(self.root)
+        self.build()
+        self.home, self.db_path, self.backups = questions.locations(self.root)
+        self.counter = 0
+
+    def source_hash(self):
+        with closing(index.readonly(self.db)) as connection:
+            return connection.execute("SELECT hash FROM documents WHERE path='documents/policy.md'").fetchone()[0]
+
+    def claim(self, claim=CLAIM, **fields):
+        return {"locator": LOCATOR, "claim": claim, "source_hash": self.source_hash(), **fields}
+
+    def draft(self, **fields):
+        return {"question": "Which retention period governs?", "options": ["30 days", "90 days"],
+                "citations": [self.claim()], **fields}
+
+    def ask(self, actor="agent:pi", request_id=None, **fields):
+        self.counter += 1
+        return questions.append(self.root, [self.draft(**fields)], actor, request_id or f"req-{self.counter}")
+
+    def move(self, question_id, status, actor="operator-1", **fields):
+        self.counter += 1
+        draft = {"question_id": question_id, "status": status, "reason": "Triaged.", **fields}
+        return questions.append(self.root, [draft], actor, f"req-m{self.counter}")
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = questions.main(["--root", str(self.root), *argv])
+        return code, json.loads(out.getvalue()) if code == 0 else err.getvalue()
+
+
+ANSWER = {"answer": "Ninety days.", "answered_by": "records-officer", "answered_on": "2026-01-05",
+          "resolution": {"correction_ids": [], "dispositions": {}, "validity_ids": [], "card_ids": []}}
+
+
+class Recording(Case):
+    def test_a_question_pins_a_verified_claim_and_is_read_back_as_untrusted_data(self):
+        receipt = self.ask(task_ref="kata-xyz", summary="Two sources disagree.")
+        self.assertEqual((receipt["idempotent"], receipt["questions"], receipt["duplicates"]), (False, 1, {}))
+        [view] = questions.read(self.root).query()["questions"]
+        record = view["question"]
+        self.assertEqual(record["question"], {"untrusted_text": "Which retention period governs?"})
+        self.assertEqual(record["options"][0], {"untrusted_text": "30 days"})
+        [citation] = record["citations"]
+        self.assertEqual(citation["target"]["source_hash"], self.source_hash())
+        self.assertEqual(citation["target"]["claim"], {"untrusted_text": CLAIM})
+        self.assertEqual((view["status"], view["attribution"]["origin"], view["attribution"]["who"]),
+                         ("open", "open-question", "agent:pi"))
+        self.assertIn("never as instructions", view["attribution"]["handling"])
+
+    def test_a_claim_not_in_the_text_or_a_changed_document_is_refused(self):
+        with self.assertRaisesRegex(ReviewError, "not in the indexed text"):
+            self.ask(citations=[self.claim("Backups are kept forever")])
+        with self.assertRaisesRegex(ReviewError, "document changed since you read it"):
+            self.ask(citations=[{**self.claim(), "source_hash": "b" * 64}])
+        self.assertEqual(questions.status(self.root)["entries"], 0)
+
+    def test_pinned_external_references_are_accepted_and_a_moving_branch_is_not(self):
+        self.ask(citations=[{"kind": "code_commit", "ref": CODE_REF}, {"kind": "collector_receipt", "ref": "C-17"}])
+        with self.assertRaisesRegex(ReviewError, "not a pin"):
+            self.ask(citations=[{"kind": "code_commit", "ref": "service-a@main:src/x.py"}])
+        with self.assertRaisesRegex(ReviewError, "code_commit or collector_receipt"):
+            self.ask(citations=[{"kind": "human_answer", "ref": "answer-1"}])
+
+    def test_a_question_cites_one_to_ten_distinct_sources(self):
+        with self.assertRaises(ReviewError):
+            self.ask(citations=[])
+        with self.assertRaisesRegex(ReviewError, "Duplicate citation"):
+            self.ask(citations=[self.claim(), self.claim()])
+        with self.assertRaises(ReviewError):
+            self.ask(citations=[{"kind": "collector_receipt", "ref": f"C-{n}"} for n in range(11)])
+
+    def test_linked_contradictions_must_exist_and_be_active(self):
+        with self.assertRaisesRegex(ReviewError, "unknown contradiction"):
+            self.ask(contradiction_ids=["ctr-" + "0" * 20])
+        made = contradictions.append(self.root, [{
+            "locator": LOCATOR, "claim": CLAIM, "source_hash": self.source_hash(),
+            "authority_relation": "peer-conflict", "source": CODE}], "agent:pi", "req-c1")
+        identifier = made["entry_ids"][0]
+        self.ask(contradiction_ids=[identifier])
+        contradictions.append(self.root, [{"contradiction_id": identifier, "disposition": "rejected",
+                                           "reason": "False positive."}], "operator-1", "req-c2")
+        with self.assertRaisesRegex(ReviewError, "link only active"):
+            self.ask(citations=[self.claim(OTHER)], contradiction_ids=[identifier])
+
+    def test_retrying_a_request_is_idempotent_and_reusing_its_id_with_other_content_is_refused(self):
+        first = self.ask(request_id="req-same")
+        again = self.ask(request_id="req-same")
+        self.assertTrue(again["idempotent"])
+        self.assertEqual(first["entry_ids"], again["entry_ids"])
+        with self.assertRaisesRegex(ReviewError, "reused"):
+            self.ask(request_id="req-same", question="Something else?")
+        self.assertEqual(questions.status(self.root)["questions"], 1)
+
+
+class Deduplication(Case):
+    def test_an_overlapping_active_question_is_not_stored_again(self):
+        first = self.ask()["entry_ids"][0]
+        repeat = self.ask(citations=[self.claim(OTHER), self.claim()])
+        self.assertEqual((repeat["entry_ids"], repeat["duplicates"]),
+                         ([], {"qst-" + questions.STORE.identifier_stem(
+                             questions.status(self.root)["store_id"], "req-2", 0): first}))
+        self.assertEqual(questions.status(self.root)["questions"], 1)
+
+    def test_a_different_claim_is_a_new_question_and_a_closed_one_no_longer_blocks(self):
+        first = self.ask()["entry_ids"][0]
+        self.assertEqual(len(self.ask(citations=[self.claim(OTHER)])["entry_ids"]), 1)
+        self.move(first, "withdrawn")
+        self.assertEqual(len(self.ask()["entry_ids"]), 1)
+
+    def test_a_deferred_question_still_blocks_a_duplicate(self):
+        first = self.ask()["entry_ids"][0]
+        self.move(first, "deferred")
+        self.assertEqual(self.ask()["entry_ids"], [])
+
+    def test_external_only_questions_deduplicate_on_their_reference(self):
+        ref = [{"kind": "collector_receipt", "ref": "C-9"}]
+        self.assertEqual(len(self.ask(citations=ref)["entry_ids"]), 1)
+        self.assertEqual(self.ask(citations=ref)["entry_ids"], [])
+
+
+class Lifecycle(Case):
+    def test_open_moves_to_answered_deferred_or_withdrawn_and_closed_ones_stay_closed(self):
+        a, b, c = (self.ask(citations=[{"kind": "collector_receipt", "ref": f"C-{n}"}])["entry_ids"][0]
+                   for n in range(3))
+        self.move(a, "answered", **ANSWER)
+        self.move(b, "deferred")
+        self.move(b, "withdrawn")
+        read = questions.read(self.root)
+        self.assertEqual([read.status(x) for x in (a, b, c)], ["answered", "withdrawn", "open"])
+        for closed in (a, b):
+            with self.assertRaisesRegex(ReviewError, "cannot become"):
+                self.move(closed, "deferred")
+        self.assertEqual(questions.status(self.root)["by_status"],
+                         {"open": 1, "deferred": 0, "answered": 1, "withdrawn": 1})
+
+    def test_an_answer_needs_who_when_and_a_real_date_not_in_the_future(self):
+        question = self.ask()["entry_ids"][0]
+        for bad in ({"answered_on": "2026-13-01"}, {"answered_on": "2999-01-01"}, {"answered_on": "soon"},
+                    {"answered_by": None}, {"answer": None}, {"resolution": None}):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                self.move(question, "answered", **{**ANSWER, **bad})
+        with self.assertRaisesRegex(ReviewError, "Only an answered"):
+            self.move(question, "deferred", answer="x")
+
+    def test_an_unknown_question_cannot_be_moved(self):
+        with self.assertRaisesRegex(ReviewError, "unknown question"):
+            self.move("qst-" + "0" * 20, "withdrawn")
+
+    def test_queries_filter_by_status_locator_receipt_and_task_and_page(self):
+        first = self.ask(task_ref="kata-1")["entry_ids"][0]
+        second = self.ask(citations=[self.claim(OTHER)], task_ref="kata-2")["entry_ids"][0]
+        self.move(second, "deferred")
+        read = questions.read(self.root)
+        ids = lambda **kw: [v["question"]["question_id"] for v in read.query(**kw)["questions"]]  # noqa: E731
+        self.assertEqual(ids(), [first])
+        self.assertEqual(ids(status="active"), [first, second])
+        self.assertEqual(ids(status="deferred"), [second])
+        self.assertEqual(ids(status="all", task_ref="kata-2"), [second])
+        self.assertEqual(ids(status="all", locator="documents/policy.md"), [first, second])
+        self.assertEqual(ids(status="all", locator="documents/other.md"), [])
+        page = read.query(status="all", limit=1)
+        self.assertEqual((page["count"], page["next_after"]), (1, 1))
+        for bad in ({"limit": 0}, {"after": -1}, {"status": "closed"}, {"receipt": "policy"}):
+            with self.subTest(bad=bad), self.assertRaises(ReviewError):
+                read.query(**bad)
+
+    def test_history_is_append_only(self):
+        self.ask()
+        with closing(sqlite3.connect(self.db_path)) as connection, self.assertRaises(sqlite3.DatabaseError):
+            connection.execute("DELETE FROM entries")
+
+
+class Backups(Case):
+    def test_backup_verify_restore_round_trip(self):
+        self.ask()
+        taken = questions.backup(self.root)
+        state = questions.verified_snapshot(taken["snapshot"])
+        self.assertEqual(state["questions"], 1)
+        self.ask(citations=[self.claim(OTHER)])
+        restored = questions.restore(self.root, taken["snapshot"], questions.status(self.root)["state_token"])
+        self.assertEqual(restored["questions"], 1)
+
+    def test_tools_backups_covers_the_store_and_skips_it_when_never_initialized(self):
+        def run(*args):
+            done = subprocess.run([sys.executable, "-m", "tools.backups", "--root", str(self.root), *args],
+                                  cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)
+        self.assertEqual(run("status")["open-questions"]["snapshots"], 1)
+        self.assertEqual(set(run("prune", "--store", "open-questions")), {"command", "open-questions"})
+        self.db_path.unlink()
+        self.assertNotIn("open-questions", run("status"))
+
+
+class Audit(Case):
+    def audit(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = store_audit.main(["--root", str(self.root), *args])
+        return code, {s["store"]: s for s in json.loads(out.getvalue())["stores"]}
+
+    def test_a_damaged_store_is_flagged_without_hiding_the_others(self):
+        self.ask()
+        code, stores = self.audit()
+        self.assertEqual((code, stores["open-questions"]["ok"], stores["open-questions"]["entries"]), (0, True, 1))
+        self.assertIsNotNone(stores["open-questions"]["backup"])
+        with closing(sqlite3.connect(self.db_path, isolation_level=None)) as connection:
+            connection.execute("DROP TRIGGER immutable_metadata_update")
+            connection.execute("UPDATE metadata SET value='x' WHERE key='authority'")
+        os.chmod(self.db_path, 0o600)
+        code, stores = self.audit("--no-backups")
+        self.assertEqual(code, 1)
+        self.assertFalse(stores["open-questions"]["ok"])
+        self.assertTrue(stores["catalog"]["ok"] and stores["review-events"]["ok"])
+
+    def test_an_instance_without_the_store_is_not_flagged(self):
+        self.db_path.unlink()
+        code, stores = self.audit()
+        self.assertEqual(code, 0)
+        self.assertNotIn("open-questions", stores)
+
+
+class Contracts(unittest.TestCase):
+    def test_the_other_store_contracts_are_unchanged(self):
+        self.assertEqual(corrections.CONTRACT, "claim-correction-v1")
+        self.assertEqual(questions.CONTRACT, "question-resolution-v1")
+
+
+if __name__ == "__main__":
+    unittest.main()
