@@ -148,7 +148,8 @@ class OperatorTools(unittest.IsolatedAsyncioTestCase):
                        (root / ".local/audit/ops-mcp-access.jsonl").read_text().splitlines()]
             writes = [r["tool"] for r in records if r["tool"] in OPERATOR_TOOLS]
             self.assertEqual(writes, ["disposition_contradiction", "disposition_contradiction",
-                                      "promote_contradiction", "promote_contradiction", "promote_contradiction"])
+                                      "promote_contradiction", "promote_contradiction", "promote_contradiction",
+                                      "promote_contradiction"])  # the last is the refused over-long summary
 
 
 class OperatorTransport(unittest.TestCase):
