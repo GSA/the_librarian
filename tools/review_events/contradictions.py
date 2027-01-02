@@ -82,7 +82,7 @@ CONTRADICTION_FIELDS = ("entry", "contradiction_id", "target", "source", "author
 DISPOSITION_FIELDS = ("entry", "disposition_id", "contradiction_id", "disposition", "reason", "correction_id",
                       "routed_to", "actor", "recorded_at")
 SOURCE_FIELDS = ("kind", "ref", "observed_at", "observed_behavior")
-DRAFT_CONTRADICTION = ("locator", "claim", "source_hash", "receipt_id", "source", "authority_relation",
+DRAFT_CONTRADICTION = ("locator", "silver_id", "claim", "source_hash", "receipt_id", "source", "authority_relation",
                        "task_ref", "session_ref")
 DRAFT_DISPOSITION = ("contradiction_id", "disposition", "reason", "correction_id", "routed_to")
 LIMITS = {"observed_behavior": 1000, "ref": 500, "task_ref": 200, "session_ref": 200, "reason": 1000,
@@ -347,7 +347,8 @@ def draft(value):
         require(set(value) <= set(DRAFT_DISPOSITION) and {"disposition", "reason"} <= set(value),
                 "A disposition names only: " + ", ".join(DRAFT_DISPOSITION))
         return {"entry": "disposition", **{name: value.get(name) for name in DRAFT_DISPOSITION}}
-    required = {"locator", "claim", "source_hash", "source", "authority_relation"}
+    required = {"claim", "source_hash", "source", "authority_relation"}
+    require("locator" in value or "silver_id" in value, "A contradiction names its locator or a silver_id")
     require(set(value) <= set(DRAFT_CONTRADICTION) and required <= set(value),
             "A contradiction needs " + ", ".join(sorted(required)) + ", and only: " + ", ".join(DRAFT_CONTRADICTION))
     result = {"entry": "contradiction", **{name: value.get(name) for name in DRAFT_CONTRADICTION}}
@@ -360,6 +361,7 @@ def draft(value):
 
 def verified_target(root, value):
     """The stored target of a draft: the quoted claim must be in the fresh index, at the pinned source hash."""
+    value = {**value, "locator": sqlite_store.silver_locator(root, value)}
     corrections._text(value["claim"], "claim")
     corrections._text(value["locator"], "locator")
     require(isinstance(value["source_hash"], str) and HASH.fullmatch(value["source_hash"]) is not None,
@@ -470,6 +472,12 @@ def promote(root, contradiction_id, correction, actor, request_id, reason):
         promoted = current.history[contradiction_id][-1]
         require(promoted["correction_id"] == expected,
                 "This contradiction was already promoted by another request; nothing was written")
+        made = corrected.by_id[expected]
+        require(made["actor"] == actor and made["kind"] == correction.get("kind")
+                and made["statement"] == correction.get("statement")
+                and made["summary"] == _promotion_summary(record, correction.get("summary"))
+                and made["source"] == (correction.get("source") or cited_source(record)),
+                "Request ID reused with a different promotion; nothing was written")
         return {"command": "promote", "contradiction_id": contradiction_id, "correction_id": expected,
                 "correction_idempotent": True, "idempotent": True, "state_token": current.state["state_token"]}
     require(disposition in ACTIVE, f"A {disposition} contradiction cannot be promoted")
@@ -489,6 +497,8 @@ def promote(root, contradiction_id, correction, actor, request_id, reason):
     require(located["source_hash"] == target["source_hash"],
             "The document changed since the agent read it; reject this contradiction and have it re-proposed")
     correction = dict(correction)
+    if correction.get("source") is None and cited_source(record) is not None:
+        correction["source"] = cited_source(record)
     require(correction.get("kind") in corrections.OPENING, "A promotion corrects or disputes the claim")
     correction["summary"] = _promotion_summary(record, correction.get("summary"))
     drafts = [{**correction, "locator": target["locator"], "claim": target["claim"],
@@ -519,13 +529,23 @@ def _receipt(result):
                                       "correction_id", "correction_idempotent", "contradiction_id")
 
 
-def _correction_source(args, record=None):
-    if args.source_type is None and record is not None and record["source"]["kind"] == "corpus_document":
+def cited_source(record):
+    """The correction source a contradiction itself supplies, or None (a human answer needs its question)."""
+    source = record["source"]
+    bare = {"question": None, "answer": None, "answered_by": None, "answered_on": None}
+    if source["kind"] == "corpus_document":
         # The contradicting corpus document is itself the newer document the correction can cite.
-        match = CORPUS_REF.fullmatch(record["source"]["ref"])
-        locator = match.group(0) if match.group(2) else None
-        return {"type": "document", "receipt_id": match.group(1), "locator": locator, "question": None,
-                "answer": None, "answered_by": None, "answered_on": None}
+        match = CORPUS_REF.fullmatch(source["ref"])
+        return {"type": "document", "receipt_id": match.group(1),
+                "locator": match.group(0) if match.group(2) else None, **bare}
+    if source["kind"] in corrections.EXTERNAL:
+        return {"type": source["kind"], "receipt_id": None, "locator": source["ref"], **bare}
+    return None
+
+
+def _correction_source(args, record=None):
+    if args.source_type is None and record is not None and cited_source(record) is not None:
+        return cited_source(record)
     require(args.source_type is not None,
             "Cite the document, transcript or answered question that confirms this (--source-type …)")
     return {"type": args.source_type, "receipt_id": args.source_receipt, "locator": args.source_locator,
@@ -543,7 +563,7 @@ def _mutate(args):
         return _receipt(promote(args.root, args.contradiction_id, correction,
                                 args.actor, args.request_id, args.reason))
     if args.command == "propose":
-        drafts = [{"locator": args.locator, "claim": args.claim, "source_hash": args.source_hash,
+        drafts = [{"locator": args.locator, "silver_id": args.silver_id, "claim": args.claim, "source_hash": args.source_hash,
                    "receipt_id": args.receipt_id, "authority_relation": args.authority_relation,
                    "source": {"kind": args.source_kind, "ref": args.source_ref,
                               "observed_at": args.observed_at, "observed_behavior": args.observed_behavior},
@@ -568,7 +588,8 @@ def main(argv=None):
                          help="active (unreviewed and routed, default), all or one of " + ", ".join(CURRENT))
     sqlite_store.add_paging(listing, 10)
     propose = sub.add_parser("propose", allow_abbrev=False, help="Record one contradiction of a quoted claim")
-    propose.add_argument("--locator", required=True)
+    propose.add_argument("--locator", help="Indexed locator of the claim (or name --silver-id)")
+    propose.add_argument("--silver-id", help="A live Silver node or edge ID; targets the line it cites")
     propose.add_argument("--claim", required=True, help="Exact claim text quoted from the indexed section")
     propose.add_argument("--source-hash", required=True, help="The source_hash returned with the text you read")
     propose.add_argument("--receipt-id", help="Receipt (D...) of the contradicted document")
@@ -592,7 +613,8 @@ def main(argv=None):
     promote_command.add_argument("--statement", help="The corrected statement (correct only)")
     promote_command.add_argument("--summary", required=True, help="What is wrong or disputed, and why")
     promote_command.add_argument("--source-type", choices=corrections.SOURCE_TYPES,
-                                 help="Confirming source; defaults to the contradicting document for corpus_document")
+                                 help="Confirming source; defaults to the contradicting document, commit, runtime snapshot "
+                                      "or collector receipt (--source-locator is the pinned reference)")
     promote_command.add_argument("--source-receipt")
     promote_command.add_argument("--source-locator")
     promote_command.add_argument("--question")

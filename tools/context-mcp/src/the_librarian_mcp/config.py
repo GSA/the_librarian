@@ -14,6 +14,8 @@ AUDIT_DEFAULT = "derive-from-agent-label"
 MIN_WRITE_RECEIPT_CHARS = 4000  # mirrors tools.review_events.learnings.MIN_RECEIPT_CHARS plus MCP envelope headroom
 
 
+MIN_OPERATOR_RECEIPT_CHARS = 60000  # tools.review_events.corrections requires this receipt budget for a write
+
 # The toolkit is not importable from this package's environment: the server runs its CLIs with
 # ``cwd=--root`` and loads the few modules it calls in-process by file path. Every file it relies on must
 # be listed in the root's release-files.json, so Config refuses a root whose manifest omits one.
@@ -88,12 +90,15 @@ class Config:
     agent_label: str | None = None
     learning_writes: bool = False
     correction_writes: bool = False
+    operator_writes: bool = False
+    operator_actor: str | None = None
     expose_catalog: bool = False
 
     context_module: ClassVar[str] = "tools.context_index.context_index"
     event_module: ClassVar[str] = "tools.review_events.event_reader"
     learning_module: ClassVar[str] = "tools.review_events.learnings"
     contradiction_module: ClassVar[str] = "tools.review_events.contradictions"
+    correction_module: ClassVar[str] = "tools.review_events.corrections"
     catalog_module: ClassVar[str] = "tools.catalog.catalog_store"
     silver_module: ClassVar[str] = "tools.context_index.silver"
 
@@ -138,9 +143,10 @@ class Config:
             if diagnostics.suffix != ".jsonl":
                 raise ValueError("--diagnostics-log must be a .jsonl file")
         if self.audit_log is None:
-            if self.agent_label is not None and not (self.learning_writes or self.correction_writes):
-                raise ValueError("--agent-label only labels an enabled --audit-log, --learning-writes "
-                                 "or --correction-writes")
+            if self.agent_label is not None and not (
+                    self.learning_writes or self.correction_writes or self.operator_writes):
+                raise ValueError("--agent-label only labels an enabled --audit-log, --learning-writes, "
+                                 "--correction-writes or --operator-writes")
             if self.agent_label is not None:
                 audit.label(self.agent_label)
             return
@@ -163,6 +169,31 @@ class Config:
             if enabled and self.max_output_chars < MIN_WRITE_RECEIPT_CHARS:
                 raise ValueError(f"{option} requires --max-output-chars of at least {MIN_WRITE_RECEIPT_CHARS} "
                                  "so a committed write's receipt can always be returned")
+
+        self._check_operator_writes()
+
+    def _check_operator_writes(self):
+        """Operator tools change durable corrections and dispose of contradictions: off unless asked for, attributed
+        to a configured operator (never to the caller) and always audited."""
+        if type(self.operator_writes) is not bool:
+            raise ValueError("operator_writes must be a boolean")
+        if not self.operator_writes:
+            if self.operator_actor is not None:
+                raise ValueError("--operator-actor only names the actor of --operator-writes")
+            return
+        if self.operator_actor is None:
+            raise ValueError("--operator-writes requires --operator-actor: each change is attributed to it")
+        audit.label(self.operator_actor)
+        if self.audit_log is None:
+            raise ValueError("--operator-writes requires --audit-log: every operator change is audited")
+        if self.max_output_chars < MIN_OPERATOR_RECEIPT_CHARS:
+            raise ValueError(f"--operator-writes requires --max-output-chars of at least "
+                             f"{MIN_OPERATOR_RECEIPT_CHARS}, the claim-correction CLI's receipt budget")
+
+    @property
+    def operator_identity(self) -> str:
+        """The attribution stored with every operator change; callers cannot choose it."""
+        return f"operator:{self.operator_actor}"
 
     @property
     def learning_actor(self) -> str:
@@ -241,6 +272,15 @@ def parser(description: str) -> argparse.ArgumentParser:
                              "unverified contradictions of an indexed claim, each citing a pinned contradicting "
                              "source and its authority relation, to the instance's contradiction store "
                              "(requires --agent-label)")
+    result.add_argument("--operator-writes", action="store_true",
+                        help="Opt in to the operator tools record_correction, resolve_correction, "
+                             "disposition_contradiction and promote_contradiction, which change durable claim "
+                             "corrections and dispose of agent contradictions. Separate from --correction-writes "
+                             "(agents); requires --operator-actor and --audit-log, and authentication on "
+                             "streamable-http")
+    result.add_argument("--operator-actor", default=None,
+                        help="Operator name attributed (as operator:<name>) to each operator change, "
+                             "[a-z0-9._-]{1,64}")
     result.add_argument("--expose-catalog", action="store_true",
                         help="Let the catalog and review_events tools read the WHOLE catalog and event "
                              "store, including receipts outside the published selection and without an "

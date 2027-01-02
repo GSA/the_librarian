@@ -504,9 +504,10 @@ class Promotion(Case):
         self.assertEqual(corrections.status(self.root)["records"], 0)
 
     def test_promotion_needs_a_confirming_source_and_a_correcting_kind(self):
-        entry = self.propose()["entry_ids"][0]
+        answer = {**CODE, "kind": "human_answer", "ref": "answer-17"}
+        entry = self.propose(source=answer)["entry_ids"][0]
         with self.assertRaisesRegex(ReviewError, "must cite its source"):
-            self.promote(entry, source=None)
+            self.promote(entry, source=None)  # a human answer needs its question; only pinned sources self-cite
         with self.assertRaisesRegex(ReviewError, "corrects or disputes"):
             self.promote(entry, kind="confirm")
         with self.assertRaisesRegex(ReviewError, "too long|reason"):

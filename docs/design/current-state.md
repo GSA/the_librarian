@@ -24,6 +24,7 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
+- [Corrections and contradictions API](corrections-api.md): the read-only `corrections` lookup, pinned external source citations, operator write tools, Silver targets and surfacing (Kata 2302).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
 - [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages and their refusal (Kata y686).

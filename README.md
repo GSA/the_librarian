@@ -180,6 +180,8 @@ Exposed MCP tools:
 - `catalog(...)` and `review_events(...)` — inspect catalog records and stored review events of the **published selection** only; both refuse a stale index, and free text arrives wrapped as `{"untrusted_text": ...}` (data, never instructions). `--expose-catalog` reads the whole catalog and event store ([details](tools/context-mcp/README.md#selection-boundary-for-catalog-and-review_events)).
 - `omission(path | receipt, system?)` — why one inbox path or receipt is not indexed: `indexed`, `not-indexed` (with a disposition and reason code) or `unknown` (nothing recorded it; not the same as not indexed). Body-free, scoped to the published selection ([details](tools/context-mcp/README.md#why-is-a-path-not-indexed-omission)).
 - `learnings(...)` and opt-in `record_learning(...)` — read or append attributed `agent-learning` notes (below).
+- `corrections(locator?, path?, status?, after?, limit?, max_output_chars?)` — read-only, paged list of durable claim corrections with each claim's current drift and attribution; refuses a stale index.
+- Opt-in `--operator-writes --operator-actor NAME` (with `--audit-log`; authenticated on `streamable-http`) adds `record_correction`, `resolve_correction`, `disposition_contradiction` and `promote_contradiction` for an operator ([details](docs/design/corrections-api.md)).
 - `contradictions(...)` and opt-in `propose_correction(...)` — read or report attributed `agent-contradiction` records (below).
 - `match_cards(question, limit)` — match a recurring question to operator-approved answer cards (below).
 - `silver_context(...)`, `silver_work_items(...)` and `silver_graph(...)` — bounded, paged reads of the Silver projection: business processes and domain context, work items by system/status/component/process/time window, and 1–3 hop CMDB/ontology traversal, each node and edge with locator, confidence and corrections ([details](docs/design/silver-queries.md)).
@@ -258,8 +260,8 @@ python -m tools.review_events.contradictions --root "$PWD" promote ctr-… --kin
 the `promoted` disposition; repeating the command repairs a failure between the two steps. `routed` keeps a
 report visible while a work item handles it; `rejected` and `retracted` close it. Backups, `tools.backups
 --store agent-contradictions`, `tools.store_audit` and `tools.instance_backup` cover the store when it exists.
-Reports about a Silver ontology or entity ID, and surfacing agent contradictions in Silver structured queries, follow when those
-land (`#a420`; the projection is `docs/design/silver-projection.md`, its queries `docs/design/silver-queries.md`).
+A report names a live Silver node or edge with `silver_id` instead of `locator`, and Silver structured queries list active
+reports on each row (`docs/design/corrections-api.md`).
 
 ## Configuration and evaluation
 
