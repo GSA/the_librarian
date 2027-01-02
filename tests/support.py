@@ -16,9 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # The MCP tool surface, written out by hand on purpose: tests compare the server against it, never against server.py.
 READ_TOOLS = frozenset({"status", "search", "get", "get_many", "outline", "catalog", "review_events", "omission",
                         "learnings", "find_conflicts", "contradictions", "match_cards", "check_answer",
-                        "silver_context", "silver_work_items", "silver_graph", "corrections"})
+                        "silver_context", "silver_work_items", "silver_graph", "corrections", "questions"})
 LEARNING_WRITE_TOOLS = frozenset({"record_learning"})
 CORRECTION_WRITE_TOOLS = frozenset({"propose_correction"})
+QUESTION_WRITE_TOOLS = frozenset({"propose_question"})
 
 
 # Synthetic stand-ins for a toolkit's own documentation: tests must not depend on the wording of this repository's

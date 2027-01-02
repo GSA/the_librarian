@@ -57,5 +57,7 @@ AUTHORITY = (
           optional=True, init_by_default=True),
     Store("agent-contradictions", _REVIEW + "contradictions", _REVIEW + "contradictions", "contradictions.sql",
           "entries", optional=True, init_by_default=True),
+    Store("open-questions", _REVIEW + "questions", _REVIEW + "questions", "questions.sql", "entries",
+          optional=True, init_by_default=True),
 )
 NAMES = tuple(store.name for store in AUTHORITY)

@@ -1212,6 +1212,8 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     placed = corrections.sections(connection, corrections.place(connection, corrections.load(root)))
     from tools.context_index import contradictions
     disputed = corrections.sections(connection, contradictions.place(connection, contradictions.load(root)))
+    from tools.context_index import questions
+    asked = corrections.sections(connection, questions.place(connection, questions.load(root)))
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)
@@ -1256,6 +1258,7 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
         if validity.shown():
             hit["validity"] = validity.view(row["path"])
         contradictions.flag_hit(hit, disputed.get(row["id"]))
+        questions.flag_hit(hit, asked.get(row["id"]))
         origin = confidence.origin_label(label)
         if origin is not None:
             hit["origin"] = origin

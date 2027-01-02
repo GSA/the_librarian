@@ -14,7 +14,8 @@ from tools.context_index.context_index import (
 )
 from tools.context_index import index_counts, lookup_indexes, snapshot as published
 from tools.context_index import (
-    answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, validity as document_validity,
+    answer_check, cards, conflicts, contradictions, corrections, evidence, flags as integrity_flags, questions,
+    validity as document_validity,
 )
 from tools.context_index.packets import (
     render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
@@ -296,6 +297,7 @@ def _status_packet(connection, root, db, state, as_of, statistics=False):
                     claim_corrections=corrections.summary(connection, corrections.load(root)),
                     validity=document_validity.read(connection, root, as_of).summary(connection),
                     agent_contradictions=contradictions.summary(connection, contradictions.load(root)),
+                    open_questions=questions.summary(connection, questions.load(root)),
                     integrity=integrity_flags.load(connection).summary(),
                     stale_documents=len(state.stale), stale_paths=state.listed())
 

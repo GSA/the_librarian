@@ -95,6 +95,11 @@ class Silver:
                  "corrections": {"status": row["correction_status"], "open": opened}}
         if asserted:
             value["asserted_by"] = asserted
+        asked = self.currency.questions_now(owner)
+        if asked:
+            value["open_questions"] = {"ids": asked, "notice": "A human decision about evidence behind this is "
+                                       "pending; read the locator with get and the questions tool, and do not pick "
+                                       "a side yourself."}
         behind = self.currency.reasons(owner)
         if behind:
             value["behind"] = behind
@@ -204,9 +209,11 @@ class Silver:
         """``(page of ids, next_after, state_token)`` of the ordered result ``ids``.
 
         The token pins this projection's metadata and exactly these rows and their ``behind`` reasons: a rebuilt
-        projection, a withheld row or a newer review changes it, and a continued read then refuses."""
+        projection, a withheld row, a newer review or a change to the open questions or contradictions changes it,
+        and a continued read then refuses."""
         token = digest(canonical({"metadata": self.metadata, "ids": ids, "extra": extra or {},
-                                  "contradictions": self.currency.contradiction_state}).encode("utf-8"))
+                                  "contradictions": self.currency.contradiction_state,
+                                  "questions": self.currency.question_state}).encode("utf-8"))
         if after is not None and expected_state is None:
             fail("--after needs --expected-state: the state_token of the page that returned next_after")
         if expected_state is not None and expected_state != token:
