@@ -33,6 +33,9 @@ def parser():
     execute.add_argument("--manifest", type=Path)
     execute.add_argument("--db", type=Path)
     execute.add_argument("--tag", action="append", default=[], help="Run only cases with this tag (repeatable)")
+    execute.add_argument("--mode", choices=("lexical", "hybrid"),
+                         help="Search mode for every case (default: the instance's configured mode); hybrid needs "
+                              "vectors from python -m tools.hybrid embed")
     execute.add_argument("--standing-policy", default=runner.STANDING_POLICY,
                          help=f"Standing policy recorded in provenance (default: {runner.STANDING_POLICY})")
     execute.add_argument("--output", type=Path,
@@ -71,7 +74,7 @@ def run(args):
     root = case_file.no_symlinks(args.root)
     document, sha = case_file.read(case_file.cases_path(root, args.cases))
     scorecard = runner.run(root, document, sha, manifest=args.manifest, db=args.db, tags=args.tag,
-                           standing_name=args.standing_policy)
+                           standing_name=args.standing_policy, mode=args.mode)
     path = runner.write(root, scorecard, args.output)
     return {"command": "run", "scorecard": str(path), "run_id": scorecard["run_id"],
             "aggregates": scorecard["aggregates"], "timings": scorecard["timings"]}
