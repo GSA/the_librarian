@@ -66,7 +66,7 @@ class Validity:
     def __init__(self, connection, snapshot, as_of, explicit):
         self.snapshot, self.as_of, self.explicit = snapshot, as_of, explicit
         self.active = {} if snapshot is None else snapshot.active
-        self.by_path, self.paths = {}, {}
+        self.by_path, self.paths, self.receipt_of = {}, {}, {}
         needed = set(self.active) | {item for record in self.active.values() for item in record["superseded_by"]}
         if needed:
             for path, receipt in connection.execute(
@@ -74,9 +74,10 @@ class Validity:
                     "WHERE json_extract(payload,'$.source.receipt_id') IN (SELECT value FROM json_each(?)) "
                     "ORDER BY path", (json.dumps(sorted(needed)),)):
                 self.paths.setdefault(receipt, []).append(path)
+                self.receipt_of[path] = receipt
                 if receipt in self.active:
                     self.by_path[path] = receipt
-        self._blocks = {}
+        self._blocks, self._families = {}, None
 
     @property
     def present(self):
@@ -84,6 +85,37 @@ class Validity:
 
     def state(self, receipt):
         return state_of(self.active.get(receipt), self.as_of)
+
+    def family(self, path):
+        """A key shared by the documents of one declared edition family (receipts linked by ``superseded_by``)."""
+        if self._families is None:
+            parent = {}
+
+            def find(item):
+                while parent.setdefault(item, item) != item:
+                    parent[item] = parent[parent[item]]
+                    item = parent[item]
+                return item
+            for item, record in self.active.items():
+                for successor in record["superseded_by"]:
+                    parent[find(successor)] = find(item)
+            self._families = {item: find(item) for item in list(parent)}
+        return self._families.get(self.receipt_of.get(path))
+
+    def effective_at(self, connection, path):
+        """``(timestamp or date, basis)`` of ``path``'s effective time, or ``(None, "catalog-ingested-at")``.
+
+        A declared ``effective_from`` (basis ``declared-validity``) wins over the date the index recorded from a
+        Collector receipt (``collector-effective-at``); with neither, receipt order is all there is and the
+        basis says so: a date is never guessed."""
+        record = self.active.get(self.by_path.get(path))
+        if record is not None and record["effective_from"] is not None:
+            return record["effective_from"], "declared-validity"
+        row = connection.execute("SELECT json_extract(payload,'$.effective.at') FROM rendition_documents "
+                                 "WHERE path=?", (path,)).fetchone()
+        if row is not None and row[0] is not None:
+            return row[0], "collector-effective-at"
+        return None, "catalog-ingested-at"
 
     def _successors(self, receipt):
         return [{"receipt_id": item, "locators": list(self.paths.get(item, ())),
@@ -123,6 +155,9 @@ class Validity:
                     for item in current[:MAX_SUCCESSORS]]
                 if len(current) > MAX_SUCCESSORS:
                     block["current_successors_truncated"] = len(current) - MAX_SUCCESSORS
+                newer = next((path for item in block["current_successors"] for path in item["locators"]), None)
+                if newer is not None:
+                    block["newer_version"] = newer  # a locator ``get`` resolves: the newer selected edition
             self._blocks[receipt] = block
         return self._blocks[receipt]
 

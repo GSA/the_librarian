@@ -47,5 +47,6 @@ Code: `tools/context_index/silver_queries.py`; the MCP tools run the CLI, so bot
   listed read-only, qualified and wrapped rows, paging, budget and argument refusals, pending served, untrusted
   wrapping) and `tests/test_silver_projection.py` (`test_revoking_one_of_two_learnings...`). Before/after evaluation:
   `tests/silver_eval.py` / `tests/test_silver_eval.py`.
-- **Not built.** Surfacing agent contradictions (Kata a420) beside Silver nodes; corrections that name a Silver node ID;
-  free-text search across the ontology (a name is a whole-phrase match).
+- **Contradictions and targets** (Kata 2302, `docs/design/corrections-api.md`): every node and edge also carries its active
+  agent contradictions, read live and not projected, and a correction or contradiction may name a live node or edge by `silver_id`.
+- **Not built.** Free-text search across the ontology (a name is a whole-phrase match).

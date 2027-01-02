@@ -52,6 +52,24 @@ def locate_target(root, locator, claim):
         raise contract.ReviewError(str(error)) from error
 
 
+def silver_locator(root, draft):
+    """The locator a draft targets: its own, or the line a live Silver node or edge (``silver_id``) cites in the
+    published projection. Naming both requires them to agree; the quoted claim is then checked at that line like
+    any other, and the stored target is the indexed locator (a Silver ID is not stored)."""
+    silver_id, locator = draft.get("silver_id"), draft.get("locator")
+    if silver_id is None:
+        return locator
+    from tools.context_index import silver
+    from tools.context_index.context_index import IndexError_
+    require(isinstance(silver_id, str) and 0 < len(silver_id) <= 200, "silver_id must be a Silver node or edge ID")
+    try:
+        cited = silver.target_locator(root, silver_id)
+    except (IndexError_, OSError, sqlite3.Error) as error:
+        raise contract.ReviewError(str(error)) from error
+    require(locator in (None, cited), f"The locator is not cited by Silver ID {silver_id}; name only the silver_id")
+    return cited
+
+
 def json_option(text, option_name):
     try:
         return json.loads(text, object_pairs_hook=contract.pairs)

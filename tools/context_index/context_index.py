@@ -1217,18 +1217,35 @@ def lexical_search(connection, query, limit, path, *, root=None, low_confidence=
     corrected = json.dumps(sorted(key for key, found in placed.items() if any(p["open"] for p in found)))
     # Documents the recorded integrity audit flagged are low confidence too (``integrity-changed``).
     flagged = integrity_flags.load(connection)
-    from tools.context_index import validity as document_validity
+    from tools.context_index import recency, validity as document_validity
     validity = document_validity.read(connection, root, as_of)
     changed = json.dumps(sorted({*flagged.documents, *validity.not_current_paths()}))
     low = ("(c.level='low' OR s.id IN (SELECT value FROM json_each(?)) "
            "OR s.path IN (SELECT value FROM json_each(?)))")
-    order = " ORDER BY " + (low + "," if low_confidence == "last" else "")
+    # An expired or not-yet-effective document follows every current one, whatever its relevance (Kata cmdj).
+    demoted = json.dumps(validity.not_current_paths())
+    order = " ORDER BY " + {"last": low, "include": "s.path IN (SELECT value FROM json_each(?))",
+                            "exclude": "1=0"}[low_confidence] + ","
     statement = ("SELECT s.*,d.role,d.hash AS source_hash,c.label AS confidence,bm25(search_fts) AS raw_score,"
                  "snippet(search_fts,1,'','',' … ',36) AS excerpt "
                  + matching + (" AND NOT " + low if low_confidence == "exclude" else "")
                  + order + "bm25(search_fts),receipt_number(s.path) DESC,s.path,s.line_start LIMIT ?")
-    arguments = [*parameters, *([corrected, changed] if low_confidence != "include" else [])]
-    rows = _without_overlaps(lambda count: connection.execute(statement, [*arguments, count]).fetchall(), limit)
+    arguments = [*parameters, *([corrected, changed] if low_confidence != "include" else [demoted])]
+    corrected_ids, changed_paths = set(json.loads(corrected)), set(json.loads(changed))
+
+    def tier(row):  # the rank tier: ``low_confidence=last`` keeps every low-confidence hit behind the rest
+        if low_confidence == "last" and (json.loads(row["confidence"])["level"] == "low"
+                                         or row["id"] in corrected_ids or row["path"] in changed_paths):
+            return "low"
+        return validity.view(row["path"])["state"]
+
+    def ranked(count):
+        rows = connection.execute(statement, [*arguments, count]).fetchall()
+        return recency.rank([recency.Candidate(
+            row, -row["raw_score"], tier(row), receipt_number(row["path"]),
+            validity.family(row["path"]), lambda path=row["path"]: validity.effective_at(connection, path)[0])
+            for row in rows], validity.as_of.isoformat())
+    rows = _without_overlaps(ranked, limit)
     hits, labels = [], []
     for row in rows:
         hit = {

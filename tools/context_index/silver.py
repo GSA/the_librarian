@@ -28,7 +28,10 @@ import uuid
 from contextlib import closing, contextmanager
 
 from tools import policy
-from tools.context_index import confidence, corrections, questions as open_questions, silver_queries, silver_records as records, snapshot as published
+from tools.context_index import (
+    confidence, contradictions, corrections, questions as open_questions, silver_queries, silver_records as records,
+    snapshot as published,
+)
 from tools.context_index.context_index import (
     IndexError_, digest, fail, load_catalog, load_manifest, no_symlinks, open_index, publication_lock,
     read_overlay, readonly, receipt_number,
@@ -592,8 +595,17 @@ class Currency:
     different open corrections, or a different set of accepted learnings, than it was built with is flagged."""
 
     def __init__(self, target, connection, config, correction_snapshot, learning_snapshot, differing,
-                 question_snapshot=None):
+                 contradiction_snapshot=None, question_snapshot=None):
         self.target, self.differing = target, differing
+        # Active agent contradictions are read now, never projected: recording or disposing of one needs no rebuild.
+        self.contradiction_state = ("absent" if contradiction_snapshot is None
+                                    else contradiction_snapshot.state["state_token"])
+        found = contradictions.place(connection, contradiction_snapshot)
+        self.contradicting = corrections.sections(connection, found)
+        self.contradicting_path = {}
+        for section_id, here in self.contradicting.items():
+            path = connection.execute("SELECT path FROM sections WHERE id=?", (section_id,)).fetchone()[0]
+            self.contradicting_path.setdefault(path, {}).update({p["entry"]["contradiction_id"]: p["entry"] for p in here})
         selected = {item["path"]: item for item in config.get("renditions", [])}
         projected = {row[0]: row[1:] for row in target.execute("SELECT path,receipt_id,source_hash FROM projected_documents")}
         indexed = {path for (path,) in connection.execute("SELECT path FROM rendition_documents")}
@@ -653,6 +665,16 @@ class Currency:
             "SELECT s.id FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
             (row["locator"],)).fetchone()
         return {p["entry"]["correction_id"] for p in self.by_section.get(section["id"], []) if p["open"]} if section else set()
+
+    def contradictions_of(self, row):
+        """``{contradiction ID: entry}`` of the active contradictions placed on the evidence ``row``."""
+        if row["whole"]:
+            return self.contradicting_path.get(row["path"], {})
+        section = self.connection.execute(
+            "SELECT s.id FROM aliases a JOIN sections s ON s.id=a.section_id WHERE a.locator=?",
+            (row["locator"],)).fetchone()
+        return {p["entry"]["contradiction_id"]: p["entry"] for p in self.contradicting.get(section["id"], [])
+                } if section else {}
 
     def row_reasons(self, row):
         reasons = []
@@ -735,9 +757,25 @@ def open_projection(root, manifest, db, config, manifest_hash, *, silver=None):
                         "index.manifest_hash": manifest_hash}
             differing = sorted(key for key in {*actual, *expected} if actual.get(key) != expected.get(key))
             yield connection, target, Currency(target, connection, config, correction_snapshot, learning_snapshot,
-                                               differing, open_questions.load(root))
+                                               differing, contradictions.load(root), open_questions.load(root))
         finally:
             target.close()
+
+
+def target_locator(root, silver_id, manifest=None, db=None):
+    """The indexed line a live Silver node or edge cites, for a correction or contradiction that targets ``silver_id``.
+
+    Read from the last published projection under the same currency rules as the queries: an unknown ID, a work-item
+    revision, or a node or edge whose cited source changed, was superseded or deselected (withheld) is refused."""
+    manifest, config, manifest_hash, db = published.resolve(root, manifest, db)
+    with open_projection(root, manifest, db, config, manifest_hash) as (_, target, currency):
+        for table in (*silver_queries.TYPES, "ontology_edges", "cmdb_relationships"):
+            row = target.execute(f"SELECT id,locator FROM {table} WHERE id=?", (silver_id,)).fetchone()
+            if row is not None:
+                if currency.withheld(silver_id):
+                    fail(f"Silver ID {silver_id} is withheld: its cited source changed or was deselected; run silver build")
+                return row["locator"]
+    fail(f"No live Silver node or edge has ID {silver_id}")
 
 
 def live_boundary(root, config):

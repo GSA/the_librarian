@@ -749,7 +749,7 @@ def _check_selection(work, item):
     texts = [catalog.canonical(registration["receipt"]), catalog.canonical(original),
              catalog.canonical(child), catalog.canonical(relation),
              *sorted(catalog.canonical(record) for record in submission)]
-    return _piece(item, texts), (item, raw, value, _metadata(item, value, run, review, inline), label)
+    return _piece(item, texts), (item, raw, value, _metadata(item, value, run, review, inline, origin), label)
 
 
 # Checking selections is independent per selection and CPU-bound, so an identity-only check of many
@@ -870,7 +870,7 @@ def _inline(value, raw):
     return inline_data.summary(payload[_RECORD_KEYS[payload["format"]]])
 
 
-def _metadata(item, value, run, review, inline=None):
+def _metadata(item, value, run, review, inline=None, origin=None):
     payload = value.get("payload")
     docling = item["format"] == "docling"
     metadata = {
@@ -893,6 +893,9 @@ def _metadata(item, value, run, review, inline=None):
         metadata["qualification"] = {key: value for key, value in review.items() if key != "review_state"}
     if inline:
         metadata["inline_data"] = inline
+    effective = ((origin or {}).get("collector") or {}).get("upstream_effective_at")
+    if effective:  # the Collector's own date only; a document without one keeps no date (Kata cmdj)
+        metadata["effective"] = {"at": effective, "basis": "collector-effective-at"}
     if docling:
         metadata["confidence"] = value["conversion"]["confidence"]
         metadata["omissions"] = value["conversion"]["omissions"]

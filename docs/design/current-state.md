@@ -24,7 +24,9 @@ restated here.
 Each capability added after this file was split out has its own file in
 `docs/design/`. Add one link line per file, in sorted order by file name.
 
+- [Corrections and contradictions API](corrections-api.md): the read-only `corrections` lookup, pinned external source citations, operator write tools, Silver targets and surfacing (Kata 2302).
 - [Focused test loop and seeded fixtures](focused-test-loop.md): copyable unittest groups, when to widen them, and the per-test copy of a seeded server instance (Kata jj50).
+- [Hybrid search](hybrid-search.md): optional BM25 plus passage-embedding search fused by RRF, the embedding scope and vector sizes, a derived vector store, and `python -m tools.hybrid plan|embed|status` (Kata bdq2).
 - [Incremental index publication](incremental-publication.md): in-place update of only the changed selections, its transaction, reader and recovery rules, and the visible clean-build fallbacks (Kata e284).
 - [Legacy Docling retirement](legacy-docling-retirement.md): the retired `docling_extract` CLI and `docling-*` intake stages and their refusal (Kata y686).
 - [Local-only substrate](local-only-substrate.md): one `local` backend per port; a leftover docbank choice and old vault backups are refused with a clear message (Kata 5rx3).
@@ -33,6 +35,7 @@ Each capability added after this file was split out has its own file in
 - [Index publication failures and lookup indexes](publication-failures-and-lookup-indexes.md): the three lookup indexes added without a rebuild, a safe failure code, a non-zero exit and a bounded retry by a later pass (Kata wpv2).
 - [Open questions and conflict resolution](open-questions.md): a pending human question about disputed claims, the `questions` and opt-in `propose_question` tools, SME export, read overlays and the atomic `answer` fan-out (Kata d6jk).
 - [One hit per document in search](one-hit-per-document.md): an unscoped search returns each document's best section with a `more_in_document` count; a `path`-scoped search keeps every section (Kata qbft).
+- [Recency and validity ranking](recency-ranking.md): current documents rank ahead of expired ones, ties go to the newest effective date, and `cohort document-dates` / `cohort editions` are dry-run reports (Kata cmdj).
 - [Review model switch](review-model-switch.md): `cohort set-model`, the policy reviewer as the default `--model`, and which reviews a switch repeats (Kata 8vsk).
 - [Section anchors and citation resolution](section-anchor-resolution.md)
 - [Silver projection](silver-projection.md): work items, CMDB and an evidence-backed process/domain ontology (Kata fqr3).

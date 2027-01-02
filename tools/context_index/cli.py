@@ -20,12 +20,13 @@ from tools.context_index import (
 from tools.context_index.packets import (
     render_result, validate_expected_hashes, validate_many_limits, validate_source_hash,
 )
+from tools.hybrid import wiring as hybrid_wiring
 from tools.substrate import registry
 from tools.substrate.one_per_document import OnePerDocument
 from tools.substrate.errors import RetrieverFailure
 
 RETRIEVER_COMMANDS = frozenset({"search", "get", "get-many", "outline"})  # served by the Retriever port
-MAX_OUTPUT_COMMANDS = frozenset({"get", "get-many", "outline", "find-conflicts", "check-answer"})
+MAX_OUTPUT_COMMANDS = frozenset({"get", "get-many", "outline", "find-conflicts", "check-answer", "corrections"})
 _AS_OF_HELP = ("Evaluate declared document validity windows on this date (default: today, UTC); "
                "expired and not-yet-effective text is marked low confidence, never hidden")
 
@@ -47,6 +48,10 @@ def _add_retrieval_parsers(commands):
     find.add_argument("--low-confidence", choices=LOW_CONFIDENCE, default="include",
                       help="Keep low-confidence hits in rank order (include, default), rank them "
                            "after normal hits (last) or leave them out and count them (exclude)")
+    find.add_argument("--mode", choices=("lexical", "hybrid"),
+                      help="lexical (default unless the instance's embedding config says hybrid) or hybrid: BM25 "
+                           "fused with passage-embedding similarity; refused, never downgraded, when vectors are "
+                           "not ready")
     _add_as_of(find)
     conflict = commands.add_parser(
         "find-conflicts", help="Candidate numeric disagreements (money, percentages, durations, dates) "
@@ -58,6 +63,16 @@ def _add_retrieval_parsers(commands):
     conflict.add_argument("--max-output-chars", type=int,
                           help="Limit the complete serialized response, including its final newline")
     answer_check.add_parser(commands)
+    listed = commands.add_parser(
+        "corrections", help="List recorded claim corrections with each claim's current drift; read-only, "
+                            "refuses a stale index")
+    listed.add_argument("--locator")
+    listed.add_argument("--path")
+    listed.add_argument("--status", choices=("open", "resolved", "all"), default="all")
+    listed.add_argument("--after", type=int, default=0)
+    listed.add_argument("--limit", type=int, default=25)
+    listed.add_argument("--max-output-chars", type=int,
+                        help="Limit the complete serialized response, including its final newline")
     get = commands.add_parser("get")
     get.add_argument("locator")
     get.add_argument("--max-chars", type=int, default=30000)
@@ -298,15 +313,21 @@ def _dispatch_query(connection, root, db, state, args, preflight):
     retriever = _retriever(connection, root, db, state, args) if args.command in RETRIEVER_COMMANDS else None
     command = args.command
     if command == "status":
-        return _status_packet(connection, root, db, state, args.as_of, args.statistics)
+        packet = _status_packet(connection, root, db, state, args.as_of, args.statistics)
+        return {**packet, **({"hybrid": block} if (block := hybrid_wiring.status(connection, root, db)) else {})}
     if command == "search":
-        return search(connection, args.query, args.limit, args.path, root=root,
-                      low_confidence=args.low_confidence, as_of=args.as_of, retriever=OnePerDocument(retriever))
+        grouped = OnePerDocument(hybrid_wiring.wrap(retriever, root, db, args.mode, args.as_of))
+        return hybrid_wiring.stamp(search(connection, args.query, args.limit, args.path, root=root,
+                                          low_confidence=args.low_confidence, as_of=args.as_of,
+                                          retriever=grouped), grouped)
     if command == "find-conflicts":
         return conflicts.find(connection, args.query, args.limit, args.path, root=root)
     if command == "check-answer":
         return answer_check.check(connection, preflight["answer_text"], preflight["citations"],
                                   root=root, as_of=args.as_of)
+    if command == "corrections":
+        return corrections.lookup(connection, corrections.load(root), locator=args.locator, path=args.path,
+                                  status=args.status, limit=args.limit, after=args.after)
     if command == "get":
         return retriever.get(args.locator, max_chars=args.max_chars, format=args.format,
                              expected_source_hash=args.expected_source_hash, offset=args.offset)

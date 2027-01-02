@@ -1,0 +1,18 @@
+{
+  "schema": "embedding-config-v1",
+  "scope": "normal",
+  "dtype": "int8",
+  "max_chars": 4000,
+  "min_similarity": 0.3,
+  "default_mode": "lexical",
+  "provider": {
+    "kind": "openai-compatible",
+    "provider": "usai",
+    "models_config": "~/.pi/agent/models.json",
+    "model": "example-embedding-model",
+    "dimension": 384,
+    "send_dimensions": true,
+    "batch_size": 32,
+    "concurrency": 2
+  }
+}
